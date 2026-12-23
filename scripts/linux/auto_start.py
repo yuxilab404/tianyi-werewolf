@@ -1,6 +1,6 @@
 """可选的单席开局任务。默认只检查，只有独立授权的定时器传入 --apply。"""
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 import fcntl
 import json
@@ -29,12 +29,16 @@ class State:
 
 @contextmanager
 def locked(directory, lock_path):
-    # 与版本切换共用管理员创建的锁。同一个 inode，任务不能自行替换它。
-    with lock_path.open("rb") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Wait("running") from None
+    # 先取管理员创建的更新锁，再取本实例锁。与更新器顺序一致，均不阻塞。
+    with ExitStack() as stack:
+        for path, flags in ((lock_path, os.O_RDONLY), (directory / "lock", os.O_RDONLY | os.O_CREAT)):
+            fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            stack.callback(os.close, fd)
+            require(stat.S_ISREG(os.fstat(fd).st_mode), "invalid-lock")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Wait("running") from None
         path = directory / "state.json"
         try:
             record = json.loads(path.read_bytes())
@@ -202,6 +206,6 @@ if __name__ == "__main__":
     except Exception as error:
         summary = {"event": error.reason if isinstance(error, Wait) else "startup-failed"}
     print(json.dumps(summary, separators=(",", ":")))
-    if summary["event"] in {"invalid-state", "startup-failed", "unsafe-context",
+    if summary["event"] in {"invalid-lock", "invalid-state", "startup-failed", "unsafe-context",
                             "wrong-context", "disabled"}:
         raise SystemExit(1)

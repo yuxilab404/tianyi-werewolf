@@ -470,6 +470,19 @@ class Runtime(unittest.TestCase):
                     with self.assertRaises(BlockingIOError):
                         fcntl.flock(updater, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
+    def test_existing_local_lock_prevents_seating(self):
+        with TemporaryDirectory() as root:
+            folder = Path(root)
+            update = folder / "update.lock"
+            update.touch()
+            with (folder / "lock").open("a") as local:
+                fcntl.flock(local, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaises(Wait):
+                    with locked(folder, update):
+                        self.fail("local launcher already active")
+                with update.open("rb") as free:
+                    fcntl.flock(free, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
     def test_exclusive_lock_persistent_and_corrupt_state(self):
         with TemporaryDirectory() as root:
             folder = Path(root)
