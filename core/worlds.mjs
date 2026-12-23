@@ -78,6 +78,7 @@ function constraintsFor(view, events, checks) {
     if (dead.length < 2) continue;
     const earlier = [...deaths.keys()].filter(s => deaths.get(s).day < night);
     constraints.push({ source: 'nightDeaths', day: night, seats: dead, earlier, publicShot,
+      ...(view.publicHunter === true && { publicHunter: true }),
       eventIndices: [...dead, ...earlier].map(s => deaths.get(s).eventIndex) });
   }
   return constraints;
@@ -87,8 +88,8 @@ function possibleDeaths(world, nights) {
   // 无公开窗口证据时兼容夜间私下开枪。唯一猎人只可能在自己出局当夜补一枪。
   // 剩下的额外死亡每人需要一瓶毒，且女巫在那夜开始前必须还活着。
   let poison = 1;
-  for (const { seats, earlier, publicShot } of nights) {
-    const canShoot = !publicShot && seats.some(s => world[s] === 'HUNTER');
+  for (const { seats, earlier, publicShot, publicHunter } of nights) {
+    const canShoot = !publicHunter && !publicShot && seats.some(s => world[s] === 'HUNTER');
     const required = seats.length - 1 - Number(canShoot);
     if (required > poison || required > 0 && earlier.some(s => world[s] === 'WITCH')) return false;
     poison -= required;
@@ -119,15 +120,18 @@ export function enumerateWorlds(view, events, checks, dayAction) {
   }
   assign(1);
   if (!worlds.length) throw new Error('身份配置与可见信息冲突');
-  // 普通白天窗口要求狼、民、神都还有人。若无组合满足则单独报告阶段冲突。
-  if (dayAction) {
+  // 夜间技能看到的是统一结算前的名单。公开询问猎人或遗言时已经判过胜负。
+  const action = view.options?.[0]?.actionType;
+  const skillWindow = view.phase === 'night' && /^(WOLF|WITCH|SEER)_|^LAST_WORD$/.test(action) ||
+    view.phase === 'day' && /^(HUNTER_|LAST_WORD$)/.test(action);
+  if (dayAction || skillWindow) {
     const active = worlds.filter(world => sides(world, view.alive).ongoing);
-    constraints.push({ source: 'dayAction', applied: active.length > 0 });
+    constraints.push({ source: dayAction ? 'dayAction' : 'skillWindow', applied: active.length > 0 });
     if (active.length) {
       return { worlds: active, constraints, excludedByPhase: worlds.length - active.length, phaseConflict: false };
     }
   }
-  return { worlds, constraints, excludedByPhase: 0, phaseConflict: Boolean(dayAction) };
+  return { worlds, constraints, excludedByPhase: 0, phaseConflict: Boolean(dayAction || skillWindow) };
 }
 
 function sides(world, alive) {

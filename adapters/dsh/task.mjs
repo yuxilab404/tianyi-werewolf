@@ -65,6 +65,9 @@ function readBrief(text, restored = false) {
   const counts = readCounts(rules);
   const roster = readRoster(table, selfSeat);
   const brief = { selfSeat, role, counts, roster, teammates: teammate(hidden, role, selfSeat) };
+  // 相同人数和角色配额有过不同开枪时机。只认规则区明确给出的窗口。
+  if (/^- \*\*开枪时机\*\*：白天死亡时当场公开询问；夜间死亡时在次日天亮公布死讯后公开询问。/m.test(rules) &&
+    /^- \*\*不能开枪\*\*：被女巫毒杀/m.test(rules)) brief.publicHunter = true;
   if (restored && confirm === undefined) return { brief };
   const action = JSON.parse(one(confirm, /^(\{[^\n]+\})$/gm, 'CONFIRM_FORMAT')[1]);
   check(action.actionType === 'CONFIRM_GAME_BRIEF' && action.actionData?.selfSeat === selfSeat &&
@@ -100,7 +103,7 @@ function readChecks(text, day, { role, selfSeat }, previous) {
   return [...byNight.values()].sort((a, b) => a.day - b.day);
 }
 
-function readPotions(text, day, options, previous) {
+function readPotionState(text, day, options, previous) {
   const spent = new Set(previous?.privateInfo.spentPotions);
   if (/^### 女巫药品状态（当前）$/m.test(text)) {
     const [, save, poison] = one(text,
@@ -140,7 +143,7 @@ function readPrivate(text, day, brief, options, previous) {
   const teammates = teammate(text, role, selfSeat);
   check(sameSet(teammates, brief.teammates), 'TEAM_CHANGED');
   const checks = readChecks(text, day, brief, previous);
-  const potions = role === 'WITCH' ? readPotions(text, day, options, previous) : {};
+  const potions = role === 'WITCH' ? readPotionState(text, day, options, previous) : {};
   const suggestions = [...text.matchAll(/^- 第(\d+)夜(?:队友提案\/狼队夜聊（[^）\n]+）|狼队夜聊)：([1-8])号提议刀([1-8])号/gm)];
   const last = suggestions.findLast(m => +m[1] === day && teammates.includes(+m[2]));
   return { teammates, checks, victim: null, ...potions, proposal: last ? +last[3] : null };
@@ -199,13 +202,34 @@ function latestVisible({ primary, phase, pk }, exiled) {
   return -1;
 }
 
+// 旧版逐席列出夜死与公布日期。短版允许只列夜死、只列公告或前后两行相互印证。
+function nightRecord(line, nights) {
+  const peace = line.match(/^- 第(\d+)天黎明：平安夜，无公开死亡。$/);
+  const row = line.match(/^- 第(\d+)(夜死亡|天公布死亡)(?:（第(\d+)天公布）)?：([1-8号、]+)。?$/);
+  if (!row && !peace) return null;
+  const day = +(row ?? peace)[1];
+  const dead = row ? seatList(row[4]) : [];
+  const previous = nights.get(day);
+  if (previous) {
+    check(previous.length && dead.length, 'DEATH_CONFLICT');
+    if (!row[3]) {
+      check(row[2] === '天公布死亡' && sameSet(previous, dead), 'DEATH_CONFLICT');
+      return { day, dead: [] };
+    }
+  }
+  check(!row?.[3] || row[2] === '夜死亡' && +row[3] === day, 'DEATH_CONFLICT');
+  nights.set(day, [...(previous ?? []), ...dead]);
+  return { day, dead };
+}
+
 function publicEvents(text, window) {
   const { day, primary, selfSeat } = window;
   const events = [];
   const ballots = new Set();
   const missed = [];
   const ties = new Map();
-  let lastBallot = -1;
+  const nights = new Map();
+  let latestRecord = -1;
   let section = '';
   const add = (event, order) => {
     check(event.day >= 1 && event.day <= day, 'FUTURE_EVENT');
@@ -235,7 +259,7 @@ function publicEvents(text, window) {
       if (tie) {
         const date = +tie[1];
         check(date >= 1 && date <= day, 'FUTURE_EVENT');
-        if (date === day) lastBallot = Math.max(lastBallot, order.vote);
+        if (date === day) latestRecord = Math.max(latestRecord, order.vote);
         check(!ties.has(date), 'PK_DUPLICATE');
         ties.set(date, seatList(tie[2]));
         continue;
@@ -245,7 +269,7 @@ function publicEvents(text, window) {
       const round = m[2] === '平票PK投票' ? 2 : 1;
       const position = round === 2 ? order.runoff : order.vote;
       check(+m[1] >= 1 && +m[1] <= day, 'FUTURE_EVENT');
-      if (+m[1] === day) lastBallot = Math.max(lastBallot, position);
+      if (+m[1] === day) latestRecord = Math.max(latestRecord, position);
       for (const item of m[3].replace(/。$/, '').split('、')) {
         const vote = item.match(/^([1-8])号(?:->([1-8])号|(?:->)?弃票)$/);
         const skipped = item.match(/^([1-8])号(?:超时|熔断|异常)未投票$/);
@@ -262,14 +286,16 @@ function publicEvents(text, window) {
         }
       }
     } else if (section === '公开死亡与放逐时间线' || section === '公开事件时间线') {
-      const night = line.match(/^- 第(\d+)夜死亡（第\1天公布）：([1-8号、]+)。?$/);
+      const night = nightRecord(line, nights);
       const exile = line.match(/^- 第(\d+)天(?:投票|平票PK)放逐：([1-8])号。?$/);
       const reveal = line.match(/^- 第(\d+)天([1-8])号公开身份为猎人。?$/);
       const result = line.match(/^- ([1-8])号猎人(开枪带走([1-8])号|选择不开枪|(?:熔断|异常|超时)未开枪)。?$/);
       if (night || exile) {
         const phase = night ? 'night' : 'day';
-        const deathDay = +(night ?? exile)[1];
-        for (const seat of night ? seatList(night[2]) : [+exile[2]]) {
+        const deathDay = night ? night.day : +exile[1];
+        check(deathDay >= 1 && deathDay <= day, 'FUTURE_EVENT');
+        if (night && deathDay === day) latestRecord = Math.max(latestRecord, order.nightDeath);
+        for (const seat of night ? night.dead : [+exile[2]]) {
           add({ type: 'death', day: deathDay, phase, seat, cause: night ? 'night' : 'exile' },
             night ? order.nightDeath : order.exile);
         }
@@ -303,7 +329,7 @@ function publicEvents(text, window) {
     if (death.cause === 'exile') event.order = order.dayReveal;
   }
   const through = latestVisible(window, deaths.some(d => d.day === day && d.seat === selfSeat && d.cause === 'exile'));
-  check(lastBallot <= through && events.every(e => e.day !== day || e.order <= through), 'FUTURE_EVENT');
+  check(latestRecord <= through && events.every(e => e.day !== day || e.order <= through), 'FUTURE_EVENT');
   return { events: events.sort((a, b) => a.day - b.day || a.order - b.order)
     .map(({ order, ...entry }) => entry), tie: ties.get(day), missed };
 }
@@ -373,7 +399,10 @@ function readTurn(text, title, brief, previous) {
   const { options, limits } = readContract(phaseName, boundary, output, alive);
   const primary = options[0].actionType;
   const skill = primary.split('_')[0];
-  if (skill === 'HUNTER' && phase === 'night') one(board, /^- 技能窗口：夜间私下选择。$/gm, 'NIGHT_HUNTER');
+  if (skill === 'HUNTER' && phase === 'night') {
+    check(!brief.publicHunter, 'NIGHT_HUNTER');
+    one(board, /^- 技能窗口：夜间私下选择。$/gm, 'NIGHT_HUNTER');
+  }
   check(['DAY', 'LAST'].includes(skill) || skill === role, 'SKILL_ROLE');
   check(dead.includes(selfSeat) === (primary === 'LAST_WORD' || skill === 'HUNTER'), 'LIFE_STATE');
   const speakers = [...board.matchAll(/^- 当前(?:发言座位|自辩座位|发表遗言)：(.*)$/gm)];
@@ -429,6 +458,7 @@ function readTurn(text, title, brief, previous) {
   check(events.every(e => e.type !== 'death' || dead.includes(e.seat)), 'DEATH_CONFLICT');
   return { type: 'turn', deadlineMs, view: {
     selfSeat, role, counts, day, phase, round, pk, pkSeats, lastWordNight: phaseName === '夜出局遗言',
+    ...(brief.publicHunter && { publicHunter: true }),
     alive, options, limits, events, privateInfo, prior: [],
   } };
 }

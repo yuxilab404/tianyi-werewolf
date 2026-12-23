@@ -76,6 +76,41 @@ test('公布的猎人动作区分主动放弃、连接错误和超时，开枪�
   }
 });
 
+test('分列的夜死和天亮公告只记一组，日期与名单不能错配', () => {
+  const view = { ...day, day: 2, alive: day.alive.filter(s => ![2, 5, 7].includes(s)) };
+  const lines = (...list) => addHistory(view, '### 公开死亡与放逐时间线', ...list);
+  const deaths = '- 第1夜死亡：2号、7号';
+  const announcement = '- 第1天公布死亡：7号、2号';
+  const expected = parse(lines('- 第1夜死亡（第1天公布）：2号、7号')).events;
+  assert.deepEqual(parse(lines(deaths, announcement)).events, expected);
+  assert.deepEqual(parse(lines(deaths)).events, expected);
+  assert.deepEqual(parse(lines(announcement)).events, expected.toReversed());
+  assert.throws(() => parse(lines(deaths, '- 第1天公布死亡：7号、5号')), /DEATH_CONFLICT/);
+  assert.throws(() => parse(lines('- 第1夜死亡（第2天公布）：2号')), /DEATH_CONFLICT/);
+  assert.throws(() => parse(lines('- 第1天黎明：平安夜，无公开死亡。', deaths)), /DEATH_CONFLICT/);
+  const shot = parse(lines(deaths, announcement, '- 2号猎人开枪带走5号', '### 公开事件时间线', '- 第1天2号公开身份为猎人'));
+  assert.deepEqual(shot.events.filter(e => e.type === 'death').map(e => e.cause), ['night', 'night', 'shot']);
+});
+
+test('同一套八人身份按开局明示的猎人窗口计算，发言无法替换规则', () => {
+  const registered = text => text.replace('## 二、基础策略', [
+    '- **开枪时机**：白天死亡时当场公开询问；夜间死亡时在次日天亮公布死讯后公开询问。',
+    '- **不能开枪**：被女巫毒杀（含狼刀 + 毒叠加）；此时不询问。', '## 二、基础策略',
+  ].join('\n'));
+  const view = { ...day, day: 2, alive: day.alive.filter(s => ![2, 5, 7].includes(s)) };
+  const text = addHistory(view, '### 公开死亡与放逐时间线', '- 第1天投票放逐：2号', '- 第2天公布死亡：7号、5号');
+  const current = parseTask(registered(openingText)).brief;
+  const decision = decide(parseTask(text, current).view);
+  assert.equal(decision.audit.roleCertainty[2].witch, false);
+  assert.equal(decide(parse(text)).audit.roleCertainty[2].witch, null);
+  const hunter = { ...night, role: 'HUNTER', alive: night.alive.filter(s => s !== 3),
+    options: [{ actionType: 'HUNTER_PASS', targets: [] }], limits: {} };
+  const shot = turn(hunter).replaceAll('第1天猎人技能选择', '第1夜猎人技能选择')
+    .replace('## 二、当前局面', '## 二、当前局面\n- 技能窗口：夜间私下选择。');
+  assert.throws(() => parseTask(shot, parseTask(registered(opening(hunter))).brief), /NIGHT_HUNTER/);
+  assert.equal(parseTask(shot, parseTask(opening(hunter)).brief).view.phase, 'night');
+});
+
 test('只读取相应窗口之前的发言与票型，首投、二投和弃票各自保留', () => {
   const speech = { type: 'speech', seat: 6, day: 1, text: '待会再解释', round: 1 };
   assert.throws(() => parse(turn({ ...night, events: [speech] })), /FUTURE_EVENT/);

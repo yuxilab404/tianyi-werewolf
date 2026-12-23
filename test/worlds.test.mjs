@@ -72,13 +72,44 @@ test('每种存活集合独立移除一席，核对日间剪枝和条件性终�
   }
 });
 
-test('终局组合不能再把下一次单人出局当作制胜，非日间窗口不剪枝', () => {
+test('终局组合不能再把下一次单人出局当作制胜，未说明窗口时不剪枝', () => {
   const view = { ...base, alive: [1, 2], events: [reveal(2, 'WOLF')] };
   const result = run(view);
   assert.equal(result.phaseConflict, false);
   assert.equal(result.excludedByPhase, 0);
   assert.equal(result.estimates[2].goodFinish, 0);
   assert.equal(result.estimates[1].wolfFinish, 0);
+});
+
+test('屠边局在结算前的夜间、公开猎人和遗言窗口同样需要活狼、神、民', () => {
+  for (const [phase, actionType, role, alive] of [
+    ['night', 'SEER_CHECK', 'SEER', [1, 2, 3]],
+    ['night', 'WITCH_POISON', 'WITCH', [1, 2, 3, 4]],
+    ['night', 'WOLF_KILL', 'WOLF', [1, 2, 3, 4]],
+    ['day', 'HUNTER_PASS', 'HUNTER', [2, 3, 4]],
+    ['night', 'LAST_WORD', 'VILLAGER', [2, 3, 4, 5]],
+    ['day', 'LAST_WORD', 'HUNTER', [2, 3, 4]],
+  ]) {
+    const privateInfo = { teammates: role === 'WOLF' ? [7] : [], checks: [] };
+    const view = { ...base, alive, role, privateInfo, phase, options: [{ actionType }] };
+    const worlds = all.filter(w => w[1] === role && (role !== 'WOLF' || w[7] === 'WOLF'));
+    const active = worlds.filter(w => !ended(w, alive));
+    const result = run(view);
+    assert.equal(result.worlds, active.length, actionType);
+    assert.equal(result.excludedByPhase, worlds.length - active.length);
+    assert.deepEqual(result.constraints.at(-1), { source: 'skillWindow', applied: true });
+    assert.equal(run({ ...view, alive: alive.slice(0, 2) }).phaseConflict, true);
+  }
+});
+
+test('明示公开询问的局双死需要女巫当晚在场，不能借用私下开枪解释', () => {
+  const view = { ...base, publicHunter: true, alive: [1, 5, 6, 7, 8] };
+  const events = [death(2, 1), death(3, 2), death(4, 2)];
+  assert.equal(run({ ...view, events }).estimates[2].certain.witch, false);
+  assert.throws(() => run({ ...view, events: [death(2, 2), death(3, 2), death(4, 2)] }), /冲突/);
+  const shot = [death(2, 1), death(3, 2), death(4, 2, 'shot'),
+    { type: 'hunterResult', day: 2, seat: 3, outcome: 'shot', target: 4 }];
+  assert.equal(run({ ...view, events: shot }).estimates[2].certain.witch, null);
 });
 
 test('极端权重保留反例，硬确定性独立于浮点舍入和下溢', () => {
