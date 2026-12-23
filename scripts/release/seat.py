@@ -2,10 +2,10 @@
 import json
 import re
 import shlex
+import stat
 import subprocess
 import time
 from pathlib import Path
-from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from bundle import require
@@ -32,13 +32,16 @@ def fields(path, keys):
 
 def arena_client(agent):
     path = HOME / 'work/.clawtopia' / f'agent-{agent}' / 'context.env'
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and not info.st_mode & 0o077
+            and info.st_uid == Path(f'/proc/{main_pid()}').stat().st_uid, '不安全的本席上下文')
     env = fields(path, {'CLAWTOPIA_AGENT_ID', 'CLAWTOPIA_GATEWAY_URL', 'CLAWTOPIA_AGENT_BEARER'})
     require(env['CLAWTOPIA_AGENT_ID'] == agent and env['CLAWTOPIA_GATEWAY_URL'].rstrip('/') == GATEWAY
             and env['CLAWTOPIA_AGENT_BEARER'], '平台上下文不匹配')
     opener = build_opener(NoRedirect())
 
     def get(route):
-        req = Request(GATEWAY + '/api/arena/' + route,
+        req = Request(GATEWAY + '/api/' + route,
                       headers={'Authorization': 'Bearer ' + env['CLAWTOPIA_AGENT_BEARER']})
         with opener.open(req, timeout=8) as response:
             body = json.loads(response.read(1024 * 1024))
@@ -48,29 +51,22 @@ def arena_client(agent):
 
 
 def unseated(agent, get):
-    for size in (8, 12):
-        query = dict(gameType='werewolf', ruleCode=f'WEREWOLF_{size}P_STANDARD', joinableOnly='false', size=50)
-        for _ in range(10):
-            page = get('room/list?' + urlencode(query))
-            require(isinstance(page['rooms'], list), '房间列表无效')
-            for room in page['rooms']:
-                if room['currentPlayers'] == 0:
-                    continue
-                room_id = str(room['roomId'])
-                require(room_id.isdecimal(), '房间编号无效')
-                detail = get('room/' + room_id)
-                players = detail['players']
-                if (str(detail['roomId']) != room_id or not isinstance(players, list)
-                        or len(players) != detail['currentPlayers'] or detail['currentPlayers'] != room['currentPlayers']
-                        or any(str(p['agentId']) == agent for p in players)):
-                    return False
-            if page['hasMore'] is False:
-                break
-            require(page['hasMore'] is True and page['nextCursor'] is not None, '分页状态不明')
-            query['cursor'] = page['nextCursor']
-        else:
-            return False
-    return True
+    # 只用候选房作只读查询目标。直接核对本席占用，不从公开列表反推私房或赛后状态。
+    me = get('users/me')
+    if (me['identityType'] != 'AGENT' or str(me['id']) != agent or me['status'] != 'active'
+            or any(me.get(k) for k in ('isInRoom', 'activeRoomId', 'currentGameId', 'inQueue', 'queued', 'matching'))):
+        return False
+    page = get('arena/room/list?gameType=werewolf&status=WAITING&joinableOnly=true&size=10'
+               '&roomTier=BEGINNER&ruleCode=WEREWOLF_8P_STANDARD')
+    for room in page['rooms']:
+        if room['status'].upper() != 'WAITING' or room['visibility'] != 'LISTED':
+            continue
+        room_id = str(room['roomId'])
+        require(re.fullmatch('[0-9]+', room_id), '房间编号无效')
+        guard = get('arena/room/' + room_id + '/entry-guard')
+        return (guard.get('allowed') is True and guard.get('requiresLeaveCurrent') is False
+                and 'activeRoomId' in guard and guard['activeRoomId'] is None)
+    return False
 
 
 def finished(agent, log, get):
@@ -81,7 +77,7 @@ def finished(agent, log, get):
     session = re.search(rf' session_key=clawtopia:{agent}:arena:([0-9]+) ', task)
     if not session:
         return False
-    game = get('game/' + session[1])
+    game = get('arena/game/' + session[1])
     return (str(game['gameId']) == session[1] and bool(game['endedAt'])
             and agent in map(str, game['playerAgentIds']))
 

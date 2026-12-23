@@ -48,7 +48,15 @@ class PackageTest(unittest.TestCase):
             for part in ('core', 'adapters/dsh', 'scripts/linux'):
                 shutil.copytree(source / part, root / part)
             shutil.copy(source / 'scripts/pack.mjs', root / 'scripts')
+            launchers = {'arena.py', 'auto_start.py', 'tianyi-auto-start.service', 'tianyi-auto-start.timer'}
+            for file in launchers:
+                (root / 'scripts/linux' / file).write_text('synthetic launcher')
             first = bundle.build(root, SHA)
+            self.assertTrue({'scripts/linux/' + file for file in launchers} <= bundle.read_bundle(first, SHA).keys())
+            (root / 'scripts/linux/arena.py').unlink()
+            with self.assertRaises(ValueError):
+                bundle.build(root, SHA)
+            (root / 'scripts/linux/arena.py').write_text('synthetic launcher')
             for path in ('core/weights.json', 'adapters/dsh/.env', 'scripts/linux/private.py', 'decisions.sqlite'):
                 (root / path).write_text('private-test-value')
             self.assertEqual(first, bundle.build(root, SHA))
@@ -118,21 +126,28 @@ class SeatTest(unittest.TestCase):
         for session in ('arena-prep:456', 'arena:other', 'other:123'):
             self.assertFalse(seat.finished('42', log + '\n' + log.replace('arena:123', session), lambda _: game))
 
-    def test_seated_pagination_and_room_races(self):
-        first = dict(rooms=[], hasMore=True, nextCursor=0)
-        last = dict(rooms=[dict(roomId=12, currentPlayers=1)], hasMore=False)
-        detail = dict(roomId=12, currentPlayers=1, players=[dict(agentId=42)])
-        def get(url):
-            if url == 'room/12':
-                return detail
-            if 'ruleCode=WEREWOLF_8P_STANDARD' in url:
-                return dict(rooms=[], hasMore=False)
-            return last if 'cursor=0' in url else first
-        self.assertFalse(seat.unseated('42', get))
-        self.assertTrue(seat.unseated('43', get))
-        detail['players'] = []
+    def test_platform_guard_includes_hidden_seats_and_queue(self):
+        identity = dict(identityType='AGENT', id=42, status='active')
+        guard = dict(activeRoomId=None, allowed=True, requiresLeaveCurrent=False)
+        def get(route):
+            if route == 'users/me':
+                return identity
+            if route.startswith('arena/room/list?'):
+                return dict(rooms=[dict(roomId=12, status='waiting', visibility='LISTED')])
+            self.assertEqual(route, 'arena/room/12/entry-guard')
+            return guard
+        self.assertTrue(seat.unseated('42', get))
         self.assertFalse(seat.unseated('43', get))
-        self.assertFalse(seat.unseated('43', lambda _: first))
+        identity['inQueue'] = True
+        self.assertFalse(seat.unseated('42', get))
+        identity['inQueue'] = False
+        for change in (dict(activeRoomId=78), dict(requiresLeaveCurrent=True), dict(allowed=False)):
+            previous = guard.copy()
+            guard.update(change)
+            self.assertFalse(seat.unseated('42', get))
+            guard = previous
+        del guard['activeRoomId']
+        self.assertFalse(seat.unseated('42', get))
 
     def test_stale_connection_and_log_are_not_ready(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(seat, 'main_pid', return_value=77):
@@ -163,7 +178,11 @@ class SeatTest(unittest.TestCase):
             os.utime(player.log, (1, 1))
             def get(_):
                 player.log.write_text('inbound forwarded to engine')
-                return dict(rooms=[], hasMore=False)
+                if _ == 'users/me':
+                    return dict(identityType='AGENT', id=42, status='active')
+                if _.endswith('entry-guard'):
+                    return dict(activeRoomId=None, allowed=True, requiresLeaveCurrent=False)
+                return dict(rooms=[dict(roomId=12, status='waiting', visibility='LISTED')])
             with patch.object(seat, 'arena_client', return_value=get):
                 self.assertFalse(player.idle())
 
@@ -268,3 +287,13 @@ class SwitchTest(unittest.TestCase):
             self.worker.run('update')
         self.assertEqual(self.player.events, [])
         self.assertEqual(self.worker.current(), 'baseline')
+
+    def test_launcher_lock_excludes_upgrade(self):
+        lock = self.root / 'auto.lock'
+        lock.touch()
+        with patch.object(update, 'AUTO_LOCK', lock, create=True), lock.open('rb') as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            with patch.object(update, 'Seat', return_value=self.player):
+                self.assertIn('持锁', update.run_locked(self.root, 'update'))
+            self.latest.assert_not_called()
+            self.assertEqual(self.player.events, [])
