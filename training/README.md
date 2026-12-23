@@ -41,10 +41,10 @@ python3 -m venv .venv
 ]
 ```
 
-- `annotated` 指本段核对过的字段。在此范围内，`labels` 没有对应项表示确认缺失。未核对的字段不参与损失。`claim` 只标发言人当前自称的角色。`includesWolf` 表示标注也核对了自称狼人。
+- `annotated` 指本段核对过的字段。在此范围内，`labels` 没有对应项表示确认缺失。未核对的字段不参与损失。`claim` 只标发言人当前自称的角色。`includesWolf` 表示标注也核对了自称狼人。十二席的 `includesGuard` 表示核对了守卫自称。两项独立标记，缺标的身份不参与损失和评分。
 - `good`、`wolf`、`save`、`poison` 是本人声称的查验和用药目标。`suspect` 和 `trust` 是本人的立场。`vote` 是明确的当前定票，`lean` 是倾向，两者至多一个当前目标。`conditional`、`reported`、`denied`、`withdraw` 分开表示条件、转述、否认和撤回。目标用席号数组。`owners` 可记录转述的来源和目标，字符卷积模型只训练转述目标。
 - 旧材料没有 `annotated` 时按身份、技能和立场标注处理，默认屏蔽混合票意。含有 `annotated` 且 `vote` 仍混合倾向与承诺的材料须标 `"voteScope":"mixed"`。遗言的票意、缺少原文定位的目标与对本人立场不参与训练。同一发言中对同一目标同时标为怀疑与信任，或同时报验好人与狼人时，训练和评测都屏蔽这两个冲突项，其他目标照常保留。
-- 同局跨组、时间重叠或声明人数不符会终止训练。按时间保留归一化后最早出现的文本。独立测试集在训练外保管，按相同口径排除重复。合成反例和真实对局分开计分。
+- 同局跨组、时间重叠或声明人数不符会终止训练。按时间保留归一化后最早出现的文本。训练和评分共用 `speechKey`，多位席号可以跨同一行的空格，换行时分别识别。独立测试集在训练外保管，按相同口径排除重复。合成反例和真实对局分开计分。
 
 ## 训练和检查权重
 
@@ -126,3 +126,18 @@ sha256sum "$PRIVATE/pairs.json" "$PRIVATE/weights.json" "$PRIVATE/forecast.json"
 ```
 
 `train_pairs.py` 按狼对拟合带二次正则项的对数权重，训练先验计入本人为存活平民和双方仍能继续游戏的条件。`train_forecast.py` 按每名投票人的合法候选训练树模型，在校准集选树数、温度和明确首选的阈值。缺少发言、最高分并列或分数不足时只保留条件分布。模型文件留在仓库外的私有目录。按[评测说明](../evaluation/README.md)核对留出局，再跑[双狼权重回环](../adapters/dsh/README.md)。
+
+## 十二人身份声明对照
+
+输入按整局分为 `train.json`、`validation.json` 和 `test.json`，统一标明 `boardSize: 12`。检查标注任务是否核对了守卫自称，再按每段覆盖情况填写 `includesGuard`。训练器只读取前两个集合。输出字段顺序见[角色覆盖约定](../docs/adr/0008-claim-coverage.md)。
+
+```bash
+.venv/bin/python -B training/train_semantic.py --board-size 12 --dim 48 --seed 181 \
+  --epochs 24 --min-positives 5 --train "$PRIVATE/train.json" \
+  --validation "$PRIVATE/validation.json" --output "$PRIVATE/cnn12.json"
+.venv/bin/python -B training/train_sequence.py --board-size 12 --seed 426 \
+  --epochs 12 --min-positives 5 --claim-loss binary --train "$PRIVATE/train.json" \
+  --validation "$PRIVATE/validation.json" --output "$PRIVATE/sequence12.json"
+```
+
+`binary` 是默认方式，各标签独立计算损失。`exclusive` 将本段核对过的身份与“未声明”放在同一组，后者的 logit 固定为零。未标角色不参与归一化。两种方式都保留逐席多标签损失、逐类阈值和冲突检查。选择种子或训练目标时，为各次导出指定不同的文件。参见[十二人对照](../docs/research/twelve-speech.md)与[评分命令](../evaluation/README.md)。

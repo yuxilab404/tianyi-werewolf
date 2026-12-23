@@ -5,6 +5,21 @@ const decimal = c => /\p{Nd}/u.test(c);
 const chinese = c => '零一二三四五六七八九十百千万两'.includes(c);
 const space = /[\p{White_Space}\u001c-\u001f]/u;
 
+// 同一行的全角和排版空格可归一化，换行两侧不能拼成一个席号。
+const lineBreak = /[\n\r\v\f\u001c-\u001e\u0085\u2028\u2029]/u;
+
+export function speechLines(text) {
+  return text.split(lineBreak).join('\n');
+}
+
+export function speechKey(text, size) {
+  // 先归一化整段，组合字符的不同编码不能绕过去重。原文位置仍从原句独立提取。
+  const normalized = text.normalize('NFKC');
+  const tokens = speechTokens(normalized, size);
+  const compact = normalized.replace(/[\p{White_Space}\u001c-\u001f]/gu, '');
+  return JSON.stringify([compact, tokens.map(t => t.target)]);
+}
+
 export function speechTokens(text, size) {
   if (typeof text !== 'string' || !Number.isInteger(size) || size < 1 || size > 12) {
     throw new Error('INVALID_SPEECH');
@@ -13,7 +28,8 @@ export function speechTokens(text, size) {
   let index = 0;
   for (const symbol of text) {
     for (const c of symbol.normalize('NFKC')) {
-      if (!space.test(c)) raw.push({ c, start: index, end: index + symbol.length, target: 0 });
+      if (lineBreak.test(c)) raw.push({ c: '\n' });
+      else if (!space.test(c)) raw.push({ c, start: index, end: index + symbol.length, target: 0 });
     }
     index += symbol.length;
   }
@@ -22,7 +38,7 @@ export function speechTokens(text, size) {
     const first = raw[i];
     const match = decimal(first.c) ? decimal : chinese(first.c) ? chinese : null;
     if (!match) {
-      result.push(first);
+      if (first.c !== '\n') result.push(first);
       i++;
       continue;
     }

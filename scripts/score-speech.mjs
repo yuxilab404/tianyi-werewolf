@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 import { readFileSync } from 'node:fs';
-import { loadClassifier } from '../adapters/dsh/local-model.mjs';
+import { resolve } from 'node:path';
+import { createSequence } from '../core/sequence.mjs';
+import { loadClassifier, readVerified } from '../adapters/dsh/local-model.mjs';
+import { speechKey } from '../core/seat-text.mjs';
 import { scoreSpeech } from '../evaluation/speech.mjs';
 
 function corpus(file, size, seen) {
@@ -16,29 +19,41 @@ function corpus(file, size, seen) {
   }).sort((a, b) => a.time - b.time);
 }
 
-function canonical(item) {
-  return item.text.normalize('NFKC').replace(/[\p{White_Space}\u001c-\u001f]/gu, '');
+// 仅供离线试验，序列权重不能通过平台任务或运行配置启用。
+function readSequence(file, sha, size) {
+  if (!file || !/^[0-9a-f]{64}$/.test(sha)) throw new Error();
+  return readVerified(resolve(file), sha, 16 * 1024 * 1024, data => {
+    if (data?.boardSize !== size) throw new Error();
+    return { version: data.format + ':' + sha, classify: createSequence(data) };
+  }, 'INVALID_SPEECH_EVALUATION');
 }
 
 try {
   const [sizeText, path, ...more] = process.argv.slice(2);
   const size = Number(sizeText);
-  if (!['8', '12'].includes(sizeText) || !path || more.length % 2) throw new Error();
+  if (!['8', '12'].includes(sizeText) || !path) throw new Error();
   const model = loadClassifier(process.env, size);
   const seen = new Set();
   const texts = new Set();
   const games = corpus(path, size, seen);
-  for (let i = 0; i < more.length; i += 2) {
-    if (more[i] !== '--exclude') throw new Error();
-    const previous = corpus(more[i + 1], size, seen);
+  let sequence;
+  for (let i = 0; i < more.length;) {
+    const flag = more[i++];
+    if (flag === '--sequence' && !sequence) {
+      sequence = readSequence(more[i], more[i + 1], size);
+      i += 2;
+      continue;
+    }
+    if (flag !== '--exclude' || !more[i]) throw new Error();
+    const previous = corpus(more[i++], size, seen);
     if (previous.at(-1).time >= games[0].time) throw new Error();
-    for (const game of previous) for (const item of game.items) texts.add(canonical(item));
+    for (const game of previous) for (const item of game.items) texts.add(speechKey(item.text, size));
   }
   const items = [];
   let duplicates = 0;
   for (const game of games) {
     for (const item of game.items) {
-      const key = canonical(item);
+      const key = speechKey(item.text, size);
       if (texts.has(key)) duplicates++;
       else items.push(item);
       texts.add(key);
@@ -48,6 +63,17 @@ try {
   if (model) {
     report.semanticVersion = model.semanticVersion;
     report.model = scoreSpeech(items, size, model.classify);
+  }
+  if (sequence) {
+    report.sequenceVersion = sequence.version;
+    report.sequence = scoreSpeech(items, size, sequence.classify);
+    if (model?.semanticVersion.startsWith('seat-cnn-v2:') && sequence.version.startsWith('seat-bilstm-v2:')) {
+      // 十二席验证局选定的分工。每个类别只用一路结果，冲突交给与单模型相同的观察层。
+      report.splitClaims = scoreSpeech(items, size, row => [
+        ...model.classify(row).filter(m => m.kind === 'VILLAGER'),
+        ...sequence.classify(row).filter(m => m.kind !== 'VILLAGER'),
+      ]);
+    }
   }
   console.log(JSON.stringify(report, null, 2));
 } catch {

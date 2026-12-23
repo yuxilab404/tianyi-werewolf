@@ -1,4 +1,4 @@
-"""离线训练发言分类器。每次训练只接受一种人数，导出 seat-cnn-v1。"""
+"""离线训练发言分类器。每次训练只接受一种人数，导出带身份通道布局的本地权重。"""
 
 import argparse
 import base64
@@ -16,14 +16,21 @@ from torch import nn
 import torch.nn.functional as F
 
 
-ROLES = ["VILLAGER", "SEER", "WITCH", "HUNTER", "WOLF"]
+BASE_ROLES = ["VILLAGER", "SEER", "WITCH", "HUNTER", "WOLF"]
 TARGETS = ["good", "wolf", "save", "poison", "suspect", "trust", "vote",
            "lean", "conditional", "reported", "denied", "withdraw"]
-FIELDS = ROLES + TARGETS
 LEGACY = ["claim", *TARGETS[:7]]
 SPECIAL = 4  # 补齐、未登录字、发言者席号、其他席号
 TRAINER = 'semantic-cnn-2'
 CORE = Path(__file__).resolve().parent.parent / "core"
+
+
+def roles_for(size):
+    return [*BASE_ROLES, "GUARD"] if size == 12 else list(BASE_ROLES)
+
+
+def fields_for(size):
+    return roles_for(size) + TARGETS
 
 
 def require(condition, reason):
@@ -69,12 +76,12 @@ def ordered_groups(groups, seen, board_size):
 # 只有程序固定的代码经 --eval 传入。发言通过 stdin 作为 JSON 数据读取。
 TOKENIZER = r"""
 import { readFileSync } from 'node:fs';
-import { speechTokens } from './seat-text.mjs';
+import { speechKey, speechTokens } from './seat-text.mjs';
 const { size, texts } = JSON.parse(readFileSync(0, 'utf8'));
-const result = texts.map(text => ({
-  canonical: text.normalize('NFKC').replace(/[\p{White_Space}\u001c-\u001f]/gu, ''),
-  tokens: speechTokens(text, size).map(({c, target}) => target || c),
-}));
+const result = texts.map(text => {
+  const tokens = speechTokens(text, size);
+  return { canonical: speechKey(text, size), tokens: tokens.map(({c, target}) => target || c) };
+});
 process.stdout.write(JSON.stringify(result));
 """
 
@@ -90,7 +97,7 @@ def tokenize(texts, board_size, core=CORE):
 
 def validate_item(item, board_size):
     required = {"text", "lastWord", "seat", "labels"}
-    allowed = required | {"annotated", "includesWolf", "voteScope", "owners"}
+    allowed = required | {"annotated", "includesWolf", "includesGuard", "voteScope", "owners"}
     require(isinstance(item, dict) and required <= item.keys() <= allowed, "发言字段不完整或多余")
 
     def seat(n):
@@ -100,14 +107,17 @@ def validate_item(item, board_size):
             "无效的发言者或原文")
     require(type(item["lastWord"]) is bool and type(item.get("includesWolf", False)) is bool,
             "遗言及狼身份覆盖标记应为布尔值")
+    require(type(item.get("includesGuard", False)) is bool and
+            (not item.get("includesGuard") or "GUARD" in roles_for(board_size)), "守卫声明覆盖标记无效")
     fields = item.get("annotated", LEGACY)
     require(isinstance(fields, list) and all(isinstance(k, str) for k in fields)
             and len(set(fields)) == len(fields), "监督范围不是无重复的字段数组")
     labels = item["labels"]
     require(isinstance(labels, dict) and labels.keys() <= set(fields) <= {"claim", *TARGETS},
             "标签超出监督范围")
-    require("claim" not in labels or labels["claim"] in ROLES, "身份声明无效")
+    require("claim" not in labels or labels["claim"] in roles_for(board_size), "身份声明无效")
     require(labels.get("claim") != "WOLF" or item.get("includesWolf"), "狼身份声明缺少标注范围")
+    require(labels.get("claim") != "GUARD" or item.get("includesGuard"), "守卫身份声明缺少标注范围")
     for key in TARGETS:
         values = labels.get(key, [])
         require(isinstance(values, list) and all(seat(n) for n in values)
@@ -140,9 +150,10 @@ def example(item, fields, tokens, board_size):
     speaker, labels = item["seat"], item["labels"]
     targets = [c if type(c) is int else 0 for c in tokens]
     words = [(2 if t == speaker else 3) if t else c for c, t in zip(tokens, targets)]
-    y = [int(labels.get("claim") == role) for role in ROLES]
-    mask = [int("claim" in fields and (r != "WOLF" or item.get("includesWolf", False)))
-            for r in ROLES]
+    roles = roles_for(board_size)
+    y = [int(labels.get("claim") == role) for role in roles]
+    coverage = {"WOLF": item.get("includesWolf", False), "GUARD": item.get("includesGuard", False)}
+    mask = [int("claim" in fields and coverage.get(r, True)) for r in roles]
     mentions = set(targets)
     opposites = {"good": "wolf", "wolf": "good", "suspect": "trust", "trust": "suspect"}
     for key in TARGETS:
@@ -214,7 +225,8 @@ class MeaningNet(nn.Module):
         self.layers = nn.ModuleList(nn.Sequential(
             nn.Conv1d(dim, dim, 3, padding=d, dilation=d, bias=False),
             nn.BatchNorm1d(dim), nn.ReLU()) for d in (1, 2, 4, 8, 16))
-        self.project = nn.Conv1d(dim, len(FIELDS), 1)
+        self.role_count = len(roles_for(board_size))
+        self.project = nn.Conv1d(dim, len(fields_for(board_size)), 1)
         nn.init.constant_(self.project.bias, -3.0)
 
     def forward(self, x, targets):
@@ -224,8 +236,8 @@ class MeaningNet(nn.Module):
         for layer in self.layers:
             h = (0.5 * h + layer(h)) * valid
         tokens = self.project(h).masked_fill(~valid, -1e4)
-        roles = tokens[:, :len(ROLES)].amax(2)
-        other = tokens[:, len(ROLES):]
+        roles = tokens[:, :self.role_count].amax(2)
+        other = tokens[:, self.role_count:]
         seats = h.new_full((x.size(0), len(TARGETS), self.board_size + 1), -1e4)
         seats.scatter_reduce_(2, targets[:, None].expand_as(other), other, "amax")
         return torch.cat((roles, seats[:, :, 1:].flatten(1)), 1)
@@ -238,7 +250,8 @@ def encode(tensor):
 
 
 def export(net, vocab, thresholds):
-    require(len(thresholds) == len(FIELDS) and all(
+    fields = fields_for(net.board_size)
+    require(len(thresholds) == len(fields) and all(
         v is None or (type(v) in (float, int) and abs(v) <= 64) for v in thresholds), "阈值无效")
     require(0 < len(vocab) <= 6144 and all(isinstance(c, str) and len(c) == 1 and vocab[c] == i
             for i, c in enumerate(vocab, SPECIAL)), "字表无效")
@@ -251,16 +264,18 @@ def export(net, vocab, thresholds):
         bias = norm.bias - norm.running_mean * scale
         params.append({"dilation": convolution.dilation[0],
                        "kernel": encode(matrix.permute(2, 1, 0)), "bias": encode(bias)})
-    return {"format": "seat-cnn-v1", "boardSize": net.board_size, "dim": net.lookup.embedding_dim,
-            "alphabet": list(vocab), "fields": FIELDS, "threshold": thresholds,
+    return {"format": "seat-cnn-v2" if net.board_size == 12 else "seat-cnn-v1",
+            "boardSize": net.board_size, "dim": net.lookup.embedding_dim,
+            "alphabet": list(vocab), "fields": fields, "threshold": thresholds,
             "embedding": encode(net.lookup.weight), "layers": params,
             "head": encode(net.project.weight[:, :, 0].T), "bias": encode(net.project.bias)}
 
 
 def regions(board_size):
     pos = 0
-    for key in FIELDS:
-        width = 1 if key in ROLES else board_size
+    roles = roles_for(board_size)
+    for key in fields_for(board_size):
+        width = 1 if key in roles else board_size
         yield key, slice(pos, pos + width)
         pos += width
 
@@ -315,15 +330,16 @@ def fit(train, validation, board_size, *, dim, epochs, seed, min_positives, stat
     val_batches = [batchify(validation[i:i+64], vocab) for i in range(0, len(validation), 64)]
     train_counts = support(batches, board_size)
     val_counts = support(val_batches, board_size)
-    enabled = {k for k in FIELDS if min(train_counts[k], val_counts[k]) >= min_positives}
+    fields = fields_for(board_size)
+    enabled = {k for k in fields if min(train_counts[k], val_counts[k]) >= min_positives}
     require(enabled, "没有同时满足训练及验证正例数要求的类别")
-    stats.update(trainer=TRAINER, boardSize=board_size, dim=dim, seed=seed, epochs=epochs,
+    stats.update(trainer=TRAINER if board_size == 8 else "semantic-cnn-guard-1", boardSize=board_size, dim=dim, seed=seed, epochs=epochs,
                  minPositives=min_positives, trainPositives=train_counts, validationPositives=val_counts)
     optimizer = torch.optim.AdamW(net.parameters(), lr=0.004)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, epochs, eta_min=0.00035)
-    weights = torch.tensor([5.0]*len(ROLES) + [p for p in
+    weights = torch.tensor([5.0]*net.role_count + [p for p in
         (8., 8., 10., 12., 2., 3., 5., 6., 8., 5., 10., 12.) for _ in range(board_size)])
-    boost = torch.tensor([1.0]*len(ROLES) + [p for p in
+    boost = torch.tensor([1.0]*net.role_count + [p for p in
         (1., 1., 1., 1., .65, .8, 1., 3., 3., 3., 3., 3.) for _ in range(board_size)])
     best, model = -1, None
     for epoch in range(1, epochs + 1):
@@ -344,7 +360,7 @@ def fit(train, validation, board_size, *, dim, epochs, seed, min_positives, stat
             best = score
             model = export(net, vocab, thresholds)
             stats.update(bestEpoch=epoch, calibrationF07=details,
-                         disabled=[k for k, limit in zip(FIELDS, thresholds) if limit is None])
+                         disabled=[k for k, limit in zip(fields, thresholds, strict=True) if limit is None])
     require(any(t is not None for t in model["threshold"]), "验证集无有效命中")
     return model
 

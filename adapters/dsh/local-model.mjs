@@ -11,7 +11,7 @@ import { createDecider, decide, versions } from '../../core/engine.mjs';
 export const rules = Object.freeze({ versions, decide });
 
 // 配置来自受信任的启动环境，任务正文没有选择模型的权限。
-function readVerified(file, expected, limit, decode, message) {
+export function readVerified(file, expected, limit, decode, message) {
   let fd;
   try {
     fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));

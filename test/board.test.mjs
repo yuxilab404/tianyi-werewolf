@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { speechTokens } from '../core/seat-text.mjs';
+import { speechKey, speechTokens } from '../core/seat-text.mjs';
 import { readTable } from '../core/evidence.mjs';
 import { decide } from '../core/engine.mjs';
 import { rankCandidates } from '../core/candidates.mjs';
@@ -67,4 +67,27 @@ test('按板型评估两位座号的行为和身份，同一份对照不混入�
   const eight = { ...turn, counts: { WOLF: 2, VILLAGER: 3, SEER: 1, WITCH: 1, HUNTER: 1 } };
   assert.throws(() => compareRecords([...rows, { ...rows[0], session: 'b', view: eight }],
     { decideFn: () => replay }), /MIXED_BOARDS/);
+});
+
+test('跨行席号分开，训练去重和规则提取共用同一边界', () => {
+  const compact = '我投12号说投10号';
+  assert.equal(speechKey('a\u030a相信10号', 12), speechKey('å相信10号', 12));
+  assert.equal(speechKey(compact, 12), speechKey('我投１ ２号说投10号', 12));
+  for (const gap of ['\n', '\r\n', '\r', '\u2028', '\u2029']) {
+    const text = '我投1' + gap + '2号说投10号';
+    const seats = speechTokens(text, 12).filter(s => s.target);
+    assert.deepEqual(seats.map(s => text.slice(s.start, s.end)), ['1', '2', '10']);
+    assert.notEqual(speechKey(text, 12), speechKey(compact, 12));
+    const table = readTable({ ...view, events: [talk(11, text)] });
+    assert.equal(table.announced[11], 1);
+    assert(table.statements.some(s => s.actor === 2 && s.mode === 'reported' && s.target === 10));
+  }
+});
+
+test('守卫声明只在十二席语义范围内识别，转述和否认不等于本人声明', () => {
+  const events = [talk(10, '我是守卫。'), talk(11, '10号说自己是守卫。'), talk(12, '我不是守卫。')];
+  const table = readTable({ ...view, events });
+  assert.deepEqual(table.claims, { 10: 'GUARD' });
+  const single = readTable({ day: 2, round: 1, selfSeat: 3, events: [talk(4, '我是守卫。')] });
+  assert.deepEqual(single.claims, {});
 });

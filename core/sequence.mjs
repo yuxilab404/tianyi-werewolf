@@ -1,10 +1,8 @@
 // 单层双向 LSTM。输入和输出按字符对齐，模型只读本轮公开发言。
 import { Buffer } from 'node:buffer';
 import { speechTokens } from './seat-text.mjs';
+import { speechLayout, voteFields } from './speech-fields.mjs';
 
-const fields = ['VILLAGER', 'SEER', 'WITCH', 'HUNTER', 'WOLF', 'good', 'wolf',
-  'save', 'poison', 'suspect', 'trust', 'vote', 'lean', 'conditional', 'reported',
-  'denied', 'withdraw', 'weak_vote'];
 const hidden = 64;
 const gates = 4 * hidden;
 
@@ -99,10 +97,8 @@ function validSymbol(c) {
 }
 
 function validate(data) {
-  check(data?.format === 'seat-bilstm-v1' && [8, 12].includes(data.boardSize));
+  const { fields, roleCount } = speechLayout(data, 'seat-bilstm');
   const { boardSize, threshold, tokens, bigrams } = data;
-  check(Array.isArray(data.fields) && data.fields.length === fields.length &&
-    fields.every((f, i) => f === data.fields[i]));
   check(Array.isArray(threshold) && threshold.length === fields.length &&
     fields.every((k, i) => threshold[i] === null || (k !== 'weak_vote' &&
       Number.isFinite(threshold[i]) && threshold[i] > 0 && threshold[i] < 1)));
@@ -124,7 +120,7 @@ function validate(data) {
   const b = unpack(data.pairWeights, (bigrams.length + 2) * 16);
   check(t.subarray(0, 40).every(v => v === 0) && b.subarray(0, 16).every(v => v === 0));
   return {
-    boardSize, threshold: threshold.slice(), words, pairs,
+    boardSize, fields, roleCount, threshold: threshold.slice(), words, pairs,
     forward: direction(data.forward, t, b), backward: direction(data.backward, t, b),
     projection: unpack(data.projection, 96 * 128, 128), projectionBias: unpack(data.projectionBias, 96),
     head: unpack(data.head, fields.length * 96, 96), headBias: unpack(data.headBias, fields.length),
@@ -180,7 +176,7 @@ function encode(model, { seat, text }) {
   const logits = chars.map((_, i) => {
     dense(state, 128 * i, model.projection, 128, features, model.projectionBias);
     for (let j = 0; j < features.length; j++) features[j] = gelu(features[j]);
-    const values = new Float32Array(fields.length);
+    const values = new Float32Array(model.fields.length);
     dense(features, 0, model.head, 96, values, model.headBias);
     check(values.every(Number.isFinite));
     return values;
@@ -189,13 +185,14 @@ function encode(model, { seat, text }) {
 }
 
 function decode({ chars, logits }, { text, seat, lastWord }, model) {
+  const { fields, roleCount } = model;
   const stride = model.boardSize + 1;
   const best = new Float32Array(fields.length * stride).fill(-Infinity);
   const positions = new Int32Array(best.length);
   for (let i = 0; i < chars.length; i++) {
     const { target } = chars[i];
-    for (let j = 0; j < (target ? fields.length : 5); j++) {
-      const slot = (j < 5 ? 0 : target) * fields.length + j;
+    for (let j = 0; j < (target ? fields.length : roleCount); j++) {
+      const slot = (j < roleCount ? 0 : target) * fields.length + j;
       if (logits[i][j] > best[slot]) {
         best[slot] = logits[i][j];
         positions[slot] = i;
@@ -208,7 +205,7 @@ function decode({ chars, logits }, { text, seat, lastWord }, model) {
     if (model.threshold[j] === null || best[i] === -Infinity) continue;
     const target = Math.floor(i / fields.length);
     const kind = fields[j];
-    if ((lastWord && j >= 11) || (target === seat && (kind === 'suspect' || kind === 'trust'))) continue;
+    if ((lastWord && voteFields.includes(kind)) || (target === seat && (kind === 'suspect' || kind === 'trust'))) continue;
     const score = sigmoid(best[i]);
     if (score < model.threshold[j]) continue;
     const { start, end } = chars[positions[i]];
