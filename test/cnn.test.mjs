@@ -6,6 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { readTable } from '../core/evidence.mjs';
+import { pairFeatures } from '../core/pair-weight.mjs';
+import { ballotColumns, createVoteEstimator } from '../core/ballot-forecast.mjs';
+import { createBallotProjector } from '../core/ballot-distribution.mjs';
+import { standardEight } from '../core/board.mjs';
 import { createClassifier } from '../core/cnn.mjs';
 import { loadPlayer, rules } from '../adapters/dsh/local-model.mjs';
 import { playTask } from '../adapters/dsh/player.mjs';
@@ -163,4 +167,94 @@ test('真实分类器将超过各自阈值的冲突都交给理解层，不按�
     assert.equal(table.statements.length, 12);
     assert(table.statements.every(s => s.estimate.conflict));
   }
+});
+
+test('双狼权重与语义摘要成对，平民首投生效且整局不能更换', t => {
+  const { directory, save } = workspace(t);
+  const semantic = save(sample());
+  const pure = loadPlayer(semantic);
+  const file = join(directory, 'pairs.json');
+  const data = { version: 'pair-logit-v2', board: { players: 8, wolves: 2, villagers: 3 },
+    semantic: true, semanticVersion: pure.versions.semanticVersion,
+    coefficients: Object.fromEntries(pairFeatures.map(k => [k, 0])) };
+  const savePair = data => {
+    const bytes = Buffer.from(JSON.stringify(data));
+    writeFileSync(file, bytes);
+    return { TIANYI_PAIR_FILE: file, TIANYI_PAIR_SHA256: createHash('sha256').update(bytes).digest('hex') };
+  };
+  const broken = savePair({ ...data, semanticVersion: 'seat-cnn-v1:' + 'f'.repeat(64) });
+  assert.throws(() => loadPlayer({ ...semantic, ...broken }), /INVALID_PAIR_MODEL/);
+  assert.throws(() => loadPlayer({ ...semantic, TIANYI_PAIR_FILE: file }), /PAIR_CONFIG/);
+  assert.throws(() => loadPlayer(broken), /PAIR_CONFIG/);
+  const pair = savePair(data);
+  assert.throws(() => loadPlayer({ ...semantic, ...broken }), /INVALID_PAIR_MODEL/);
+  const player = loadPlayer({ ...semantic, ...pair });
+  const game = table({ role: 'VILLAGER' });
+  const send = (prompt, player) => playTask({ directory, sessionId: 'combo', agentId: '90001', text: prompt, player });
+  let step = game.next();
+  step = game.next(send(step.value.prompt, player));
+  assert.throws(() => send(step.value.prompt, pure), /VERSION_MISMATCH/);
+  const other = savePair({ ...data, coefficients: { ...data.coefficients, [pairFeatures[0]]: .2 } });
+  assert.throws(() => send(step.value.prompt, loadPlayer({ ...semantic, ...other })), /VERSION_MISMATCH/);
+  const restarted = loadPlayer({ ...semantic, ...savePair(data) });
+  while (!step.done) {
+    const { prompt } = step.value;
+    const action = send(prompt, restarted);
+    assert(!action.audit && !action.pair && !JSON.stringify(action).includes(pair.TIANYI_PAIR_SHA256));
+    assert.equal(send(prompt, restarted), null);
+    step = game.next(action);
+  }
+  const db = new DatabaseSync(join(directory, 'decisions.sqlite'), { readOnly: true });
+  try {
+    const records = db.prepare('SELECT kind,data FROM decisions ORDER BY id').all()
+      .map(r => ({ kind: r.kind, ...JSON.parse(r.data) }));
+    const version = 'pair-logit-v2:' + pair.TIANYI_PAIR_SHA256;
+    assert(records.every(r => r.versions.pairVersion === version));
+    const points = replayPoints(records, player.decide);
+    assert(points.some(p => p.replay.audit.pair.applied));
+    assert(points.some(p => !p.replay.audit.pair.applied));
+    for (const { original, replay, view } of points) {
+      assert.deepEqual(original, replay);
+      assert.equal(replay.audit.pair.version, version);
+      if (replay.audit.pair.applied) {
+        assert.equal(view.round, 1);
+        assert.equal(Object.keys(replay.audit.pair.logits).length, 28);
+        assert(Object.values(replay.audit.pair.logits).every(x => x === 0));
+        assert.equal(replay.audit.roleCertainty[view.selfSeat].wolf, false);
+      } else {
+        const old = pure.decide(view);
+        assert.deepEqual(replay.action, old.action);
+        assert.deepEqual(replay.audit.wolfProbabilities, old.audit.wolfProbabilities);
+      }
+    }
+  } finally { db.close(); }
+});
+
+test('整桌首投预测只使用已绑定的编码器和当日公开发言，不能跨日复用', () => {
+  const bytes = Buffer.from(JSON.stringify(sample()));
+  const model = { version: 'public-ballot-1', boardSize: 8, round: 1, temp: 1, threshold: 0.6,
+    names: [...ballotColumns], trees: [[ballotColumns.indexOf('self'), 0.5, 0, 5]],
+    cnnSha256: createHash('sha256').update(bytes).digest('hex') };
+  const estimate = createVoteEstimator(model, bytes);
+  const alive = [2, 3, 4];
+  const day = { day: 1, alive, speeches: [{ seat: 2, text: '验3号' }] };
+  const result = estimate(day);
+  assert.deepEqual(result.predictions, { 2: 2 });
+  assert.equal(result.day, 1);
+  assert.equal(Object.keys(result.probabilities).length, alive.length);
+  for (const row of Object.values(result.probabilities)) {
+    assert(Math.abs(Object.values(row).reduce((a, b) => a + b) - 1) < 1e-12);
+  }
+  const bad = Buffer.from(JSON.stringify(sample(10)));
+  assert.throws(() => createVoteEstimator(model, bad), /INVALID_VOTE_MODEL/);
+  assert.throws(() => createVoteEstimator(model), /INVALID_VOTE_MODEL/);
+  const second = { counts: standardEight, selfSeat: 2, role: 'VILLAGER', day: 2, phase: 'day', round: 1,
+    pk: false, pkSeats: [], alive, events: [], options: [{ actionType: 'DAY_VOTE', targets: alive }] };
+  assert.throws(() => createBallotProjector()(second, result), /窗口/);
+  bytes.fill(0);
+  model.trees.length = 0;
+  for (const patch of [{ private: true }, { day: 2 }, { afterVote: true }, { round: 2 }, { lastWord: true }]) {
+    assert.deepEqual(estimate({ ...day, speeches: [...day.speeches, { seat: 3, text: '验4号', ...patch }] }), result);
+  }
+  assert.deepEqual(estimate({ ...day, speeches: [...day.speeches, ...day.speeches] }).predictions, {});
 });

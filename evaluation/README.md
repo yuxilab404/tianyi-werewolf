@@ -41,3 +41,22 @@ node scripts/compare.mjs --holdout 0.2 /path/to/decisions.sqlite
 - 同一局多个回执的相同标签只计一次。互斥的标签计入 `conflicts`，对应座位或票型不计分。原始材料与单局结果只在私有环境保存。
 
 转述来源按目标核对。已标转述却缺来源的目标保持未知。来源与已标转述目标不一致时拒绝评分。仅独立核对来源的样本可省略 `annotated` 中的 `reported`，独立来源结果不参与其他标签的统计。遗言不评分票意或转述来源。引文和互斥候选的排除、低分定票的降级以及规则补充均沿用运行端逻辑，模型一栏反映合并后的结果。
+
+## 八人普通首投
+
+按[首投训练说明](../training/README.md)准备整局 JSON，核实投票契约后传入 `--abstain allow` 或 `--abstain forbid`。一个批次只用一种契约。
+
+```bash
+.venv/bin/python -B training/score_ballots.py \
+  --earlier "$PRIVATE/first.json" "$PRIVATE/calibration.json" "$PRIVATE/validation.json" \
+  --games "$PRIVATE/test.json" --encoder "$PRIVATE/early-cnn.json" \
+  --forecast "$PRIVATE/forecast.json" --abstain allow
+```
+
+`--earlier` 按时间先后列出此前用于拟合和选型的整局文件。命令在加载模型前拒绝重复局和时间交叉，绑定编码器的文件摘要，只输出汇总。评测验证集时从此前的文件列表移除验证集。
+
+- `votes` 每次普通首投每席只计一次。`known` 包含明确弃票，`selected` 是有实投真值且报出首选的次数，`hits` 为其中命中次数。条件分布的 Brier 分数只覆盖确定投给某席的票。
+- `outcomes` 为每个存活平民分别替换本席投法。在其他选票都已知的 `complete` 个视角中，逐个比较全部 `options` 种投法的最高票名单，包含无人得票。比较时固定其他人的历史选票，预测时看不到这些选票。多项最高概率并列时不选名单。
+- `tiesCorrect` 要求平票席位完全一致。若本席不同投法可能改变最高票名单，记为一个 `pivotal` 视角，全部合法选项都命中才算 `pivotalCorrect`。多分类 Brier 分数为各类概率与实际结果指示值之差的平方和取样本均值，越低越好。
+
+双狼模型另用 `node scripts/compare.mjs` 比较原始决策点，配置见[回环说明](../adapters/dsh/README.md)。不要用本席之后的结果补齐当时没有证据的历史存活名单。

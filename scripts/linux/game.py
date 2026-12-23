@@ -262,8 +262,9 @@ class GameProbe:
         _, idle = await self.receive(ws, 0, dict(prompt=PREP, kind='READY', deadlineMs=None))
         await self.wait_idle(ws, 0, idle)
         self.ready = True
+        role = ['--villager'] if 'TIANYI_PAIR_FILE' in env else []
         table = await asyncio.create_subprocess_exec(
-            'node', 'scripts/table.mjs', cwd=repository, env=env,
+            'node', 'scripts/table.mjs', *role, cwd=repository, env=env,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, start_new_session=True, limit=2**20)
         try:

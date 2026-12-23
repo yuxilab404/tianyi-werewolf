@@ -1,4 +1,4 @@
-# 离线训练和核对发言分类器
+# 离线训练与评测
 
 `npm run ci` 只需要 Node。训练工具单独在本地 CPU 上运行，插件和复算命令都不加载 Python。先阅读 [ADR-0005](../docs/adr/0005-local-understanding.md)。
 
@@ -86,3 +86,45 @@ node training/pack-ensemble.mjs "$PRIVATE/sequence.json" "$PRIVATE/relations.jso
 `owners` 中的每一对都要求原发言者与本段说话人不同，目标已列在 `labels.reported` 中。缺少 `owners` 表示整个来源字段未标。标注了转述目标但该目标没有来源时，跳过该目标的来源监督。训练脚本用 Node 导出运行端的特征，在验证集上分别选择各类的阈值。单项阈值成绩和融合后表现分别核对。
 
 打包命令的最后三个参数分别控制直接采纳序列定票的最低分、较低定票需要的关系模型支持分（不足时降为倾向）、单独补充转述所需的关系分。示例值来自八人验证局。引文、条件、否认和冲突仍受[证据检查](../core/understanding.mjs)约束。打包会同时检查两份权重和训练人数，拒绝覆盖已有文件。固定整份文件摘要，再对独立测试局跑[发言评测](../evaluation/README.md)。
+
+## 八人普通首投
+
+[首投训练](../docs/adr/0007-first-ballot.md)复用以上环境中的 NumPy、SciPy、LightGBM、threadpoolctl 和 Node。运行以下检查只需这四个 Python 包及其依赖，不用真实牌局。
+
+```bash
+.venv/bin/python -B -m unittest discover -s training -p 'test_*.py'
+.venv/bin/python -B training/check_forecast.py
+```
+
+每份输入是整局数组。用同一匿名键合并同局多席的记录。先按时间划分，保留当时已知的顺序和存活名单。下面只展示一天。
+
+```json
+[{
+  "group": "demo",
+  "at": "2025-03-01T11:00:00Z",
+  "boardSize": 8,
+  "days": [{
+    "day": 1,
+    "alive": [1, 2, 3, 4, 5, 6, 7, 8],
+    "speeches": [{"seat": 3, "text": "我投4号。"}, {"seat": 7, "text": "先听5号。"}],
+    "actual": {"3": 4, "7": null}
+  }],
+  "truth": {"wolves": [2, 4], "villagers": [1, 3, 7]}
+}]
+```
+
+- `days` 从第一天起连续记录。只保留普通首投，`speeches` 每席每天一段，按当时发言顺序排列。没有发言的席位省略。输入不能包含私聊、遗言或复投发言。
+- `actual` 只填已核实的首投。明确弃票写 `null`，未知票省略。当前投票只用于事后评分和票向训练。它到下一天才可用作身份推断的历史证据。
+- `truth` 只用来选取当时存活的平民视角和监督双狼组合。仅训练或评测整桌票向可以省略整项，评分时相应对局不统计本席推演。身份不明时不要补猜测标签。
+- 同一批训练数据先生成一份整局文件，再按时间切分为票向拟合和校准两段。下例 `fit.json` 是 `first.json` 和 `calibration.json` 的并集。两个命令用到的语义模型仅可见各自训练范围内的数据，校准、验证和测试按整局分开。
+
+```bash
+.venv/bin/python -B training/train_pairs.py --train "$PRIVATE/fit.json" \
+  --semantic "$PRIVATE/weights.json" --ridge 2 --output "$PRIVATE/pairs.json"
+.venv/bin/python -B training/train_forecast.py --train "$PRIVATE/first.json" \
+  --calibration "$PRIVATE/calibration.json" --encoder "$PRIVATE/early-cnn.json" \
+  --output "$PRIVATE/forecast.json"
+sha256sum "$PRIVATE/pairs.json" "$PRIVATE/weights.json" "$PRIVATE/forecast.json" "$PRIVATE/early-cnn.json"
+```
+
+`train_pairs.py` 按狼对拟合带二次正则项的对数权重，训练先验计入本人为存活平民和双方仍能继续游戏的条件。`train_forecast.py` 按每名投票人的合法候选训练树模型，在校准集选树数、温度和明确首选的阈值。缺少发言、最高分并列或分数不足时只保留条件分布。模型文件留在仓库外的私有目录。按[评测说明](../evaluation/README.md)核对留出局，再跑[双狼权重回环](../adapters/dsh/README.md)。
