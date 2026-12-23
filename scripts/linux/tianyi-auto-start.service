@@ -3,6 +3,8 @@ Description=TianYi single-seat off-peak check
 After=network-online.target tianyi-werewolf.service
 ConditionPathExists=/etc/tianyi-werewolf/auto-start.env
 ConditionPathExists=/opt/tianyi-werewolf/auto-start/auto_start.py
+ConditionPathExists=/var/lib/ty-player/connector.log
+ConditionPathIsSymbolicLink=!/var/lib/ty-player/connector.log
 
 [Service]
 Type=oneshot
@@ -11,6 +13,7 @@ User=ty-player
 StateDirectory=ty-player ty-auto-start
 StateDirectoryMode=0700
 ReadOnlyPaths=/var/lib/ty-player
+StandardInput=file:/var/lib/ty-player/connector.log
 WorkingDirectory=/var/lib/ty-auto-start
 UMask=0077
 PrivateTmp=yes
