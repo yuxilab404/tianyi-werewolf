@@ -142,3 +142,63 @@ test('常用口语能区分主观怀疑、查验陈述和投票', () => {
   assert.deepEqual(claims, { 4: 'SEER' });
   assert.deepEqual(intents, { 8: 2 });
 });
+
+test('带座位的自称只在说话人与座位一致时成立', () => {
+  for (const [seat, text, role] of [
+    [7, '我是七号预言家', 'SEER'], [7, '7号预言家', 'SEER'],
+    [2, '２ 号女巫', 'WITCH'], [6, '我是六号猎人', 'HUNTER'],
+  ]) {
+    assert.deepEqual(interpret([speech(seat, text)]).claims, { [seat]: role }, text);
+    assert.deepEqual(interpret([speech(4, text)]).claims, {}, text);
+  }
+  for (const text of ['三号预言家？', '一号说：我是三号预言家', '如果我是三号预言家', '请重复：3号预言家']) {
+    assert.deepEqual(read(text).claims, {}, text);
+  }
+});
+
+test('本人直接给票的口语表达支持中文座位、时间和改票', () => {
+  for (const [text, target] of [
+    ['票投八号', 8], ['这轮票我会放在2号', 2], ['我的票给2', 2],
+    ['本轮票投六号', 6], ['我这票放在５号', 5], ['票投四号，我改投一号', 1],
+  ]) {
+    assert.deepEqual(read(text).intents, { 3: target }, text);
+  }
+});
+
+test('仅明确本人方向的倾向标记为软意向，保留原句', () => {
+  for (const [text, target] of [
+    ['今天我更倾向投1号', 1], ['票倾向出5号', 5], ['当前我倾向投七号', 7],
+    ['我这票更倾向于投给４号', 4], ['我倾向投6', 6],
+  ]) {
+    const { statements: [s], intents } = read(text);
+    assert.deepEqual([s.kind, s.mode, s.tentative, s.target, s.source], ['vote', 'uncertain', true, target, text], text);
+    assert.deepEqual(intents, {});
+  }
+});
+
+test('同一身份的自称、转述和对他人的猜测各自保留', () => {
+  const t = read('2号自称预言家。我猜5号是女巫。4号说自己是猎人。');
+  assert.deepEqual(t.statements.map(s => [s.actor, s.target, s.kind, s.role, s.mode]), [
+    [2, null, 'claim', 'SEER', 'reported'],
+    [3, 5, 'roleGuess', 'WITCH', 'uncertain'],
+    [4, null, 'claim', 'HUNTER', 'reported'],
+  ]);
+  assert.deepEqual(t.claims, {});
+});
+
+test('带栏目或否定的引语不改变当事人原表态', () => {
+  const t = read('我投4号。2号说：【行动计划】我投5号。6号说：“我不投4号。”');
+  assert.deepEqual(t.intents, { 3: 4 });
+  assert.equal(t.statements.at(-1).mode, 'reported');
+  assert.equal(t.statements.at(-1).negated, true);
+  assert.deepEqual(read('我投4号。1号和5号都可疑。我不投他。').intents, { 3: 4 });
+  assert.deepEqual(read('我投4号。我是村民。2号说：“我撤票，我退水。”').intents, { 3: 4 });
+});
+
+test('不把直接建议、软意向或未投票当成无条件承诺', () => {
+  for (const text of ['我建议投3号', '我还没有投5号', '我是说如果5号不说话，我会投6号',
+    '你看，假如我不解释，我投6号', '有人说：【行动计划】投6号']) {
+    assert.deepEqual(read(text).intents, {}, text);
+  }
+  assert.equal(read('【行动计划】自票').intents[3], 3);
+});

@@ -1,26 +1,112 @@
-// 枚举视角内的身份分配。角色总量、翻牌和本席已知信息是硬约束。
-// 软证据只给组合调权，下列经验权重有待新局校准。
-const roles = ['WOLF', 'SEER', 'WITCH', 'HUNTER', 'VILLAGER'];
+// 仅适用于两狼、预女猎、三民的八人局。固定按座位和角色顺序遍历。
+const board = { WOLF: 2, SEER: 1, WITCH: 1, HUNTER: 1, VILLAGER: 3 };
+const roles = Object.keys(board);
 const seats = Array.from({ length: 8 }, (_, i) => i + 1);
 
-function possibilities({ counts, selfSeat, role, privateInfo }, events, checks) {
-  if (!roles.every(r => Number.isInteger(counts[r]) && counts[r] >= 0) ||
-      roles.reduce((n, r) => n + counts[r], 0) !== seats.length) {
+function checkSeat(seat) {
+  if (!seats.includes(seat)) throw new Error('座位不在八人名单');
+}
+
+function constraintsFor({ counts, selfSeat, role, privateInfo, alive, day, round, options }, events, checks) {
+  if (Object.keys(counts).length !== roles.length || roles.some(r => counts[r] !== board[r])) {
     throw new Error('身份配置与八人局不符');
   }
-  const known = [{ seat: selfSeat, role }, ...events.filter(e => e.type === 'reveal')];
+  if (!alive.length || new Set(alive).size !== alive.length) throw new Error('存活座位缺失或重复');
+  alive.forEach(checkSeat);
+  const constraints = [{ source: 'self', seat: selfSeat, role }];
   if (role === 'WOLF') {
-    for (const seat of privateInfo.teammates) known.push({ seat, role: 'WOLF' });
+    for (const seat of privateInfo.teammates) {
+      if (seat === selfSeat) throw new Error('狼同伴与本席冲突');
+      constraints.push({ source: 'teammate', seat, role: 'WOLF' });
+    }
   }
-  const allowed = [[], ...seats.map(s => roles.filter(r =>
-    known.every(e => e.seat !== s || e.role === r) &&
-    checks.every(c => c.seat !== s || c.wolf === (r === 'WOLF'))))];
-  const remaining = { ...counts };
+  if (role === 'SEER') {
+    const beforeCheck = options?.some(o => o.actionType === 'SEER_CHECK' || o.actionType === 'SEER_SKIP_CHECK');
+    for (const c of checks) {
+      if (c.day > day || beforeCheck && c.day === day) continue;
+      if (!Number.isInteger(c.day) || c.day < 1 || typeof c.wolf !== 'boolean' || c.seat === selfSeat) {
+        throw new Error('查验信息冲突');
+      }
+      constraints.push({ source: 'check', day: c.day, seat: c.seat, wolf: c.wolf });
+    }
+  }
+  const deaths = new Map();
+  const nights = new Map();
+  let hunter = null;
+  for (const [eventIndex, e] of events.entries()) {
+    if (e.day > day || e.day === day && round != null && e.round > round) continue;
+    const { type, seat } = e;
+    if (type === 'reveal') {
+      constraints.push({ source: type, seat, role: e.role, eventIndex });
+    } else if (type === 'hunterResult') {
+      if (e.outcome === 'shot') checkSeat(e.target);
+      else if (e.target != null || !['pass', 'timeout', 'circuit', 'error'].includes(e.outcome)) {
+        throw new Error('无效猎人结果');
+      }
+      if (alive.includes(seat) || e.target === seat || alive.includes(e.target) ||
+          (hunter && (hunter.seat !== seat || hunter.day !== e.day ||
+            hunter.outcome !== e.outcome || hunter.target !== e.target))) {
+        throw new Error('猎人结果冲突');
+      }
+      hunter = e;
+      constraints.push({ source: type, seat, role: 'HUNTER', eventIndex });
+    } else if (type === 'death') {
+      checkSeat(seat);
+      const previous = deaths.get(seat);
+      if (alive.includes(seat) || previous && (previous.day !== e.day || previous.cause !== e.cause)) {
+        throw new Error('出局与可见记录冲突');
+      }
+      if (previous) continue;
+      deaths.set(seat, { day: e.day, cause: e.cause, eventIndex });
+      if (e.cause === 'night') {
+        if (!nights.has(e.day)) nights.set(e.day, []);
+        nights.get(e.day).push(seat);
+      }
+    }
+  }
+  for (const fact of constraints) checkSeat(fact.seat);
+
+  // 枪杀单列。只有夜死超过一人时，才需要解释狼刀之外的额外死亡。
+  const shots = [...deaths.keys()].filter(s => deaths.get(s).cause === 'shot');
+  if (shots.length > 1 || hunter && (
+    shots.some(s => s !== hunter.target || deaths.get(s).day !== hunter.day) ||
+    deaths.has(hunter.seat) && deaths.get(hunter.seat).day !== hunter.day ||
+    deaths.has(hunter.target) && deaths.get(hunter.target).cause !== 'shot'
+  )) throw new Error('猎人结果与出局记录冲突');
+  const publicShot = !!hunter || shots.length > 0;
+  for (const [night, dead] of nights) {
+    if (dead.length < 2) continue;
+    const earlier = [...deaths.keys()].filter(s => deaths.get(s).day < night);
+    constraints.push({ source: 'nightDeaths', day: night, seats: dead, earlier, publicShot,
+      eventIndices: [...dead, ...earlier].map(s => deaths.get(s).eventIndex) });
+  }
+  return constraints;
+}
+
+function possibleDeaths(world, nights) {
+  // 无公开窗口证据时兼容夜间私下开枪。唯一猎人只可能在自己出局当夜补一枪。
+  // 剩下的额外死亡每人需要一瓶毒，且女巫在那夜开始前必须还活着。
+  let poison = 1;
+  for (const { seats, earlier, publicShot } of nights) {
+    const canShoot = !publicShot && seats.some(s => world[s] === 'HUNTER');
+    const required = seats.length - 1 - Number(canShoot);
+    if (required > poison || required > 0 && earlier.some(s => world[s] === 'WITCH')) return false;
+    poison -= required;
+  }
+  return true;
+}
+
+export function enumerateWorlds(view, events, checks, dayAction) {
+  const constraints = constraintsFor(view, events, checks);
+  const nights = constraints.filter(c => c.source === 'nightDeaths');
+  const allowed = [[], ...seats.map(s => roles.filter(r => constraints.every(c =>
+    c.seat !== s || (c.source === 'check' ? c.wolf === (r === 'WOLF') : c.role === r))))];
+  const remaining = { ...view.counts };
   const assignment = [null];
   const worlds = [];
   function assign(seat) {
     if (seat > seats.length) {
-      worlds.push(assignment.slice());
+      if (possibleDeaths(assignment, nights)) worlds.push(assignment.slice());
       return;
     }
     for (const r of allowed[seat]) {
@@ -33,7 +119,15 @@ function possibilities({ counts, selfSeat, role, privateInfo }, events, checks) 
   }
   assign(1);
   if (!worlds.length) throw new Error('身份配置与可见信息冲突');
-  return worlds;
+  // 普通白天窗口要求狼、民、神都还有人。若无组合满足则单独报告阶段冲突。
+  if (dayAction) {
+    const active = worlds.filter(world => sides(world, view.alive).ongoing);
+    constraints.push({ source: 'dayAction', applied: active.length > 0 });
+    if (active.length) {
+      return { worlds: active, constraints, excludedByPhase: worlds.length - active.length, phaseConflict: false };
+    }
+  }
+  return { worlds, constraints, excludedByPhase: 0, phaseConflict: Boolean(dayAction) };
 }
 
 function sides(world, alive) {
@@ -43,10 +137,11 @@ function sides(world, alive) {
     if (world[s] === 'WOLF') wolves++;
     if (world[s] === 'VILLAGER') villagers++;
   }
-  return { wolves, villagers, gods: alive.length - wolves - villagers };
+  const gods = alive.length - wolves - villagers;
+  return { wolves, villagers, gods, ongoing: wolves > 0 && villagers > 0 && gods > 0 };
 }
 
-function weight(world, { claims, signals, ballots }, selfSeat) {
+export function weight(world, { claims, signals, ballots }, selfSeat) {
   let score = 0;
   for (const [s, role] of Object.entries(claims)) {
     if (role === 'VILLAGER' || Number(s) === selfSeat) continue;
@@ -76,44 +171,55 @@ function weight(world, { claims, signals, ballots }, selfSeat) {
   return Math.exp(Math.min(35, Math.max(-35, score)));
 }
 
-export function infer(view, evidence, checks, dayAction) {
-  const { alive } = view;
-  let worlds = possibilities(view, evidence.events, checks);
-  const total = worlds.length;
-  let phaseConflict = false;
-  // 白天仍在正常讨论或投票可排除已分胜负的组合。技能及遗言可能尚待结算。
-  if (dayAction) {
-    const ongoing = worlds.filter(world => {
-      const { wolves, villagers, gods } = sides(world, alive);
-      return wolves && villagers && gods;
-    });
-    if (ongoing.length) worlds = ongoing;
-    else phaseConflict = true;
-  }
-  const estimates = {};
-  for (const s of seats) estimates[s] = { wolf: 0, seer: 0, witch: 0, goodFinish: 0, wolfFinish: 0 };
+function totals() {
+  return { wolf: 0, seer: 0, witch: 0, hunter: 0, villager: 0, goodFinish: 0, wolfFinish: 0 };
+}
+
+export function infer(view, evidence, checks, dayAction, weigh = weight) {
+  // 硬约束回指原始视图。语义层去重后，events 中的位置可能与输入不同。
+  const { worlds, constraints, excludedByPhase, phaseConflict } = enumerateWorlds(view, view.events, checks, dayAction);
+  const { claims, signals, ballots } = evidence;
+  const context = weigh === weight ? evidence : structuredClone({ claims, signals, ballots });
+  let largest = 0;
+  const weights = worlds.map(world => {
+    const w = weigh(Object.freeze(world), context, view.selfSeat);
+    if (!Number.isFinite(w) || w <= 0) throw new Error('身份组合权重无效');
+    largest = Math.max(largest, w);
+    return w;
+  });
+
+  // 先按最大值缩放，避免总权重溢出。另记未加权的支持组合数，用于证明确定性。
+  const support = [null, ...seats.map(totals)];
+  const estimates = Object.fromEntries(seats.map(s => [s, totals()]));
   let mass = 0;
-  for (const world of worlds) {
-    const w = weight(world, evidence, view.selfSeat);
+  for (const [i, world] of worlds.entries()) {
+    const w = weights[i] / largest;
     mass += w;
-    const { wolves, villagers, gods } = sides(world, alive);
+    const { wolves, villagers, gods, ongoing } = sides(world, view.alive);
     for (const s of seats) {
-      const stats = estimates[s];
       const r = world[s];
-      if (r === 'WOLF') stats.wolf += w;
-      if (r === 'SEER') stats.seer += w;
-      if (r === 'WITCH') stats.witch += w;
-      // 给定这个组合且只让该席出局时，能否直接结束。多技能连锁仍待平台结算。
-      if (!alive.includes(s)) continue;
-      if (r === 'WOLF' && wolves === 1) stats.goodFinish += w;
-      if (r !== 'WOLF' && (r === 'VILLAGER' ? villagers : gods) === 1) stats.wolfFinish += w;
+      const key = r.toLowerCase();
+      estimates[s][key] += w;
+      support[s][key]++;
+      // 仅计算从未终局到单席出局触发胜负条件的分支。技能是否生效仍由行动推演判断。
+      if (!ongoing || !view.alive.includes(s)) continue;
+      const group = r === 'WOLF' ? wolves : r === 'VILLAGER' ? villagers : gods;
+      if (group !== 1) continue;
+      const finish = r === 'WOLF' ? 'goodFinish' : 'wolfFinish';
+      estimates[s][finish] += w;
+      support[s][finish]++;
     }
   }
   for (const s of seats) {
     const stats = estimates[s];
-    for (const key of Object.keys(stats)) stats[key] /= mass;
-    // 即使浮点加法丢失极小权重，也只有规则排除后才可把身份视作确定。
-    if (stats.wolf === 1 && worlds.some(world => world[s] !== 'WOLF')) stats.wolf = 1 - Number.EPSILON;
+    const certain = {};
+    for (const [key, n] of Object.entries(support[s])) {
+      certain[key] = n === 0 ? false : n === worlds.length ? true : null;
+      // 仍有反例时，舍入和下溢都不能产生代表硬结论的边界值。
+      const p = stats[key] / mass;
+      stats[key] = certain[key] === null ? Math.max(Number.MIN_VALUE, Math.min(1 - Number.EPSILON / 2, p)) : Number(certain[key]);
+    }
+    stats.certain = certain;
   }
-  return { estimates, worlds: worlds.length, excludedByPhase: total - worlds.length, phaseConflict };
+  return { estimates, worlds: worlds.length, constraints, excludedByPhase, phaseConflict };
 }

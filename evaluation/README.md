@@ -12,3 +12,18 @@ node scripts/soak.mjs --seconds 86400 --interval-seconds 3 --progress-seconds 60
 该工具每局在一次本地决定提交后结束子进程，再从同一数据库恢复并重投。完成一批后清理临时目录。结果包含时长、局数、重复次数、重启次数、错误数及进程峰值。它直接调用适配层，官方连接器和 DSH 另测。
 
 [scoring.mjs](scoring.mjs) 的 `replayPoints(records, decideFn)` 按原先顺序重建单局各决策点，只给替换算法当时可见的信息和先前的原局决定。`scorePoints(points, { roles, votes })` 对照独立的揭晓身份与实际票型。票型用 `day、round、seat、target` 关联。主动弃票的目标填 `null`，超时与未揭晓的记录不补成弃票。按决策点和座位统计已核实数、预测覆盖率、命中率与身份估计的 Brier 分数。
+
+## 对照两个版本
+
+在私有环境中使用一份或多份本席数据库，文件以只读模式打开。先留存有明确时间和结算编号的完整牌局。例如将最后两成留作时间对照。
+
+```bash
+node scripts/compare.mjs --holdout 0.2 /path/to/decisions.sqlite
+```
+
+命令输出汇总数据。按同一局最早的已知决策时间分组，同局不同席位和分界时刻相同的各局一起划分。没有可靠编号或时间的记录在 `unassigned` 单列，不进入时间对照。`all` 包含所有组。
+
+- `original` 是当时保存的判断，`current` 是新算法在同一输入上的结果。使用 [compareRecords](compare.mjs) 传入 `decideFn` 可只换一种方法。
+- `changedActions` 计入文字变化，`changedSelections` 只比较动作类型和参数。更正前的被拒尝试不参与计分。
+- `eligible`、`verified`、`scored` 分别统计可预测的座位、有真值的座位和实际给出有效预测的座位。命中率的分母是最后一项。没有样本时相应比例为 `null`。
+- 同一局多个回执的相同标签只计一次。互斥的标签计入 `conflicts`，对应座位或票型不计分。原始材料与单局结果只在私有环境保存。

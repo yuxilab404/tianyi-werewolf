@@ -1,3 +1,5 @@
+import { analyzeBallot, directWins } from './consequences.mjs';
+
 // 调整策略参数时同步更换版本，以便按行动时版本复核。
 export const strategy = Object.freeze({
   version: 'eight-seat-v1',
@@ -6,50 +8,55 @@ export const strategy = Object.freeze({
 });
 const round = n => Math.round(n * 1e6) / 1e6;
 
-function tally(predictions, target) {
-  const votes = new Map();
-  for (const s of Object.values(predictions).concat(target)) {
-    if (s) votes.set(s, (votes.get(s) ?? 0) + 1);
-  }
-  const highest = Math.max(0, ...votes.values());
-  const leaders = [...votes.keys()].filter(s => votes.get(s) === highest);
-  return { leaders, highest };
+// 只有硬约束才能判定某个条件必然成立。保留旧的纯数值评测输入。
+function certainty(stats, key) {
+  if (Object.hasOwn(stats.certain ?? {}, key)) return stats.certain[key];
+  return stats[key] === 1 ? true : stats[key] === 0 ? false : null;
 }
 
-// 得分只用于比较同一决策点的选择。goodFinish / wolfFinish 是假定仅该席
-// 出局时直接触发某方获胜条件的组合权重，尚未计入下一个行动或连锁技能。
-function scoreVote(view, predictions, estimates, target, advice) {
-  const { leaders, highest } = tally(predictions, advice ? null : target);
+export function enumerateCandidates(view, ballotTargets) {
+  return view.options.flatMap(({ actionType, targets }) => {
+    // 发言候选是可公开讨论的对象，不能当作平台投票动作。
+    if (actionType === 'DAY_SPEAK' || actionType === 'LAST_WORD') {
+      targets = [...ballotTargets.filter(s => s !== view.selfSeat), null];
+    }
+    return (targets.length ? targets : [null]).map(target => ({ actionType, target }));
+  });
+}
+
+// 只比较本轮直接出局的收益。平票待复投，连锁技能待后续结算。
+// 在同一组未定票分支上取等权平均差，作为局面分的一项，不解释为胜率。
+function scoreVote(view, predictions, estimates, target, consequences) {
   const wolf = view.role === 'WOLF';
   function value(s) {
     const { wolf: p, goodFinish, wolfFinish, seer, witch } = estimates[s];
     const edge = goodFinish - wolfFinish;
     return wolf ? 1 - 2 * p - 2 * edge + 0.35 * seer + 0.15 * witch : 2 * p - 1 + 2 * edge;
   }
-  // 只对有依据的票推演相对变化，不把未发话的玩家当成弃票。
-  const before = tally(predictions, null);
-  const leaderValue = top => top.length === 1 ? value(top[0]) : 0;
-  const impact = leaderValue(leaders) - leaderValue(before.leaders);
-  const support = Object.values(predictions).filter(s => s === target).length;
+  const { leaders, highest, branches, withoutOwnExile } = consequences;
+  const sum = counts => Object.entries(counts).reduce((n, [s, ways]) => n + ways * value(s), 0);
+  const impact = branches ? (sum(branches.exile) - sum(withoutOwnExile)) / branches.total : 0;
+  const support = target === null ? 0 : Object.values(predictions).filter(s => s === target).length;
   const own = target ? value(target) : 0;
   let score = strategy.voteImpact * impact;
   if (target) {
+    const knownWolf = certainty(estimates[target], 'wolf');
     score += own + 0.8 + support * strategy.support;
     if (target === view.selfSeat) score -= 12;
-    else if (estimates[target].wolf === (wolf ? 1 : 0)) score -= 8;
-    else if (!wolf && estimates[target].wolf === 1) score += 5;
+    else if (knownWolf === wolf) score -= 8;
+    else if (!wolf && knownWolf === true) score += 5;
   }
   return { score, leaders, highest, support, impact: round(impact), own: round(own) };
 }
 
-function scoreAction({ actionType, target }, view, predictions, estimates) {
+export function scoreAction({ actionType, target }, view, predictions, estimates, consequences) {
   const { selfSeat, privateInfo } = view;
   switch (actionType) {
     case 'LAST_WORD':
     case 'DAY_SPEAK':
     case 'DAY_VOTE':
     case 'DAY_VOTE_ABSTAIN':
-      return scoreVote(view, predictions, estimates, target, actionType === 'LAST_WORD' || view.pk && actionType === 'DAY_SPEAK');
+      return scoreVote(view, predictions, estimates, target, consequences);
     case 'SEER_SKIP_CHECK':
     case 'HUNTER_PASS':
     case 'WITCH_SKIP_SAVE':
@@ -59,19 +66,20 @@ function scoreAction({ actionType, target }, view, predictions, estimates) {
   const { wolf: p, goodFinish, wolfFinish, seer, witch } = estimates[target];
   const edge = goodFinish - wolfFinish;
   const self = selfSeat === target;
+  const knownWolf = certainty(estimates[target], 'wolf');
   switch (actionType) {
     case 'WOLF_KILL': {
       const proposed = privateInfo.proposal === target;
-      const ally = self || privateInfo.teammates.includes(target) || p === 1;
-      const finish = wolfFinish === 1 ? strategy.certainFinish : 3 * wolfFinish;
+      const ally = self || privateInfo.teammates.includes(target) || knownWolf === true;
+      const finish = certainty(estimates[target], 'wolfFinish') === true ? strategy.certainFinish : 3 * wolfFinish;
       const score = ally ? -20 : finish + seer + 0.5 * witch - 2 * p + (proposed ? strategy.consensus : 0);
       return { score, proposed, ally, seer: round(seer), witch: round(witch) };
     }
     case 'SEER_CHECK': {
       // 二元查验的方差衡量区分度，相近时优先解开争票焦点。
       const attention = Object.values(predictions).filter(s => s === target).length;
-      const score = self || p === 0 || p === 1 ? -1 : 4 * p * (1 - p) + strategy.information * attention;
-      return { score, attention, known: p === 0 || p === 1 };
+      const score = self || knownWolf !== null ? -1 : 4 * p * (1 - p) + strategy.information * attention;
+      return { score, attention, known: knownWolf !== null };
     }
     case 'WITCH_SAVE': {
       const wrongVictim = privateInfo.victim != null && target !== privateInfo.victim;
@@ -90,24 +98,43 @@ function scoreAction({ actionType, target }, view, predictions, estimates) {
   }
 }
 
-export function evaluateCandidates(view, predictions, estimates, ballotTargets) {
-  const candidates = view.options.flatMap(({ actionType, targets }) => {
-    // 发言候选是可公开讨论的对象，不能当作平台投票动作。
-    if (actionType === 'DAY_SPEAK' || actionType === 'LAST_WORD') {
-      targets = [...ballotTargets.filter(s => s !== view.selfSeat), null];
-    }
-    return (targets.length ? targets : [null]).map(target => ({ actionType, target }));
-  });
+// 发言与遗言只有预测票的当前分布，不给发言者加上一张尚不存在的票。
+function speechForecast(predictions) {
+  const counts = new Map();
+  for (const s of Object.values(predictions)) {
+    if (s !== null) counts.set(s, (counts.get(s) ?? 0) + 1);
+  }
+  const highest = Math.max(0, ...counts.values());
+  const leaders = [...counts.keys()].filter(s => counts.get(s) === highest);
+  return { highest, leaders };
+}
+
+export function evaluateCandidates(view, predictions, estimates, ballotTargets, value = scoreAction) {
+  const candidates = enumerateCandidates(view, ballotTargets);
+  const voting = candidates.some(c => c.actionType === 'DAY_VOTE' || c.actionType === 'DAY_VOTE_ABSTAIN');
+  const ballot = voting ? analyzeBallot(view, predictions, ballotTargets) : null;
+  const forecast = speechForecast(predictions);
   return candidates.map(candidate => {
-    const result = scoreAction(candidate, view, predictions, estimates);
-    const stats = estimates[candidate.target];
-    const ends = stats ? { goodFinish: round(stats.goodFinish), wolfFinish: round(stats.wolfFinish) } : {};
-    return { ...candidate, ...ends, ...result, score: round(result.score) };
+    const { actionType, target } = candidate;
+    const speaking = actionType === 'DAY_SPEAK' || actionType === 'LAST_WORD';
+    const consequences = speaking ? forecast : ballot?.get(target);
+    if (ballot) consequences.directWins = directWins(consequences.branches.exile, estimates);
+    const result = scoreAction(candidate, view, predictions, estimates, consequences);
+    const stats = estimates[target];
+    const ends = stats ? { goodFinish: stats.goodFinish, wolfFinish: stats.wolfFinish } : {};
+    if (value !== scoreAction) {
+      const custom = value(...structuredClone([candidate, view, predictions, estimates, consequences]));
+      result.score = typeof custom === 'number' ? custom : custom?.score;
+      if (custom && typeof custom === 'object') result.valuation = custom;
+    }
+    if (!Number.isFinite(result.score) || !Number.isFinite(round(result.score))) throw new Error('候选估值无效');
+    return { ...candidate, ...ends, ...result, ...(ballot && { consequences }), score: round(result.score) };
   });
 }
 
 export function rankCandidates(candidates, { selfSeat, day }) {
   // 同分时按天数和本席轮换次序，输入顺序不影响结果。阈值相等时保留技能。
   const order = t => t == null ? -1 : (t + 16 - selfSeat - day % 8) % 8;
-  return candidates.toSorted((a, b) => b.score - a.score || order(a.target) - order(b.target));
+  return candidates.toSorted((a, b) => b.score - a.score || order(a.target) - order(b.target) ||
+    (a.actionType < b.actionType ? -1 : a.actionType > b.actionType ? 1 : 0));
 }

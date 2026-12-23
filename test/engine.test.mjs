@@ -190,10 +190,10 @@ test('狼刀在提出方案前回应已有提议，并把实际目标说清', ()
   const role = 'WOLF';
   const options = [option('WOLF_KILL', [2, 3, 4])];
   const knife = proposal => play({ role, options, privateInfo: { teammates: [3], proposal } }).action;
-  assert.match(knife(2).speech, /^同意，刀2号。.+/);
+  assert.match(knife(2).speech, /^【行动计划】同意，刀2号。.+/);
   for (const proposal of [3, 5]) {
     const result = knife(proposal);
-    assert.match(result.speech, /^换刀，/);
+    assert.match(result.speech, /^【行动计划】换刀，/);
     assert.ok(result.speech.includes(`刀${result.actionData.targetSeat}号`));
   }
   const events = [talk(2, '我是预言家。')];

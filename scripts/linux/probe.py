@@ -152,15 +152,34 @@ async def run(root, deps, env, cycles, burst, game=None):
         samples = game.rss_samples
     done = asyncio.get_running_loop().create_future()
     connected = asyncio.Event()
+    reconnect_waiter = None
+
+    async def reconnect(ws):
+        nonlocal reconnect_waiter
+        require(reconnect_waiter is None, 'unexpected second reconnect attempt')
+        reconnect_waiter = asyncio.get_running_loop().create_future()
+        # Simulate transport loss, not a graceful WebSocket CLOSE exchange.
+        ws.transport.abort()
+        try:
+            await asyncio.wait_for(ws.wait_closed(), ACTION_TIMEOUT)
+            require(ws.close_code == 1006, 'expected abnormal gateway disconnect')
+            return await asyncio.wait_for(reconnect_waiter, ACTION_TIMEOUT)
+        except TimeoutError as error:
+            raise ProbeError('connector did not reconnect') from error
 
     async def handle(ws):
         try:
             if game is None:
                 await exchange(ws, timings, cycles, samples, checkpoints, burst)
             else:
-                require(not connected.is_set(), 'unexpected game connection')
+                if connected.is_set():
+                    require(reconnect_waiter is not None and not reconnect_waiter.done(),
+                            'unexpected game connection')
+                    reconnect_waiter.set_result(ws)
+                    await ws.wait_closed()
+                    return
                 connected.set()
-                await game.exchange(ws, REPOSITORY, env)
+                await game.exchange(ws, REPOSITORY, env, reconnect if game.replay is not None else None)
             if not done.done():
                 done.set_result(True)
             await ws.wait_closed()
@@ -202,7 +221,13 @@ async def run(root, deps, env, cycles, burst, game=None):
                     raise ProbeError('probe timed out during exchange')
                 require(proc.returncode is None, 'connector exited early')
                 launches = list((root / 'home').glob('argv.*'))
-                require(len(launches) == (2 if game is not None else 1), 'unexpected DSH launch count')
+                if game is not None:
+                    game.dsh_launches = len(launches)
+                if game is not None and game.replay is not None:
+                    # Re-registration may reuse the live DSH process or start another for the game session.
+                    require(len(launches) >= 2, 'missing DSH session launch')
+                else:
+                    require(len(launches) == (2 if game is not None else 1), 'unexpected DSH launch count')
                 for launch in launches:
                     args = launch.read_text().splitlines()
                     require(args[:2] == ['--profile', 'acp'] and args.count('--profile') == 1, 'unexpected profile')
@@ -218,7 +243,8 @@ async def run(root, deps, env, cycles, burst, game=None):
                                           rss_every_20_MiB=checkpoints,
                                           final_MiB=round(samples[-1][2]/2**20, 1))))
                 else:
-                    require(streams == game.replies + 1, 'local stream count mismatch')
+                    expected_streams = game.replies + 1 + (game.replay is not None)
+                    require(streams == expected_streams, 'local stream count mismatch')
             finally:
                 if not done.done():
                     done.cancel()
@@ -232,7 +258,7 @@ async def run(root, deps, env, cycles, burst, game=None):
                         if log_path.exists():
                             game.local_streams = log_path.read_text().splitlines().count('tianyi:local-stream')
             if game is not None:
-                require(game.local_streams == game.replies + 1, 'local stream count mismatch')
+                require(game.local_streams == expected_streams, 'local stream count mismatch')
 
 
 if __name__ == '__main__':
@@ -242,12 +268,15 @@ if __name__ == '__main__':
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--burst', action='store_true', help='send next task immediately after reply')
     modes.add_argument('--game', action='store_true', help='play one complete synthetic eight-seat game')
+    parser.add_argument('--reconnect', action='store_true', help='disconnect and replay an accepted game task')
     args = parser.parse_args()
+    if args.reconnect and not args.game:
+        parser.error('--reconnect requires --game')
     require(1 <= args.cycles <= 250, 'cycles must be between 1 and 250')
     deps = args.prefix.resolve() / 'node_modules'
     with tempfile.TemporaryDirectory(prefix='tianyi-') as tmp:
         root = Path(tmp)
-        game = GameProbe() if args.game else None
+        game = GameProbe(reconnect=args.reconnect) if args.game else None
         try:
             asyncio.run(run(root, deps, prepare(root, deps, args.game), args.cycles, args.burst, game))
         except Exception as error:

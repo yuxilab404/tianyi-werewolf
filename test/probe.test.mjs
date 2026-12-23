@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { probeReply } from '../adapters/dsh/probe.mjs';
+import { previousUserText } from '../adapters/dsh/input.mjs';
 import { currentInput, isReadyProbe } from '../adapters/dsh/player.mjs';
 
 const user = text => ({ source: { kind: "user" }, role: 'user', content: [{ type: 'text', text }] });
@@ -44,4 +45,16 @@ test('安装 Skill 后，运行时目录不会遮住赛前连通性检测，也�
   assert.throws(() => currentInput([...task, { role: 'assistant' }, catalog]), /NO_USER_TASK/);
   assert.throws(() => currentInput([context, catalog]), /NO_USER_TASK/);
   assert.equal(currentInput([...task, user('普通消息'), catalog]), '普通消息');
+});
+
+test('短纠错只关联相邻的任务与回复，不能跳过无法识别的消息', () => {
+  const prompt = user('上一轮的任务');
+  const retry = user('更正本轮');
+  const answer = { role: 'assistant', content: [{ type: 'text', text: '{}' }] };
+  const ctx = { ...user('环境'), source: { kind: 'runtime-context' } };
+  assert.equal(previousUserText([prompt, ctx, answer, retry, ctx]), '上一轮的任务');
+  for (const messages of [[prompt, retry], [prompt, answer, user('无关'), retry], [answer, retry],
+    [prompt, { ...prompt, source: { kind: 'other' } }, answer, retry]]) {
+    assert.equal(previousUserText(messages), undefined);
+  }
 });

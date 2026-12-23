@@ -63,12 +63,14 @@ test('只有本轮主动披露的验人能进入语言生成', () => {
   const checks = [{ day: 1, seat: 2, wolf: false }];
   const table = readTable(state);
   const plan = planSpeech(state, chosen, table, checks, null);
-  assert.deepEqual(Object.keys(plan).sort(), ['actionType', 'alreadySpoke', 'defense', 'point', 'probe', 'self', 'target', 'variant']);
-  assert.doesNotMatch(express(plan, 210), /2号|不可见|预言家/);
+  assert.equal(plan.audience, 'table');
+  assert.equal(plan.committed, false);
+  assert.deepEqual(plan.required, ['当前判断']);
+  assert.doesNotMatch(express({ fields: plan.fields, required: plan.required }, 210), /2号|不可见|预言家/);
   const hit = { day: 2, seat: 3, wolf: true };
   const reveal = planSpeech({ ...state, day: 2 }, chosen, table, [...checks, hit], null);
   assert.deepEqual(reveal.report, hit);
-  assert.match(express(reveal, 210), /验3号是狼/);
+  assert.match(express({ fields: reveal.fields, required: reveal.required }, 210), /【身份声明】.*验3号是狼/);
   assert.doesNotMatch(JSON.stringify(reveal), /不可见|privateInfo|checks|score/);
 });
 
@@ -85,4 +87,43 @@ test('已知最后一民与末神的出局后果独立于意见权重', () => {
     assert.equal(result.audit.alternatives[0].wolfFinish, 1);
     assert.equal(result.audit.alternatives[1].wolfFinish, 0);
   }
+});
+
+test('替换估计函数只影响有分歧的排序，身份硬约束和合法候选不变', async () => {
+  const { createDecider } = await import('../core/engine.mjs');
+  const events = [{ type: 'reveal', day: 1, seat: 2, role: 'HUNTER' }];
+  const decision = { ...view, events, phase: 'day', round: 1,
+    options: [{ actionType: 'DAY_VOTE', targets: [2, 3, 4] }], limits: { voteReason: 100 } };
+  const before = decide(decision);
+  const sample = structuredClone(decision);
+  const changed = createDecider({
+    algorithmVersion: 'offline-A', strategyVersion: 'weights-B',
+    predict() { return { 4: 3 }; },
+    weigh(world) { return world[3] === 'WOLF' ? 11 : 1; },
+  })(decision);
+  assert.equal(changed.audit.algorithmVersion, 'offline-A');
+  assert.equal(changed.audit.strategyVersion, 'weights-B');
+  assert.equal(changed.audit.worlds, before.audit.worlds);
+  assert.deepEqual(changed.audit.votePredictions, { 4: 3 });
+  assert.equal(changed.audit.wolfProbabilities[2], 0);
+  assert(changed.audit.wolfProbabilities[3] > before.audit.wolfProbabilities[3]);
+  assert.deepEqual(changed.audit.alternatives.map(a => a.target).sort(), [2, 3, 4]);
+  assert.deepEqual(decision, sample);
+  assert.deepEqual(decide(decision), before);
+  const versions = { algorithmVersion: 'test', strategyVersion: 'test' };
+  assert.throws(() => createDecider({ ...versions, weigh: () => 0 })(decision), /权重/);
+  assert.throws(() => createDecider({ ...versions, predict: () => ({ 4: 5 }) })(decision), /票向/);
+  assert.throws(() => createDecider({ predict: () => ({}) }), /版本/);
+});
+
+test('首位发言给出自己的判断和可核对的标准，纯提问不算投票承诺', () => {
+  const opening = decide(view);
+  assert.match(opening.action.speech, /^【当前判断】.*没定票/);
+  assert.doesNotMatch(opening.action.speech, /平安夜|昨晚|狼人|预言家/);
+  assert.match(opening.action.speech, /记录|记下|对照/);
+  assert.doesNotMatch(opening.action.speech, /我先看\d号|刀口|女巫救|我投\d号/);
+  assert.equal(opening.audit.plan.probe, true);
+  const vote = decide({ ...view, prior: [{ day: 1, ...opening }],
+    options: [{ actionType: 'DAY_VOTE', targets: [7, 8] }], limits: { voteReason: 120 } });
+  assert.doesNotMatch(vote.action.voteReason, /重新想过投|已不在候选|这是我目前的判断/);
 });

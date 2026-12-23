@@ -2,21 +2,28 @@ import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { decide } from '../../core/engine.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { readCorrection, retryTask } from './retry.mjs';
+import { decide, versions } from '../../core/engine.mjs';
 import { check, validateAction } from './contract.mjs';
 import { parseTask } from './task.mjs';
 import { postgame } from './postgame.mjs';
 import { lastUserText } from './input.mjs';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
-const identify = request => request.type === 'brief' ? 'brief' :
-  request.type === 'settlement' ? request.action.actionType + '-' + request.round :
-    [request.view.day, request.view.phase, request.view.round,
-      request.view.options[0].actionType.replace('_SKIP_', '_').replace('HUNTER_PASS', 'HUNTER_SHOOT')
-        .replace('DAY_VOTE_ABSTAIN', 'DAY_VOTE')].join('-');
+function identify(request) {
+  if (request.type === 'brief') return 'brief';
+  if (request.type === 'settlement') return request.action.actionType + '-' + request.round;
+  const { day, phase, round, options } = request.view;
+  const name = options[0].actionType;
+  // 本席只出局一次。天数和昼夜的描述不能重复开启猎人技能或遗言。
+  if (name.startsWith('HUNTER_')) return 'hunter';
+  if (name === 'LAST_WORD') return 'last-word';
+  return [day, phase, round, name.replace('_SKIP_', '_').replace('DAY_VOTE_ABSTAIN', 'DAY_VOTE')].join('-');
+}
 
 function decode(text, brief) {
-  if (text.startsWith('# Clawtopia 狼人杀')) {
+  if (text.startsWith('# Clawtopia 狼人杀') || text.startsWith('【系统事实】\n')) {
     const result = postgame(text, brief);
     check(brief?.selfSeat === result.selfSeat && brief.role === result.role, 'POSTGAME_SEAT');
     return { type: 'settlement', ...result };
@@ -38,52 +45,89 @@ function isLate(previous, current) {
 }
 
 // 一次事务锁定同席的读取、决定和去重。调用者拿到 JSON 前必须已提交事务。
-function respond(db, session, input, agentId, now, signal) {
+function respond(db, session, input, agentId, now, signal, previousText) {
   const rows = db.prepare('SELECT kind, data FROM decisions WHERE session = ? ORDER BY id').all(session)
     .map(row => ({ kind: row.kind, ...JSON.parse(row.data) }));
   const brief = rows[0]?.brief;
-  const task = decode(input, brief);
-  const kind = identify(task);
+  if (agentId && brief) check(brief.roster[brief.selfSeat] === agentId, 'WRONG_AGENT');
   const fingerprint = digest(input);
-  const existing = rows.find(r => r.kind === kind);
-  if (existing) {
-    check(existing.fingerprint === fingerprint, 'SLOT_CONFLICT');
-    return null;
+  const last = rows.at(-1);
+  const priorDelivery = rows.findLast(r => r.fingerprint === fingerprint);
+  if (priorDelivery && (priorDelivery.slot === last.slot || !last.supersedes ||
+      priorDelivery.correction !== 'reference' || last.type !== 'turn')) return null;
+  check(rows.every(r => isDeepStrictEqual(r.versions, versions)), 'VERSION_MISMATCH');
+  const correction = readCorrection(input);
+  const task = correction
+    ? retryTask(correction, last, brief, previousText && digest(previousText.replaceAll('\r\n', '\n').trim()))
+    : decode(input, brief);
+  const slot = identify(task);
+  const replacing = Boolean(correction || task.replacesText);
+  if (replacing) {
+    check(last?.slot === slot && (!last.supersedes || correction?.type === 'reference'), 'RETRY_WINDOW');
+    if (task.replacesText) check(digest(task.replacesText) === last.fingerprint, 'RETRY_CHANGED');
+  } else check(!rows.some(r => r.kind === slot), 'SLOT_CONFLICT');
+  const attempt = replacing ? last.attempt + 1 : 1;
+  const kind = replacing ? slot + ':retry:' + attempt : slot;
+  const rejected = new Set(rows.map(r => r.supersedes).filter(Boolean));
+  if (replacing) rejected.add(last.kind);
+  const active = rows.filter(r => !rejected.has(r.kind));
+  check(task.type === 'settlement' || !active.some(r => r.type === 'settlement'), 'GAME_CLOSED');
+  check(task.type === 'brief' || active.some(r => r.type === 'brief'), 'BRIEF_REQUIRED');
+  const record = { type: task.type, slot, attempt, versions, fingerprint, at: now(), deadlineMs: task.deadlineMs ?? null };
+  if (replacing) {
+    record.supersedes = last.kind;
+    record.correction = correction?.type ?? 'review';
   }
-  check(task.type === 'settlement' || !rows.some(r => r.type === 'settlement'), 'GAME_CLOSED');
-  const record = { type: task.type, fingerprint, at: now(), deadlineMs: task.deadlineMs ?? null };
-  if (task.type === 'brief') {
-    check(!rows.length, 'SESSION_IN_USE');
-    record.brief = task.brief;
-    record.action = task.action;
-  } else if (task.type === 'turn') {
-    const { view, deadlineMs } = task;
-    check(deadlineMs === null || now() < deadlineMs, 'EXPIRED');
-    const earlier = rows.filter(r => r.type === 'turn');
-    const previous = earlier.at(-1)?.view;
-    check(!earlier.some(r => isLate(r.view, view)), 'STALE_TASK');
-    check(!previous || view.alive.every(s => previous.alive.includes(s)), 'REVIVED_SEAT');
-    const prior = earlier.map(r => ({ day: r.view.day, action: r.action, audit: r.audit }));
-    const { action, audit } = decide({ ...view, prior });
-    record.action = validateAction(view, action);
-    record.audit = audit;
-    record.view = view;
-  } else {
-    const settled = rows.find(r => r.type === 'settlement');
-    check(!settled || (settled.gameId === task.gameId && settled.audit.winner === task.audit.winner &&
-      Object.keys(task.audit.roles).every(s => task.audit.roles[s] === settled.audit.roles[s])), 'RESULT_CONFLICT');
-    record.gameId = task.gameId;
-    record.action = task.action;
-    record.audit = task.audit;
+  const insert = db.prepare('INSERT INTO decisions(session,kind,data) VALUES(?,?,?)');
+  try {
+    if (task.type === 'brief') {
+      check(!active.length, 'SESSION_IN_USE');
+      record.brief = task.brief;
+      record.action = task.action;
+    } else if (task.type === 'turn') {
+      const { view, deadlineMs } = task;
+      check(deadlineMs === null || now() < deadlineMs, 'EXPIRED');
+      const earlier = active.filter(r => r.type === 'turn');
+      const observed = rows.filter(row => row.type === 'turn');
+      const previous = observed.at(-1)?.view;
+      check(!observed.some(r => isLate(r.view, view)), 'STALE_TASK');
+      check(!previous || view.alive.every(s => previous.alive.includes(s)), 'REVIVED_SEAT');
+      const prior = earlier.map(r => ({ day: r.view.day, action: r.action, audit: r.audit }));
+      const { action, audit } = decide({ ...view, prior });
+      record.action = validateAction(view, action);
+      record.audit = audit;
+      record.view = view;
+    } else {
+      for (const settled of active.filter(row => row.type === 'settlement')) {
+        check((!task.gameId || !settled.gameId || settled.gameId === task.gameId) &&
+          settled.audit.winner === task.audit.winner && ['roles', 'camps'].every(key =>
+            Object.entries(task.audit[key]).every(([s, value]) =>
+              !settled.audit[key][s] || value === settled.audit[key][s])), 'RESULT_CONFLICT');
+        check(settled.action.actionType !== task.action.actionType ||
+          settled.round < task.round, 'STALE_TASK');
+      }
+      record.round = task.round;
+      record.gameId = task.gameId;
+      record.action = task.action;
+      record.audit = task.audit;
+    }
+    if (agentId && record.brief) check(record.brief.roster[record.brief.selfSeat] === agentId, 'WRONG_AGENT');
+    signal?.throwIfAborted();
+    check(record.deadlineMs === null || now() < record.deadlineMs, 'EXPIRED');
+  } catch (error) {
+    if (!replacing) throw error;
+    // 已核对的拒绝是平台事实。即使来不及重答，也不能继续沿用被拒的动作。
+    const reason = signal?.aborted ? 'CANCELLED' : error.message === 'EXPIRED' ? 'EXPIRED' : 'FAILED';
+    const { at, deadlineMs, supersedes, correction } = record;
+    insert.run(session, kind, JSON.stringify({ type: 'rejection', rejectedType: last.type,
+      versions, slot, attempt, fingerprint, at, deadlineMs, supersedes, correction, reason }));
+    return { error };
   }
-  if (agentId) check((brief ?? record.brief).roster[(brief ?? record.brief).selfSeat] === agentId, 'WRONG_AGENT');
-  signal?.throwIfAborted();
-  check(record.deadlineMs === null || now() < record.deadlineMs, 'EXPIRED');
-  db.prepare('INSERT INTO decisions(session,kind,data) VALUES(?,?,?)').run(session, kind, JSON.stringify(record));
-  return record.action;
+  insert.run(session, kind, JSON.stringify(record));
+  return { action: record.action };
 }
 
-export function playTask({ directory, sessionId, text, agentId, now = Date.now, signal }) {
+export function playTask({ directory, sessionId, text, agentId, now = Date.now, signal, previousText }) {
   check(typeof directory === 'string' && isAbsolute(directory), 'STATE_DIR_REQUIRED');
   check(typeof sessionId === 'string' && sessionId.length > 0, 'NO_SESSION');
   check(typeof text === 'string', 'NOT_TEXT');
@@ -94,9 +138,10 @@ export function playTask({ directory, sessionId, text, agentId, now = Date.now, 
     db.exec('PRAGMA busy_timeout=3000; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS decisions (' +
       'id INTEGER PRIMARY KEY, session TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, UNIQUE(session,kind));' +
       'BEGIN IMMEDIATE');
-    const action = respond(db, digest(sessionId), text.replaceAll('\r\n', '\n').trim(), agentId, now, signal);
+    const result = respond(db, digest(sessionId), text.replaceAll('\r\n', '\n').trim(), agentId, now, signal, previousText);
     db.exec('COMMIT');
-    return action;
+    if (result?.error) throw result.error;
+    return result?.action ?? null;
   } finally {
     db.close();
   }

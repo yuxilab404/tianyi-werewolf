@@ -7,7 +7,7 @@ const root = resolve('.');
 function check(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
-    if (entry.isDirectory() && !['.git', 'node_modules', 'dist', '.codex'].includes(entry.name)) check(path);
+    if (entry.isDirectory() && !['.git', 'node_modules', 'dist', '.codex', '.local'].includes(entry.name)) check(path);
     if (!entry.isFile() || !path.endsWith('.md')) continue;
     for (const [, href] of read(path).matchAll(/\]\(([^)\s]+)\)/g)) {
       if (/^(https?:|mailto:|#)/.test(href)) continue;

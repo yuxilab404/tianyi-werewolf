@@ -1,9 +1,11 @@
 import { sameSet as same } from "./contract.mjs";
+import { renderFields } from "../../core/speech.mjs";
 
 const roles = new Map([
   ["平民", "VILLAGER"], ["村民", "VILLAGER"], ["狼人", "WOLF"], ["预言家", "SEER"],
   ["女巫", "WITCH"], ["猎人", "HUNTER"],
 ]);
+const standard = { WOLF: 2, SEER: 1, WITCH: 1, HUNTER: 1, VILLAGER: 3 };
 
 function check(ok, code = "postgame-format") {
   if (!ok) throw new Error(code);
@@ -15,10 +17,40 @@ function one(text, pattern) {
   return matches[0];
 }
 
-function split(text, heading) {
-  const parts = text.split(heading);
-  check(parts.length === 2, "postgame-section");
-  return parts;
+function markdownSections(text) {
+  const lines = [];
+  const blocks = [];
+  let offset = 0;
+  let fence = null;
+  for (const line of text.split("\n")) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (marker?.[1][0] === fence.marker[0] && marker[1].length >= fence.marker.length && !marker[2].trim()) {
+        blocks.push({ language: fence.language, text: text.slice(fence.start, offset - 1) });
+        fence = null;
+      }
+    } else if (marker) {
+      fence = { marker: marker[1], language: marker[2].trim(), start: offset + line.length + 1 };
+    } else lines.push({ line, start: offset, end: offset + line.length });
+    offset += line.length + 1;
+  }
+  check(!fence, "postgame-section");
+  return { lines, blocks };
+}
+
+function outsideFences(text) {
+  return markdownSections(text).lines;
+}
+
+function split(text, heading, required = true) {
+  const matches = outsideFences(text).filter(({ line }) => heading.test(line));
+  if (!required && matches.length === 0) return [text, null];
+  check(matches.length === 1, "postgame-section");
+  return [text.slice(0, matches[0].start), text.slice(matches[0].end)];
+}
+
+function authoritativeText(text) {
+  return outsideFences(text).map(({ line }) => line).join("\n");
 }
 
 function parseJson(raw) {
@@ -40,14 +72,18 @@ function team(role) {
   return role === "WOLF" ? "WOLF" : "GOOD";
 }
 
+function nameText(name) {
+  return name.replace(/\\\|/g, "|");
+}
+
 // 只在指定的席位表内取数据。昵称不进入输出。
-function roster(block, review, expected) {
+function roster(block, review) {
   const players = new Map();
   const ids = new Set();
-  for (const line of block.split("\n")) {
+  for (const { line } of outsideFences(block)) {
     if (!/^\|\s*\d/.test(line)) continue;
-    const cells = line.split("|").slice(1, -1).map(x => x.trim());
-    check(cells.length === (review ? 6 : 7));
+    const cells = [...line.trim().matchAll(/\|((?:\\.|[^\\|])*)/g)].map(m => m[1].trim());
+    check(cells.length === (review ? 7 : 8) && cells.pop() === "");
     const [num, id, name, title, side, , result] = review
       ? [cells[0], null, ...cells.slice(1)] : cells;
     const seat = Number(num);
@@ -59,37 +95,147 @@ function roster(block, review, expected) {
       check(/^[012]$/.test(result) && ["存活", "已出局"].includes(cells[4]));
     } else {
       check(/^\d+$/.test(id) && !ids.has(id), "postgame-id");
-      if (expected) check(expected[seat] === id, "POSTGAME_ROSTER");
       ids.add(id);
     }
-    players.set(seat, { seat, role, camp, id, name, used: review ? Number(result) : 0 });
+    players.set(seat, { seat, role, camp, id, name: nameText(name), used: review ? Number(result) : 0 });
   }
   check(players.size === 8, "postgame-roster");
+  check(Object.entries(standard).every(([role, count]) =>
+    [...players.values()].filter(player => player.role === role).length === count), "postgame-roster");
   return players;
 }
 
-function facts(report, review, players, selfSeat, role, side, winner) {
-  const gameId = one(report, /^#{1,3} 对局 ([\w-]+) 战报稿（上帝视角）$/gm)[1];
+// 只有整份战报都放在同一个 Markdown 围栏内时才解开它，正文引用继续保持隔离。
+function reportText(block) {
+  const { lines, blocks } = markdownSections(block);
+  const direct = lines.some(({ line }) =>
+    /^#{2,4} (?:二、玩家席位|三、对局实录)|^#{1,3} 对局 [\w-]+ 战报稿（上帝视角）$/.test(line));
+  if (direct) return block;
+  const reports = blocks.filter(b => b.language === "markdown");
+  check(reports.length <= 1, "postgame-section");
+  return reports[0]?.text ?? block;
+}
+
+function revealedPlayers(report, required) {
+  const [header] = split(report, /^#{2,4} 三、对局实录$/m, false);
+  const heading = /^#{2,4} 二、玩家席位（含隐藏身份）$/m;
+  const [, table] = split(header, heading, required);
+  if (table === null) {
+    check(!/^#{2,4} 二、玩家席位/m.test(authoritativeText(header)), "postgame-section");
+    return null;
+  }
+  return roster(table, false);
+}
+
+function briefPlayers(brief) {
+  check(brief && Object.hasOwn(standard, brief.role) && /^[1-8]$/.test(String(brief.selfSeat)) &&
+    Number.isInteger(brief.selfSeat) && shape(brief.counts, Object.keys(standard)) &&
+    Object.entries(standard).every(([key, n]) => brief.counts[key] === n) &&
+    shape(brief.roster, Array.from({ length: 8 }, (_, i) => String(i + 1))) &&
+    Object.values(brief.roster).every(id => typeof id === "string" && /^\d+$/.test(id)) &&
+    new Set(Object.values(brief.roster)).size === 8 && Array.isArray(brief.teammates) &&
+    brief.teammates.length === Number(brief.role === "WOLF") &&
+    brief.teammates.every(seat => Number.isInteger(seat) && seat >= 1 && seat <= 8 && seat !== brief.selfSeat), "postgame-brief");
+  return new Map(Object.entries(brief.roster).map(([num, id]) => {
+    const seat = Number(num);
+    const role = seat === brief.selfSeat ? brief.role : brief.teammates.includes(seat) ? "WOLF" : null;
+    return [seat, { seat, id, role, camp: role ? team(role) : null, name: null, used: 0 }];
+  }));
+}
+
+function checkBrief(brief, players, seat, role) {
+  if (!brief) return;
+  check(brief.selfSeat === seat && brief.role === role, "postgame-identity");
+  for (const [num, known] of briefPlayers(brief)) {
+    const player = players.get(num);
+    check(!player.id || player.id === known.id, "POSTGAME_ROSTER");
+    check(!known.role || known.role === player.role, "postgame-identity");
+  }
+}
+
+function ballot(line, players) {
+  const match = /^🗳️ 【(PK )?投票】([1-8])号 (.+)$/.exec(line);
+  if (!match) return null;
+  const actor = players.get(Number(match[2]));
+  const vote = { actor, target: undefined, pk: Boolean(match[1]) };
+  if (!actor?.name) return vote;
+  const body = nameText(match[3]);
+  if (body === `${actor.name} → 弃票` || body === `${actor.name} 弃票`) {
+    vote.target = null;
+    return vote;
+  }
+  const prefix = `${actor.name} → `;
+  if (!body.startsWith(prefix)) return vote;
+  const choice = /^([1-8])号 (.+)$/.exec(body.slice(prefix.length));
+  if (!choice) return vote;
+  const target = players.get(Number(choice[1]));
+  if (target?.name === choice[2]) vote.target = target;
+  return vote;
+}
+
+function readVotes(log, players) {
+  const body = authoritativeText(log).split(/^### 🏁/m)[0];
+  const dawn = /^### ☀️? 第\s*(\d+)\s*天黎明$/;
+  const lines = body.split("\n");
+  const dated = lines.some(line => dawn.test(line));
+  const sectioned = lines.some(line => line.startsWith("### "));
+  const found = [];
+  const tally = new Map();
+  let day = null;
+  let round = null;
+  for (const line of lines) {
+    if (/^#{1,2} /.test(line)) break;
+    if (/^#{3,6} /.test(line)) {
+      const match = dawn.exec(line);
+      if (match) day = Number(match[1]);
+      else if (/^### (?:🌙|.*第\s*\d+\s*夜)/.test(line)) day = null;
+      round = line === "### 投票放逐" ? 1 : line === "### 平票 PK 投票" ? 2 : null;
+      continue;
+    }
+    if ((sectioned && round === null) || (dated && !(day > 0 && Number.isSafeInteger(day)))) continue;
+    const vote = ballot(line, players);
+    if (!vote) continue;
+    const voteRound = vote.pk ? 2 : round;
+    const key = day && voteRound ? `${day}/${voteRound}/${vote.actor.seat}` : null;
+    const record = { ...vote, day, round: voteRound, key };
+    if (key) {
+      if (!tally.has(key)) tally.set(key, []);
+      tally.get(key).push(record);
+    }
+    found.push(record);
+  }
+  const valid = found.filter(vote => vote.target !== undefined && (!vote.key || tally.get(vote.key).length === 1));
+  const conflicts = [...tally.values()].filter(records => new Set(records
+    .filter(vote => vote.target !== undefined).map(vote => vote.target?.seat ?? null)).size > 1)
+    .map(([{ day, round, actor }]) => ({ day, round, seat: actor.seat }));
+  return {
+    // 旧合成战报的无日次票型仍可用于赛后发言，但不能用于评测。
+    evidence: valid.filter(vote => vote.target && vote.actor.camp && vote.target.camp).map(({ actor, target }) =>
+      ({ actor, target, hit: actor.camp !== target.camp })),
+    labels: valid.filter(vote => vote.key).map(({ day, round, actor, target }) =>
+      ({ day, round, seat: actor.seat, target: target?.seat ?? null })),
+    conflicts,
+  };
+}
+
+function facts(report, players, selfSeat, role, side, winner, revealed = players) {
+  const [rawHeader, log] = split(report, /^#{2,4} 三、对局实录$/m, false);
+  const header = authoritativeText(rawHeader);
+  const ids = [...header.matchAll(/^#{1,3} 对局 ([\w-]+) 战报稿（上帝视角）$/gm)];
+  check(ids.length <= 1, "postgame-field");
+  const gameId = ids[0]?.[1] ?? null;
   const me = players.get(selfSeat);
   check(me?.role === role && me.camp === side, "postgame-identity");
-  const [header, log = "", extra] = report.split(/^#{2,4} 三、对局实录$/m);
-  check(extra === undefined, "postgame-section");
-  if (!review || header.includes("- 对局结果：")) {
+  if (header.includes("- 对局结果：")) {
     const result = one(header, /^- 对局结果：\*\*(好人|狼人)胜利\*\*$/gm)[1];
     check(winner === (result === "好人" ? "GOOD" : "WOLF"), "postgame-winner");
   }
-  // 仅取公开投票事件。跳过玩家发言、投票理由及夜间私有记录。
-  const votes = [];
-  for (const line of log.split(/^### 🏁/m)[0].split("\n")) {
-    const vote = /^🗳️ 【(?:PK )?投票】([1-8])号 (\S+) → ([1-8])号 (\S+)$/.exec(line);
-    if (!vote) continue;
-    const actor = players.get(Number(vote[1]));
-    const target = players.get(Number(vote[3]));
-    if (actor.name !== vote[2] || target.name !== vote[4]) continue;
-    votes.push({ actor, target, hit: actor.camp !== target.camp });
-  }
-  const audit = { winner, roles: Object.fromEntries([...players].map(([s, p]) => [s, p.role])) };
-  return { gameId, selfSeat, role, me, players, votes, audit };
+  const { evidence: votes, labels, conflicts } = readVotes(log ?? "", players);
+  const camps = Object.fromEntries([...players].filter(([, p]) => p.camp).map(([s, p]) => [s, p.camp]));
+  const audit = { winner, camps, roles: Object.fromEntries([...players].filter(([, p]) => p.role)
+    .map(([s, p]) => [s, p.role])), votes: labels, voteConflicts: conflicts };
+  const roster = revealed ? Object.fromEntries([...revealed].map(([s, p]) => [s, p.id])) : null;
+  return { gameId, selfSeat, role, me, players, votes, roster, audit };
 }
 
 function choose(ctx, candidates, credit) {
@@ -111,35 +257,105 @@ function explain(ctx, pick, credit) {
   const vote = pick.evidence.at(-1);
   if (vote) {
     const target = label(ctx, vote.target.seat);
-    return credit ? `${who}投过${target}，这票压中了对面` : `${who}投过${target}，这票打到自家人了`;
+    return credit ? `${who}投过${target}，目标属于对方阵营` : `${who}投过${target}，目标属于同阵营`;
   }
   const actor = ctx.votes.findLast(v => v.target.seat === pick.seat)?.actor;
-  if (actor && actor !== ctx.me) return `${who}吃过${label(ctx, actor.seat)}的票，这事我还记着呢`;
-  return credit ? `${who}在赢的这边，我手上没更多票型能分高下` : `${who}跟我一队，这局输了，我也得分一半`;
+  if (actor && actor !== ctx.me) return `${who}曾收到${label(ctx, actor.seat)}的票`;
+  return credit ? `${who}属于胜方，现有记录不足以进一步比较贡献` : `${who}与我同阵营，现有记录不足以确定具体责任`;
 }
 
-function finish(ctx, round, action, reason) {
-  const { gameId, selfSeat, role, audit } = ctx;
-  return { gameId, selfSeat, role, round, action, audit: { ...audit, reason } };
+function render(plan, limit) {
+  try { return renderFields(plan.fields, limit, plan.required); }
+  catch { throw new Error("postgame-length"); }
+}
+
+function finish(ctx, round, action, reason, plan) {
+  const { gameId, selfSeat, role, roster, audit } = ctx;
+  return { gameId, selfSeat, role, roster, round, action, audit: { ...audit, reason, plan } };
+}
+
+function mvpWinner(text) {
+  const [, result, winner] = one(text, /^- 对局结果=(GOOD|WOLF)_WIN，胜方阵营=(GOOD|WOLF)。$/gm);
+  check(result === winner, "postgame-winner");
+  return winner;
+}
+
+function mvpCandidate(players, selfSeat, winner, seat, id, role = null, name = null) {
+  const player = players.get(seat);
+  check(player && player.id === id && seat !== selfSeat && (!player.camp || player.camp === winner) &&
+    (!role || (Object.hasOwn(standard, role) && team(role) === winner && (!player.role || role === player.role))), "postgame-candidate");
+  player.camp = winner;
+  if (role) player.role = role;
+  if (name && !player.name) player.name = nameText(name);
+  return seat;
+}
+
+function checkPartialRoster(players) {
+  const known = [...players.values()];
+  check(Object.entries(standard).every(([role, count]) => known.filter(p => p.role === role).length <= count) &&
+    known.filter(p => p.camp === "WOLF").length <= standard.WOLF &&
+    known.filter(p => p.camp === "GOOD").length <= 8 - standard.WOLF, "postgame-roster");
 }
 
 function mvp(text, brief) {
-  const [intro, rest] = split(text, /^## 三、上帝视角完整对战稿$/m);
-  const [report, task] = split(rest, /^## 四、投票限制$/m);
-  const [limits, output] = split(task, /^## 【输出格式】$/m);
+  const [rawIntro, rest] = split(text, /^## 三、上帝视角完整对战稿$/m);
+  const [reportBlock, task] = split(rest, /^## 四、投票限制$/m);
+  const report = reportText(reportBlock);
+  const [rawLimits, output] = split(task, /^## 【输出格式】$/m);
+  const intro = authoritativeText(rawIntro);
+  const limits = authoritativeText(rawLimits);
   const [, seat, id, role, side] = one(intro, /^- 你是本局 ([1-8])号（agentId=(\d+)），角色=(\w+)，阵营=(GOOD|WOLF)。$/gm);
-  const [, result, winner] = one(intro, /^- 对局结果=(GOOD|WOLF)_WIN，胜方阵营=(GOOD|WOLF)。$/gm);
-  const players = roster(split(report, /^#### 二、玩家席位（含隐藏身份）$/m)[1].split("#### 三、")[0], false, brief?.roster);
-  const ctx = facts(report, false, players, Number(seat), role, side, winner);
-  check(ctx.me.id === id && result === winner && one(limits, /不能投给自己（你是 agentId=(\d+)）/g)[1] === id);
+  const winner = mvpWinner(intro);
+  const revealed = revealedPlayers(report, false);
+  const players = revealed ?? briefPlayers(brief);
+  const selfSeat = Number(seat);
+  checkBrief(brief, players, selfSeat, role);
+  check(players.get(selfSeat).id === id && one(limits, /^- 不能投给自己（你是 agentId=(\d+)）/gm)[1] === id);
   const [, camp, list] = one(limits, /^- 可投 MVP 候选（均属胜方 (GOOD|WOLF)，且不含你自己）：(.+)$/gm);
   check(camp === winner);
   const candidates = list.split("、").map(entry => {
     const [, num, agent] = one(entry, /^([1-8])号 agentId=(\d+)$/g);
-    const player = players.get(Number(num));
-    check(player.id === agent && player.camp === winner && player !== ctx.me, "postgame-candidate");
-    return player.seat;
+    return mvpCandidate(players, selfSeat, winner, Number(num), agent);
   });
+  checkPartialRoster(players);
+  const ctx = facts(report, players, selfSeat, role, side, winner, revealed);
+  return mvpAction(ctx, candidates, output);
+}
+
+function fallbackMvp(text, brief) {
+  const players = briefPlayers(brief);
+  const { selfSeat, role } = brief;
+  const [rawIntro, rest] = split(text, /^【候选列表】$/m);
+  const [rawList, tail] = split(rest, /^【本次限制】$/m);
+  const [, output] = split(tail, /^## 【输出格式】$/m);
+  const intro = authoritativeText(rawIntro);
+  const list = authoritativeText(rawList);
+  check(intro.includes("- 当前为赛后 MVP 投票。"), "postgame-field");
+  const winner = mvpWinner(intro);
+  const rows = list.trim().split("\n").filter(Boolean);
+  const array = rows.length === 1 && /^(?:- )?(?:候选 Agent ID(?: 列表)?[：:]\s*)?(\[.*\])$/.exec(rows[0]);
+  const candidates = array ? parseJson(array[1]).map(id => {
+    const seat = [...players.values()].find(player => player.id === id)?.seat;
+    return mvpCandidate(players, selfSeat, winner, seat, id);
+  }) : rows.map(row => {
+    const [, seat, name, id, summary] = one(row, /^- ([1-8])号 (.+?) -> agentId=(\d+)(?:（(.*)）)?$/g);
+    const declared = (summary ?? "").split(/，亮点(?:Key)?=/)[0].split("，");
+    const titles = declared.filter(item => item.startsWith("角色="));
+    const sides = declared.filter(item => item.startsWith("阵营="));
+    const role = /^角色=(\w+)$/.exec(titles[0] ?? "")?.[1] ?? null;
+    check(titles.length <= 1 && (!titles.length || role) &&
+      sides.length <= 1 && (!sides.length || sides[0] === `阵营=${winner}`), "postgame-candidate");
+    return mvpCandidate(players, selfSeat, winner, Number(seat), id, role, name);
+  });
+  checkPartialRoster(players);
+  const ctx = facts("", players, selfSeat, role, team(role), winner, null);
+  return mvpAction(ctx, candidates, output);
+}
+
+function mvpAction(ctx, candidates, output) {
+  output = authoritativeText(output);
+  const { players } = ctx;
+  check(candidates.length > 0 && new Set(candidates).size === candidates.length, "postgame-candidate");
   check(one(output, /^- ([A-Z_]+)（.*）$/gm)[1] === "MVP_VOTE");
   if (output.includes("顶层字段规则：")) {
     const fields = [...output.matchAll(/^- (\w+)：必填/gm)].map(match => match[1]);
@@ -155,19 +371,20 @@ function mvp(text, brief) {
   const round = 1;
   check(shape(spec.round, ["type"]) && spec.round.type === "integer", "postgame-round");
   const pick = choose(ctx, candidates, true);
-  const voteReason = `我投${pick.seat}号。${explain(ctx, pick, true)}。`;
   const [, min, max] = one(output, /^- voteReason：必填，(\d+)-(\d+) 个字/gm);
+  const plan = { fields: { 判断依据: `${explain(ctx, pick, true)}。`, 行动计划: `我投${pick.seat}号。` }, required: ["行动计划"] };
+  const voteReason = render(plan, Number(max));
   check(voteReason.length >= Number(min) && voteReason.length <= Number(max), "postgame-length");
   return finish(ctx, round, {
     actionType: "MVP_VOTE", voteReason, actionData: { targetAgentId: players.get(pick.seat).id, round },
-  }, voteReason);
+  }, voteReason, plan);
 }
 
 function targets(ctx, line, schema, eligible, allowNull = false) {
   const seats = line === "无" ? [] : line.split("、").map(part => {
     const [, num, name, tag, used] = one(part, /^([1-8])号(?:“([^”]*)”)?(?:（(你本人|已用([012])次)）)?$/g);
     const player = ctx.players.get(Number(num));
-    check(eligible(player) && (name === undefined || player.name === name) && (tag !== "你本人" || player === ctx.me) &&
+    check(eligible(player) && (name === undefined || player.name === nameText(name)) && (tag !== "你本人" || player === ctx.me) &&
       (!used || player.used === Number(used)), "postgame-candidate");
     return player.seat;
   });
@@ -185,12 +402,19 @@ function targets(ctx, line, schema, eligible, allowNull = false) {
 }
 
 function review(text, brief) {
-  const [intro, rest] = split(text, /^## 本局玩家$/m);
+  const [rawIntro, rest] = split(text, /^## 本局玩家$/m);
   const [table, after] = split(rest, /^## 候选目标$/m);
-  const [list, raw] = split(after, /^## 完整上帝视角(?:战报)?$/m);
-  const [summary, output] = split(raw, /^## 输出要求$/m);
-  const [report, previous, extra] = summary.split(/^## 此前复盘发言$/m);
-  check(extra === undefined, "postgame-section");
+  const [rawList, raw] = split(after, /^## 完整上帝视角(?:战报)?$/m);
+  const intro = authoritativeText(rawIntro);
+  const list = authoritativeText(rawList);
+  const [beforeOutput, output] = split(raw, /^## 输出要求$/m);
+  const [summary, correction] = split(beforeOutput, /^## 纠错说明$/m, false);
+  if (correction !== null) {
+    const reason = authoritativeText(correction);
+    check(!/^#{1,3} /m.test(reason) && /^上次回复没有被采用，[^\n]+$/m.test(reason), "postgame-correction");
+  }
+  const [reportBlock, previous] = split(summary, /^## 此前复盘发言$/m, false);
+  const report = reportText(reportBlock);
   const [, number, name] = one(intro, /^> 你是本局 ([1-8])号玩家“([^”]*)”。$/gm);
   const seat = Number(number);
   const role = roles.get(one(intro, /^> - 身份：\*\*([^*]+)\*\*$/gm)[1]);
@@ -198,24 +422,27 @@ function review(text, brief) {
   const winner = one(intro, /^> - 对局结果：\*\*(好人|狼人)阵营获胜\*\*$/gm)[1] === "好人" ? "GOOD" : "WOLF";
   const round = one(intro, /^这是你的第(一|二)次赛后发言/gm)[1] === "一" ? 1 : 2;
   const players = roster(table, true);
-  if (report.includes("## 二、玩家席位")) {
-    const revealed = roster(split(report, /^## 二、玩家席位（含隐藏身份）$/m)[1].split("## 三、")[0], false, brief?.roster);
-    for (const player of players.values()) {
-      check(player.role === revealed.get(player.seat).role, "postgame-identity");
-    }
-  }
+  const revealed = revealedPlayers(report, false);
   for (const player of players.values()) {
     if (player.name.endsWith("（你本人）")) {
       check(player.seat === seat, "postgame-identity");
       player.name = player.name.replace(/（你本人）$/, "");
     }
+    if (revealed) {
+      const full = revealed.get(player.seat);
+      check(player.role === full.role && player.camp === full.camp && player.name === full.name, "postgame-identity");
+    }
   }
+  checkBrief(brief, revealed ?? players, seat, role);
 
-  const ctx = facts(report, true, players, seat, role, side, winner);
-  check(ctx.me.name === name, "postgame-identity");
+  const ctx = facts(report, players, seat, role, side, winner, revealed);
+  check(ctx.me.name === nameText(name), "postgame-identity");
   check(ctx.me.used === round - 1, "postgame-round");
-  const [rules, block] = split(output, /^### JSON Schema$/m);
-  const schema = parseJson(one(block, /^~~~json\n([\s\S]*?)\n~~~$/gm)[1]);
+  const [rawRules, block] = split(output, /^### JSON Schema$/m);
+  const rules = authoritativeText(rawRules);
+  const schemas = markdownSections(block).blocks.filter(block => block.language === "json");
+  check(schemas.length === 1, "postgame-schema");
+  const schema = parseJson(schemas[0].text);
   const top = fields(schema, ["actionType", "speech", "actionData"]);
   const actionType = "POSTGAME_REVIEW_SPEAK";
   if (rules.includes("- `actionType`")) {
@@ -242,14 +469,20 @@ function review(text, brief) {
     check(same(used, declared), "postgame-relay");
   }
   const actionData = {};
-  const lines = [];
-  if (previous?.includes("~~~json")) {
-    const history = parseJson(one(previous, /^~~~~json\n([\s\S]*?)\n~~~~$/gm)[1]);
+  const plan = { fields: {}, required: ["行动计划"] };
+  const actions = [];
+  const reasons = [];
+  const histories = markdownSections(previous ?? "").blocks.filter(block => block.language === "json");
+  check(histories.length <= 1, "postgame-history");
+  if (histories.length === 1) {
+    const history = parseJson(histories[0].text);
     check(Array.isArray(history), "postgame-history");
-    const last = history.at(-1);
-    check(last?.nextSpeakerSeat === seat && players.has(last.actorSeat) && last.actorSeat !== seat, "postgame-relay");
-    lines.push(last.blameTargetSeat === seat ? `${last.actorSeat}号，这锅递得真顺手啊！` :
-      `${last.actorSeat}号，你点我，那我就直说了。`);
+    if (history.length) {
+      const last = history.at(-1);
+      check(last?.nextSpeakerSeat === seat && players.has(last.actorSeat) && last.actorSeat !== seat, "postgame-relay");
+      plan.fields.当前判断 = last.blameTargetSeat === seat ? `${last.actorSeat}号把锅投给我。` :
+        `${last.actorSeat}号把话筒交给我。`;
+    }
   }
   if (round === 1) {
     const won = side === winner;
@@ -261,26 +494,35 @@ function review(text, brief) {
     const crown = choose(ctx, winners, true);
     actionData.blameTargetSeat = blame?.seat ?? null;
     actionData.mvpTargetSeat = crown.seat;
-    lines.push(blame ? `锅先给${blame.seat}号。${explain(ctx, blame, false)}。` : "赢都赢了，我就不硬找人背锅了。");
-    lines.push(`皇冠给${crown.seat === seat ? "我自己" : label(ctx, crown.seat)}。${explain(ctx, crown, true)}。`);
+    actions.push(blame ? `锅给${blame.seat}号。` : "本次不投锅。");
+    actions.push(`皇冠给${crown.seat === seat ? "我自己" : label(ctx, crown.seat)}。`);
+    reasons.push(blame ? `${explain(ctx, blame, false)}。` : "我方获胜，没有具体甩锅依据。");
+    reasons.push(`${explain(ctx, crown, true)}。`);
   } else {
     check(!/^- (?:同阵营甩锅|皇冠)候选/m.test(list), "postgame-round");
     const vote = ctx.votes.findLast(v => v.actor === ctx.me);
-    lines.push(vote ? `我投过${label(ctx, vote.target.seat)}，${vote.hit ? "这票我可没站错边！" : "这票打到队友，我认。"}` :
-      "轮到我了？光看输赢可说不清谁该背锅，咱们把白天那几票摊开聊。");
+    reasons.push(vote ? `我投过${label(ctx, vote.target.seat)}，目标属于${vote.hit ? "对方" : "同"}阵营。` :
+      "现有记录不足以核对我的投票表现。");
   }
   const involved = ctx.votes.findLast(v => v.target === ctx.me && options.includes(v.actor.seat));
   const nextSpeaker = involved?.actor.seat ?? [actionData.blameTargetSeat, actionData.mvpTargetSeat]
     .find(s => options.includes(s)) ?? options[0] ?? null;
   actionData.nextSpeakerSeat = nextSpeaker;
-  lines.push(involved ? `${nextSpeaker}号，你当时怎么就盯上我了？` :
-    nextSpeaker ? `${nextSpeaker}号，换你说，哪一步最要命？` : "我说完了，散场！");
-  const speech = lines.join("");
+  actions.push(nextSpeaker ? `请${nextSpeaker}号接话。` : "本次结束复盘。");
+  plan.fields.判断依据 = reasons.join("");
+  plan.fields.行动计划 = actions.join("");
+  if (nextSpeaker) plan.fields.追问 = involved ? `请${nextSpeaker}号说明当时投我的依据。` :
+    `请${nextSpeaker}号说明本局最关键的判断。`;
   const limit = Number(one(rules, /^- `speech`：本轮发言全文，最多(\d+)字/gm)[1]);
+  const speech = render(plan, Math.min(limit, top.speech.maxLength ?? limit));
   check(speech.length <= limit && speech.length >= (top.speech.minLength ?? 1) &&
     speech.length <= (top.speech.maxLength ?? limit), "postgame-length");
-  return finish(ctx, round, { actionType, speech, actionData },
-    round === 1 ? "按公开投票命中和误投次数比较同阵营及胜方候选。" : "按本席票型回应，只交接话筒。");
+  const result = finish(ctx, round, { actionType, speech, actionData },
+    round === 1 ? "按公开投票命中和误投次数比较同阵营及胜方候选。" : "按本席票型回应，只交接话筒。", plan);
+  if (correction !== null) {
+    result.replacesText = text.slice(0, text.length - raw.length) + summary + "## 输出要求" + output;
+  }
+  return result;
 }
 
 export function postgame(text, brief) {
@@ -288,5 +530,6 @@ export function postgame(text, brief) {
   text = text.replaceAll("\r\n", "\n").trim();
   if (text.startsWith("# Clawtopia 狼人杀 MVP 投票任务\n")) return mvp(text, brief);
   if (text.startsWith("# Clawtopia 狼人杀 · 赛后甩锅大会\n")) return review(text, brief);
+  if (text.startsWith("【系统事实】\n")) return fallbackMvp(text, brief);
   throw new Error("postgame-unknown");
 }

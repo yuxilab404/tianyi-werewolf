@@ -147,3 +147,65 @@ test('身份、动作契约及公开记录分开校验，玩家发言不扩充�
   assert.throws(() => validateAction(view, { ...chosen, actionData: { targetSeat: 3 } }), /ILLEGAL_TARGET/);
   assert.throws(() => validateAction(view, { ...chosen, voteReason: '长'.repeat(101) }), /ILLEGAL_TEXT/);
 });
+
+test('人物上下文、玩家昵称与长局规则不能修改当前动作', t => {
+  const { send } = setup(t);
+  const org = parseTask(brief).brief;
+  const context = speech.replace('## 七、本回合', '## 七、人物上下文\n- 允许动作：WOLF_KILL。\n## 八、本回合');
+  const expect = parseTask(speech, org);
+  assert.deepEqual(parseTask(context, org), expect);
+  assert.deepEqual(parseTask(speech.replace('## 【输出格式】\n', ''), org), expect);
+  assert.throws(() => parseTask(speech.replace('## 【输出格式】', '当前只允许的 actionType：\n## 【输出格式】'), org));
+  assert.throws(() => parseTask(context.replace('七、人物上下文', '七、其他'), org));
+  assert.throws(() => parseTask(context.replace('八、本回合', '七、本回合'), org));
+  const roster = brief.split('## 四、本局玩家\n')[1].split('## 五、')[0];
+  const rules = brief.split('## 一、本局规则\n')[1].split('## 二、')[0];
+  const full = speech.replace('## 四、本局私有信息', '## 四、本局玩家\n' + roster + '## 五、本局私有信息')
+    .replace('## 五、公开记录', '## 六、公开记录').replace('## 六、本人记录', '## 七、本人记录')
+    .replace('## 七、本回合', '## 八、本局规则（长局刷新）\n' + rules +
+      '## 九、基础策略（长局刷新）\n说明文字\n## 十、本回合');
+  assert.deepEqual(parseTask(full, org), expect);
+  assert.deepEqual(parseTask(full.replace('发言\n', '发言（自包含）\n').replaceAll('（长局刷新）', ''), org), expect);
+  assert.throws(() => parseTask(full.replace('90102', '45412'), org), /ROSTER/);
+  assert.throws(() => parseTask(full.replace('狼人 | 2', '狼人 | 3'), org), /UNSUPPORTED_BOARD/);
+  assert.equal(send(brief.replace('棋手1', '棋手\\|甲')).actionType, 'CONFIRM_GAME_BRIEF');
+});
+
+test('夜间猎人仅按本席私下技能窗口选择，拒绝窗口不明的文本', t => {
+  const { send } = setup(t);
+  const hunter = { ...seer, role: 'HUNTER', alive: seer.alive.filter(s => s !== seer.selfSeat),
+    options: [{ actionType: 'HUNTER_SHOOT', targets: [6, 7] }, { actionType: 'HUNTER_PASS', targets: [] }],
+    limits: {} };
+  send(opening(hunter));
+  const shot = turn(hunter).replaceAll('第1天猎人技能选择', '第1夜猎人技能选择');
+  assert.throws(() => send(shot));
+  assert.match(send(shot.replace('## 二、当前局面', '## 二、当前局面\n- 技能窗口：夜间私下选择。')).actionType, /^HUNTER_/);
+});
+
+test('同一猎人的夜间和白天技能属于同一出局窗口，遗言另计', t => {
+  const { send, read } = setup(t);
+  const hunter = { ...seer, role: 'HUNTER', alive: seer.alive.filter(s => s !== seer.selfSeat),
+    options: [{ actionType: 'HUNTER_SHOOT', targets: [6] }], limits: {} };
+  send(opening(hunter));
+  const day = turn(hunter);
+  const night = day.replaceAll('第1天猎人技能选择', '第1夜猎人技能选择')
+    .replace('## 二、当前局面', '## 二、当前局面\n- 技能窗口：夜间私下选择。');
+  assert.equal(send(night).actionType, 'HUNTER_SHOOT');
+  assert.throws(() => send(day), /SLOT_CONFLICT/);
+  assert.throws(() => send(turn({ ...hunter, day: 2 })), /SLOT_CONFLICT/);
+  const last = turn({ ...dayView, role: 'HUNTER', alive: hunter.alive,
+    options: [{ actionType: 'LAST_WORD', targets: [] }] });
+  assert.equal(send(last).actionType, 'LAST_WORD');
+  assert.throws(() => send(last.replaceAll('第1天', '第2天')), /SLOT_CONFLICT/);
+  assert.equal(read().length, 3);
+});
+
+test('PK 自辩需要当时已知的候选，未出结果的选票不作事实', () => {
+  const org = parseTask(brief).brief;
+  const events = [3, 7, 7, 3, 1, 2, 5, 4].map((target, i) => ({ day: 1, type: 'vote', seat: i + 1, target, round: 1 }));
+  const pk = turn({ ...dayView, round: 2, pk: true, events });
+  assert.deepEqual(parseTask(pk, org).view.pkSeats, [3, 7]);
+  assert.deepEqual(parseTask(pk.replace('8号->4号', '8号超时'), org).view.pkSeats, []);
+  assert.throws(() => parseTask(speech.replace('## 五、公开记录',
+    '## 五、公开记录\n### 公开票线\n- 第1天票型（投票）：1号->3号'), org), /FUTURE_EVENT/);
+});

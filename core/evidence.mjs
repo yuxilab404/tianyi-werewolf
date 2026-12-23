@@ -1,69 +1,110 @@
 import { interpret } from './language.mjs';
 
-// 用原事件位置关联证据，审计和公开文本都不复制玩家原话。
-export function readTable(view) {
-  const { day, selfSeat } = view;
-  const events = view.events.filter(e => e.day <= day);
-  const { statements, intents, claims } = interpret(events);
-  const direct = new Map();
-  for (const s of statements) {
-    if (s.speaker !== s.actor || s.scope === 'claim') continue;
-    if (s.mode !== 'direct' && !(s.kind === 'vote' && s.mode === 'denied')) continue;
-    if (!direct.has(s.eventIndex)) direct.set(s.eventIndex, []);
-    direct.get(s.eventIndex).push(s);
+// 过滤和去重时保留 view.events 的下标。票型按天、轮次和投票人唯一。
+function visibleEvents({ events, day, round }) {
+  const visible = [];
+  const indices = [];
+  const seen = new Map();
+  for (const [index, event] of events.entries()) {
+    if (event.day > day || event.day === day && round != null && event.round > round) continue;
+    const { type, seat, text, lastWord, target } = event;
+    if (type === 'speech' || type === 'vote') {
+      const key = JSON.stringify([type, event.day, event.round, seat, !!lastWord, text]);
+      if (seen.has(key)) {
+        if (type === 'vote' && target !== seen.get(key)) throw new Error('同轮实投记录冲突');
+        continue;
+      }
+      seen.set(key, target);
+    }
+    indices.push(index);
+    visible.push(event);
   }
+  return { visible, indices };
+}
+
+export function readTable(view) {
+  const { day, selfSeat, round } = view;
+  const { visible: events, indices } = visibleEvents(view);
+  const parsed = interpret(events);
+  // 原话留在视图，结构化审计只保留出处。转述和假设可复核，不更新当事人状态。
+  const statements = parsed.statements.map(({ source, eventIndex, ...rest }) =>
+    ({ ...rest, eventIndex: indices[eventIndex] }));
   const ballots = [];
-  const promises = new Map();
+  const votes = new Map();
   const positions = new Map();
   const latest = new Map();
   const checks = new Map();
   let lastDay;
   let lastRound;
-  for (const [eventIndex, e] of events.entries()) {
+  function clearVotes() {
+    votes.clear();
+    for (const [actor, position] of positions) {
+      if (position.kind === 'vote') positions.delete(actor);
+    }
+  }
+  let cursor = 0;
+  for (const eventIndex of indices) {
+    const e = view.events[eventIndex];
     if (e.day !== lastDay || e.round != null && lastRound != null && e.round !== lastRound) {
-      promises.clear();
+      clearVotes();
       if (e.day !== lastDay) lastRound = null;
     }
     lastDay = e.day;
     if (e.round != null) lastRound = e.round;
     const actor = e.seat;
     if (e.type === 'vote') {
-      ballots.push({ day: e.day, round: e.round, actor, target: e.target,
-        promised: promises.get(actor) ?? null, eventIndex });
-      promises.delete(actor);
+      const promise = votes.get(actor);
+      const ballot = { day: e.day, round: e.round, actor, target: e.target, promised: null, eventIndex };
+      if (promise && !promise.tentative) {
+        ballot.promised = promise.target;
+        ballot.promiseEventIndex = promise.eventIndex;
+      }
+      ballots.push(ballot);
+      votes.delete(actor);
       positions.delete(actor);
       if (e.day === day) latest.set(actor, e.target);
     }
-    for (const { kind, target, mode } of direct.get(eventIndex) ?? []) {
+    while (statements[cursor]?.eventIndex === eventIndex) {
+      const s = statements[cursor++];
+      const { kind, target, mode, tentative } = s;
+      if (actor !== s.actor || mode !== 'direct' && mode !== 'denied' && !tentative) continue;
       const item = { actor, target, kind, eventIndex, day: e.day };
-      if (kind === 'withdraw' || mode === 'denied') {
-        if (!target || target === promises.get(actor)) promises.delete(actor);
-        if (!target || target === positions.get(actor)?.target) positions.delete(actor);
+      const position = positions.get(actor);
+      if (s.scope === 'claim' || kind === 'claim' && mode === 'denied' && s.role === 'SEER') {
+        for (const [key, check] of checks) if (check.actor === actor) checks.delete(key);
+      } else if (s.scope === 'vote' || kind === 'vote' && mode === 'denied') {
+        if (!target || target === votes.get(actor)?.target) votes.delete(actor);
+        if (position?.kind === 'vote' && (!target || target === position.target)) positions.delete(actor);
         if (!target || target === latest.get(actor)) latest.delete(actor);
-      } else if (target && target !== actor) {
+      } else if (mode === 'denied') {
+        if (position?.kind === kind && target === position.target) positions.delete(actor);
+      } else if (target) {
         if (kind === 'vote') {
-          promises.set(actor, target);
           latest.delete(actor);
+          votes.set(actor, s);
+          if (position?.kind === 'vote') positions.delete(actor);
         }
+        if (tentative || target === actor) continue;
         if (['vote', 'suspect', 'trust'].includes(kind)) positions.set(actor, item);
         if (kind === 'checkWolf' || kind === 'checkGood') checks.set(`${actor}-${target}`, item);
       }
     }
   }
+  if (lastDay !== day || round != null && lastRound != null && round !== lastRound) clearVotes();
   const signals = [...positions.values(), ...checks.values()].filter(s => s.actor !== selfSeat);
   const announced = {};
-  for (const s of promises.keys()) {
-    if (lastDay === day && intents[s]) announced[s] = intents[s];
-  }
-  return { events, ballots, claims, signals, announced, cast: Object.fromEntries(latest) };
+  const tentative = {};
+  for (const [seat, s] of votes) (s.tentative ? tentative : announced)[seat] = s.target;
+  return { events, eventIndices: indices, statements, ballots, claims: parsed.claims, signals,
+    announced, tentative, cast: Object.fromEntries(latest) };
 }
 
-// 只预测当前可投票的其他玩家。复投才沿用当日实际票向，新的直接意向优先。
-export function predictVotes({ alive, selfSeat, pk }, { announced, cast }, ballotTargets) {
+// 只预测当前可投票的其他玩家。复投时若本人没有更新方向，才沿用当日实际票向。
+export function predictVotes({ alive, selfSeat, pk }, { announced, tentative = {}, cast }, ballotTargets) {
   const predictions = {};
   for (const s of alive) {
     if (s === selfSeat || (pk && ballotTargets.includes(s))) continue;
-    const target = announced[s] ?? (pk ? cast[s] : null);
+    const target = announced[s] ?? tentative[s] ?? (pk ? cast[s] : null);
     if (target && ballotTargets.includes(target)) predictions[s] = target;
   }
   return predictions;
