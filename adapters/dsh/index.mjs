@@ -1,28 +1,47 @@
 import { LlmAdapter } from '@deepseek-ai/dsh-llm';
 import { probeReply } from './probe.mjs';
+import { currentInput, isReadyProbe, playTask } from './player.mjs';
 
 export const name = 'tianyi';
 export const inject = ['llm'];
 
-class LocalProbe extends LlmAdapter {
+class LocalPlayer extends LlmAdapter {
   providerInfo(id) { return { id, name: 'TianYi' }; }
 
   async listModels(provider) {
-    return [{ provider, id: 'probe', name: 'TianYi loopback', inputModalities: ['text'] }];
+    return ['player', 'probe'].map(id => ({ provider, id, name: 'TianYi ' + id, inputModalities: ['text'] }));
   }
 
-  async *stream({ messages, signal, model }) {
+  async *stream({ messages, signal, model, sessionId, purpose }) {
     signal?.throwIfAborted();
-    if (model !== 'probe') throw new Error('Unsupported TianYi model');
-    const text = probeReply(messages);
+    if (purpose || !['player', 'probe'].includes(model)) throw new Error('Unsupported TianYi request');
+    let text;
+    if (model === 'probe') text = probeReply(messages);
+    else {
+      try {
+        const input = currentInput(messages);
+        if (isReadyProbe(input)) text = 'OK';
+        else {
+          const action = playTask({ directory: process.env.TIANYI_STATE_DIR, sessionId, signal,
+            text: input, agentId: process.env.TIANYI_AGENT_ID });
+          if (action) text = JSON.stringify(action);
+        }
+      } catch (error) {
+        signal?.throwIfAborted();
+        const code = /^[A-Z_]{2,40}$|^postgame-[a-z-]+$/.test(error.message) ? error.message : 'INVALID_TASK';
+        process.stderr.write('tianyi:rejected ' + code + '\n');
+      }
+    }
     process.stderr.write('tianyi:local-stream\n');
-    yield { type: 'block-start', index: 0, blockType: 'text' };
-    yield { type: 'text-delta', index: 0, text };
-    yield { type: 'block-end', index: 0, block: { type: 'text', text } };
+    if (text) {
+      yield { type: 'block-start', index: 0, blockType: 'text' };
+      yield { type: 'text-delta', index: 0, text };
+      yield { type: 'block-end', index: 0, block: { type: 'text', text } };
+    }
     yield { type: 'finish', reason: { kind: 'stop' } };
   }
 }
 
 export function apply(ctx) {
-  ctx.llm.registerAdapter(['tianyi'], new LocalProbe());
+  ctx.llm.registerAdapter(['tianyi'], new LocalPlayer());
 }

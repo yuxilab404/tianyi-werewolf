@@ -1,0 +1,19 @@
+- insert:
+    - id: tianyi
+      name: dsh-plugin-tianyi
+- id: agent-default-model
+  config: { provider: tianyi, model: player }
+- id: acp
+  config: { provider: tianyi, model: player }
+- id: llm-deepseek
+  disabled: true
+- id: llm-deepseek-account
+  disabled: true
+- id: llm-pi-ai
+  disabled: true
+- id: session-title-llm
+  disabled: true
+- id: compaction-basic
+  disabled: true
+- id: command-compact
+  disabled: true

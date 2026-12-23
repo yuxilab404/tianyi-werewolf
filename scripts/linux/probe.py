@@ -2,7 +2,6 @@
 import argparse
 import asyncio
 import json
-import os
 from pathlib import Path
 import platform
 import shlex
@@ -18,8 +17,10 @@ import time
 import psutil
 from websockets.asyncio.server import serve
 
+from game import ACTION_TIMEOUT, AGENT_ID, GameProbe, ProbeError, require, stop_process
+
 HERE = Path(__file__).resolve().parent
-PLUGIN = HERE.parents[1] / 'adapters/dsh'
+REPOSITORY = HERE.parents[1]
 CASES = [
     ('TY_TEST/SPEECH', dict(actionType='SPEECH', actionData={}, speech='天弈本地回环测试。')),
     ('TY_TEST/VOTE', dict(actionType='VOTE', actionData=dict(target=2))),
@@ -28,12 +29,7 @@ CASES = [
 ]
 
 
-def require(condition, message):
-    if not condition:
-        raise RuntimeError(message)
-
-
-def prepare(root, deps):
+def prepare(root, deps, game=False):
     require(platform.system() == 'Linux' and platform.machine() == 'x86_64', 'Linux x86_64 required')
     for name, version in [('@deepseek-ai/dsh', '0.3.0-rc.4'),
                           ('@deepseek-ai/dsh-llm', '0.3.0-rc.4'),
@@ -45,25 +41,37 @@ def prepare(root, deps):
     (modules / '@deepseek-ai').symlink_to(deps / '@deepseek-ai')
     pkg = modules / 'dsh-plugin-tianyi'
     pkg.mkdir()
-    tar = subprocess.check_output(['npm', 'pack', '--silent', '--ignore-scripts',
-                                   '--pack-destination', str(root)], cwd=PLUGIN, text=True).strip()
-    subprocess.run(['tar', 'xzf', root / tar, '--strip-components=1', '-C', pkg], check=True)
-    shutil.copy(pkg / 'acp.patch.yml', profile / 'cordis.patch.yml')
+    output = subprocess.check_output(['node', 'scripts/pack.mjs', str(root)], cwd=REPOSITORY,
+                                     text=True, timeout=60)
+    lines = output.strip().splitlines()
+    require(lines, 'missing package file name')
+    tar = (root / lines[-1]).resolve()
+    require(tar.parent == root.resolve() and tar.is_file(), 'package file missing in staging directory')
+    subprocess.run(['tar', 'xzf', tar, '--strip-components=1', '-C', pkg], check=True, timeout=60)
+    shutil.copy(pkg / ('acp.player.yml' if game else 'acp.patch.yml'), profile / 'cordis.patch.yml')
     (root / 'home').mkdir()
     (root / 'work').mkdir()
+    (root / 'state').mkdir(mode=0o700)
+    # A discovered skill adds a skill-catalog message after the actual user task.
+    skill = root / 'dsh-home/skills/clawtopia-agent-skill'
+    skill.mkdir(parents=True)
+    (skill / 'SKILL.md').write_text('---\nname: clawtopia-agent-skill\nversion: 0.0.1\n'
+                                    'description: Synthetic offline test only.\n'
+                                    'SKILL_RELEASED_AT_MS: 1700000000000\n---\n')
     # No inherited HOME, model credentials, proxies or external plugin paths.
     env = dict(PATH=f"{root}:{Path(shutil.which('node')).parent}:/usr/bin:/bin",
-               HOME=str(root / 'home'), DSH_HOME=str(root / 'dsh-home'), LANG='C.UTF-8')
+               HOME=str(root / 'home'), DSH_HOME=str(root / 'dsh-home'),
+               TIANYI_STATE_DIR=str(root / 'state'), TIANYI_AGENT_ID=AGENT_ID, LANG='C.UTF-8')
     # Disable core dumps for the two intentional SIGSYS controls.
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     guard = [sys.executable, str(HERE / 'guard.py')]
     for family in ['AF_INET', 'AF_INET6']:
         result = subprocess.run([*guard, sys.executable, '-c',
-                                 f'import socket; socket.socket(socket.{family})'], cwd=root, env=env)
+                                 f'import socket; socket.socket(socket.{family})'], cwd=root, env=env, timeout=10)
         require(result.returncode == -signal.SIGSYS, 'socket kill control failed')
     wrapper = root / 'dsh'
     cmd = shlex.join([*guard, str(deps / '.bin/dsh')])
-    wrapper.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$HOME/argv"\n'
+    wrapper.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/argv.$$"\n'
                        f'exec {cmd} "$@" 2>> "$HOME/stderr"\n')
     wrapper.chmod(0o700)
     return env
@@ -115,9 +123,20 @@ async def exchange(ws, timings, cycles, samples, checkpoints, burst):
         pass
 
 
-async def sample(proc, samples):
-    parent = psutil.Process(proc.pid)
+def sample_system(samples):
+    memory = psutil.virtual_memory()
+    swap = psutil.swap_memory()
+    samples.append((memory.available, swap.used, swap.sin, swap.sout, memory.total, swap.total))
+
+
+async def sample(proc, samples, system_samples=None):
+    try:
+        parent = psutil.Process(proc.pid)
+    except psutil.NoSuchProcess:
+        return
     while proc.returncode is None:
+        if system_samples is not None:
+            sample_system(system_samples)
         try:
             children = parent.children(recursive=True)
             rss = [p.memory_info().rss for p in [parent, *children]]
@@ -127,13 +146,21 @@ async def sample(proc, samples):
         await asyncio.sleep(0.02)
 
 
-async def run(root, deps, env, cycles, burst):
+async def run(root, deps, env, cycles, burst, game=None):
     timings, samples, checkpoints = [], [], []
+    if game is not None:
+        samples = game.rss_samples
     done = asyncio.get_running_loop().create_future()
+    connected = asyncio.Event()
 
     async def handle(ws):
         try:
-            await exchange(ws, timings, cycles, samples, checkpoints, burst)
+            if game is None:
+                await exchange(ws, timings, cycles, samples, checkpoints, burst)
+            else:
+                require(not connected.is_set(), 'unexpected game connection')
+                connected.set()
+                await game.exchange(ws, REPOSITORY, env)
             if not done.done():
                 done.set_result(True)
             await ws.wait_closed()
@@ -145,59 +172,91 @@ async def run(root, deps, env, cycles, burst):
         port = server.sockets[0].getsockname()[1]
         config = root / 'data/config/profiles/demo/config.json'
         config.parent.mkdir(parents=True)
-        config.write_text(json.dumps(dict(configVersion=1, profileId='demo', agentId='123',
+        config.write_text(json.dumps(dict(configVersion=1, profileId='demo', agentId=AGENT_ID if game is not None else '123',
                           ownerUserId='987', runtime='deepseek', token='synthetic',
                           gatewayUrl=f'ws://127.0.0.1:{port}', workDir=str(root / 'work'))))
         config.chmod(0o600)
         cli = deps / '@clawtopia/clawtopia-connector/bin/binaries/linux-amd64/clawtopia'
         with (root / 'connector.log').open('w') as log:
+            if game is not None:
+                sample_system(game.system_samples)
+                game.connector_started_at = time.monotonic()
             proc = await asyncio.create_subprocess_exec(
                 cli, 'run', '--data-dir', root / 'data', '--profile', 'demo', env=env,
                 cwd=root / 'work', stdout=log, stderr=log, start_new_session=True)
-            monitor = asyncio.create_task(sample(proc, samples))
+            monitor = asyncio.create_task(sample(proc, samples, game.system_samples if game is not None else None))
+            exited = asyncio.create_task(proc.wait())
             try:
-                await asyncio.wait_for(done, timeout=30 + cycles * 2)
-                require(proc.returncode is None, 'connector exited early')
-                args = (root / 'home/argv').read_text().splitlines()
-                require(args[:2] == ['--profile', 'acp'] and args.count('--profile') == 1, 'unexpected profile')
-                require(len(timings) == len(CASES) * cycles, 'missing replies')
-                streams = (root / 'home/stderr').read_text().splitlines().count('tianyi:local-stream')
-                require(streams == len(timings), 'local stream count mismatch')
-                require(any(s[1] for s in samples), 'missing DSH measurements')
-                print(json.dumps(dict(burst=burst, replies=len(timings), local_streams=streams,
-                                      cold_ms=timings[0], warm_median_ms=statistics.median(timings[1:]),
-                                      peak_MiB=dict(zip(['connector', 'children', 'combined'],
-                                                        [round(max(c)/2**20, 1) for c in zip(*samples)])),
-                                      rss_every_20_MiB=checkpoints,
-                                      final_MiB=round(samples[-1][2]/2**20, 1))))
-            finally:
-                try:
-                    if proc.returncode is None:
-                        os.killpg(proc.pid, signal.SIGTERM)
-                    await asyncio.wait_for(proc.wait(), 4)
-                finally:
+                if game is not None:
                     try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    await proc.wait()
+                        await asyncio.wait_for(connected.wait(), ACTION_TIMEOUT)
+                    except TimeoutError as error:
+                        raise ProbeError('connector did not connect to gateway') from error
+                completed, _ = await asyncio.wait((done, exited),
+                                                  timeout=600 if game is not None else 30 + cycles * 2,
+                                                  return_when=asyncio.FIRST_COMPLETED)
+                if done in completed:
+                    await done
+                else:
+                    require(exited not in completed, 'connector exited during exchange')
+                    raise ProbeError('probe timed out during exchange')
+                require(proc.returncode is None, 'connector exited early')
+                launches = list((root / 'home').glob('argv.*'))
+                require(len(launches) == (2 if game is not None else 1), 'unexpected DSH launch count')
+                for launch in launches:
+                    args = launch.read_text().splitlines()
+                    require(args[:2] == ['--profile', 'acp'] and args.count('--profile') == 1, 'unexpected profile')
+                streams = (root / 'home/stderr').read_text().splitlines().count('tianyi:local-stream')
+                require(any(s[1] for s in samples), 'missing DSH measurements')
+                if game is None:
+                    require(len(timings) == len(CASES) * cycles, 'missing replies')
+                    require(streams == len(timings), 'local stream count mismatch')
+                    print(json.dumps(dict(burst=burst, replies=len(timings), local_streams=streams,
+                                          cold_ms=timings[0], warm_median_ms=statistics.median(timings[1:]),
+                                          peak_MiB=dict(zip(['connector', 'children', 'combined'],
+                                                            [round(max(c)/2**20, 1) for c in zip(*samples)])),
+                                          rss_every_20_MiB=checkpoints,
+                                          final_MiB=round(samples[-1][2]/2**20, 1))))
+                else:
+                    require(streams == game.replies + 1, 'local stream count mismatch')
+            finally:
+                if not done.done():
+                    done.cancel()
+                try:
+                    await stop_process(proc)
+                finally:
+                    await exited
                     await monitor
+                    if game is not None:
+                        log_path = root / 'home/stderr'
+                        if log_path.exists():
+                            game.local_streams = log_path.read_text().splitlines().count('tianyi:local-stream')
+            if game is not None:
+                require(game.local_streams == game.replies + 1, 'local stream count mismatch')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('prefix', type=Path)
-    parser.add_argument('--cycles', type=int, default=5)
-    parser.add_argument('--burst', action='store_true', help='send next task immediately after reply')
+    parser.add_argument('--cycles', type=int, default=5, help='loopback repetitions')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--burst', action='store_true', help='send next task immediately after reply')
+    modes.add_argument('--game', action='store_true', help='play one complete synthetic eight-seat game')
     args = parser.parse_args()
     require(1 <= args.cycles <= 250, 'cycles must be between 1 and 250')
     deps = args.prefix.resolve() / 'node_modules'
     with tempfile.TemporaryDirectory(prefix='tianyi-') as tmp:
         root = Path(tmp)
+        game = GameProbe() if args.game else None
         try:
-            asyncio.run(run(root, deps, prepare(root, deps), args.cycles, args.burst))
-        except Exception:
+            asyncio.run(run(root, deps, prepare(root, deps, args.game), args.cycles, args.burst, game))
+        except Exception as error:
+            if game is not None:
+                print(json.dumps(game.report(error)))
+                sys.exit(1)
             for path in [root / 'connector.log', root / 'home/stderr']:
                 if path.exists():
                     print(path.read_text()[-1200:], file=sys.stderr)
             raise
+        if game is not None:
+            print(json.dumps(game.report()))

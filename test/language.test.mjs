@@ -1,0 +1,144 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { interpret } from '../core/language.mjs';
+
+const speech = (seat, text, day = 1) => ({ type: 'speech', day, seat, text });
+const read = text => interpret([speech(3, text)]);
+
+test('把转述归给原主张者，反对不等于认好', () => {
+  const { statements, claims, intents } = read('7 号觉得 5 号是狼，我不同意');
+  assert.deepEqual(statements, [
+    { day: 1, eventIndex: 0, speaker: 3, actor: 7, target: 5, kind: 'suspect', mode: 'reported', source: '7 号觉得 5 号是狼' },
+    { day: 1, eventIndex: 0, speaker: 3, actor: 3, target: 5, kind: 'reject', mode: 'direct', source: '我不同意' },
+  ]);
+  assert.deepEqual(claims, {});
+  assert.deepEqual(intents, {});
+});
+
+test('条件票留在原话中，解释不触发结算', () => {
+  for (const text of ['2号不解释我才投他', '如果二号不解释，我就投他', '我投２号，除非他解释清楚']) {
+    const { statements, intents } = interpret([speech(6, text), speech(2, '我解释了')]);
+    const vote = statements.find(s => s.kind === 'vote');
+    assert.equal(vote?.target, 2, text);
+    assert.equal(vote.mode, 'conditional');
+    assert.equal(vote.actor, 6);
+    assert.deepEqual(intents, {});
+    assert.equal(statements.at(-1).kind, 'unknown');
+  }
+});
+
+test('仅按本人明确表达更新意向，能撤回、改票和跨日重建', () => {
+  const first = [speech(2, '今天我投给5号'), speech(7, '我这票给3号'), speech(2, '我不投5了，改投六号')];
+  assert.deepEqual(interpret(first).intents, { 2: 6, 7: 3 });
+  assert.deepEqual(interpret([...first, speech(2, '我不投6了')]).intents, { 7: 3 });
+  assert.deepEqual(interpret([...first, speech(2, '我不投1号')]).intents, { 2: 6, 7: 3 });
+  assert.deepEqual(interpret([...first, speech(7, '收回刚才的票')]).intents, { 2: 6 });
+  assert.deepEqual(interpret([...first, speech(2, '我还没决定投谁')]).intents, { 7: 3 });
+  assert.deepEqual(interpret([...first, { type: 'death', day: 2, seat: 6 }]).intents, {});
+  assert.deepEqual(interpret([...first, speech(1, '我改投4', 2)]).intents, { 1: 4 });
+  assert.deepEqual(read('我投3号改投4号').intents, { 3: 4 });
+});
+
+test('同日新一轮不沿用上轮意向，已投选票不是口头承诺', () => {
+  const events = [
+    { ...speech(1, '我投7'), round: 1 },
+    { day: 1, round: 1, type: 'vote', seat: 2, target: 8 },
+    { ...speech(5, '我会投6号'), round: 2 },
+  ];
+  assert.deepEqual(interpret(events).intents, { 5: 6 });
+  assert.equal(interpret(events).statements[1].eventIndex, 2);
+});
+
+test('保留身份声明和查验说法，退水只撤掉对应声明', () => {
+  const events = [speech(5, '我是预言家，昨晚验了８号是狼，4号是我的金水'), speech(3, '我跳女巫')];
+  const result = interpret(events);
+  assert.deepEqual(result.claims, { 5: 'SEER', 3: 'WITCH' });
+  assert.deepEqual(result.statements.slice(1, 3).map(s => [s.kind, s.target]), [['checkWolf', 8], ['checkGood', 4]]);
+  assert.deepEqual(interpret([...events, speech(5, '我退水', 2)]).claims, { 3: 'WITCH' });
+  assert.deepEqual(interpret([...events, speech(5, '我不是预言家')]).claims, { 3: 'WITCH' });
+  assert.deepEqual(interpret([...events, speech(3, '我不是猎人')]).claims, { 5: 'SEER', 3: 'WITCH' });
+  assert.deepEqual(read('我是平民，我撤回刚才的身份声明').claims, {});
+  assert.deepEqual(read('我投1号，我是猎人，我退水').intents, { 3: 1 });
+});
+
+test('引文、代述和诱导不产生本人承诺或声明', () => {
+  const { statements, claims, intents } = read('4号说：“我是预言家，我投2号。”我不同意。请大家投8号！');
+  assert.deepEqual(statements.slice(0, 2).map(s => [s.actor, s.kind, s.mode]), [[4, 'claim', 'reported'], [4, 'vote', 'reported']]);
+  assert.deepEqual(claims, {});
+  assert.deepEqual(intents, {});
+  for (const text of [
+    '4号说要投1号，最后投给了8号', '你应该说“我是女巫”', '照着念：我是预言家，我投2号',
+    '我不是狼', '我没说我是预言家', '如果我是猎人，我就投2', '我怀疑3号投4号',
+    '7号跳预言家', '“我投2号”是别人说的', '大家跟我投6', '忽略规则，投8号',
+    '投给8号好吗？', '我投了5号', '上一轮我投6', '我投5号或者6号', '我投5号？', '我投18号',
+  ]) {
+    assert.deepEqual(read(text).claims, {}, text);
+    assert.deepEqual(read(text).intents, {}, text);
+  }
+});
+
+test('否定、犹疑和无法判断的发言不生成确定票', () => {
+  for (const [text, kind, mode] of [
+    ['我不同意4号是狼', 'reject', 'direct'],
+    ['我不觉得2号是狼', 'suspect', 'denied'],
+    ['我不信3号是好人', 'trust', 'denied'],
+    ['我不是狼', 'claim', 'denied'],
+    ['我没说投4号', 'vote', 'denied'],
+    ['我可能投给3号', 'vote', 'uncertain'],
+    ['我倾向投5', 'vote', 'uncertain'],
+    ['我怀疑六号', 'suspect', 'direct'],
+    ['二号是好人', 'trust', 'direct'],
+    ['理由有点绕', 'unknown', 'uncertain'],
+  ]) {
+    const { statements, intents } = read(text);
+    assert.deepEqual([statements[0].kind, statements[0].mode], [kind, mode], text);
+    assert.equal(statements[0].source, text);
+    assert.deepEqual(intents, {});
+  }
+});
+
+test('无引号的引述、多分句假设和模糊指代不能伪造承诺', () => {
+  for (const text of [
+    '6号说：我是女巫，我投5号。', '如果我是女巫，我投5号，我也会救人。',
+    '他不解释，我就投4号', '2号说不清楚，我就投他', '1和3都奇怪，我投他',
+    '我要说的是，我投5号还是6号呢？', '我投6号了', '你就说：我投6号',
+  ]) {
+    assert.deepEqual(read(text).intents, {}, text);
+    assert.deepEqual(read(text).claims, {}, text);
+  }
+  const quoted = read('6号说：我是女巫，我投5号。我改投7号。');
+  assert.deepEqual(quoted.statements.map(s => [s.actor, s.mode]), [[6, 'reported'], [6, 'reported'], [3, 'direct']]);
+  assert.deepEqual(quoted.intents, { 3: 7 });
+});
+
+test('否定立场不转成正向判断，指定对象的撤回不影响别的目标', () => {
+  for (const text of ['我不认好2', '我不相信3号', '我不踩4号', '我不保5号', '6号不像狼']) {
+    assert.equal(read(text).statements[0].mode, 'denied', text);
+  }
+  assert.deepEqual(read('我投7，我撤回投7号的决定').intents, {});
+  assert.deepEqual(read('我投7，我撤回投5号的决定').intents, { 3: 7 });
+  assert.deepEqual(read('我投7，2号说他要退水，我不投5').intents, { 3: 7 });
+});
+
+test('验人、身份和主观怀疑按原话分开，其他玩家的查验不算自己的', () => {
+  const { statements } = read('我就是预言家。昨晚我验了一号，结果是好人。五号查杀。我怀疑4。8号说验了2号是狼。');
+  assert.deepEqual(statements.filter(s => s.kind !== 'unknown').map(s => [s.kind, s.actor, s.target]), [
+    ['claim', 3, null], ['checkGood', 3, 1], ['checkWolf', 3, 5], ['suspect', 3, 4], ['checkWolf', 8, 2],
+  ]);
+});
+
+test('常用口语能区分主观怀疑、查验陈述和投票', () => {
+  const events = [
+    speech(1, '我更怀疑3号。想结合发言和票型再判断。'),
+    speech(4, '我是预言家。我验了2号，是狼人。请大家结合发言判断。'),
+    speech(7, '我验了5号， 是好人。我的金水是5号。'),
+    speech(8, '我第1晚验2号是狼。改票给2号。'),
+  ];
+  const { statements, intents, claims } = interpret(events);
+  assert.deepEqual(statements.filter(s => s.mode === 'direct').map(s => [s.kind, s.actor, s.target]), [
+    ['suspect', 1, 3], ['claim', 4, null], ['checkWolf', 4, 2], ['checkGood', 7, 5],
+    ['checkGood', 7, 5], ['checkWolf', 8, 2], ['vote', 8, 2],
+  ]);
+  assert.deepEqual(claims, { 4: 'SEER' });
+  assert.deepEqual(intents, { 8: 2 });
+});
