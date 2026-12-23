@@ -7,7 +7,7 @@
 [ci.yml](../../.github/workflows/ci.yml) 在公开主仓库 main 的每次推送上独立验收，不让后来的推送挤掉尚在排队的主线运行。PR 和手动检查不能发布。Linux 作业构建 `dist/release.tar`，用其中的插件和网络保护执行回环。测试、密钥扫描和 Linux 验收都通过后，发布作业按上传的制品编号取回同一份文件，复核 SHA-256，创建指向完整提交的轻量标签和 GitHub Release。
 
 - 标签为 `main-<40 位提交号>`，文件为 `tianyi-<提交号>-<SHA-256>.tar`。包中只允许 `REVISION`、插件、`bin/dsh`、断网保护脚本，以及主线提供的整组自动开局脚本和单元示例。[开局程序](../../docs/auto-start.md)的运行入口独立固定在 `/opt/tianyi-werewolf/auto-start`。发布包中的副本仅供安装时核对，更新器不更换该入口，也不安装或启用开局单元。重跑不会覆盖正式附件。已有标签指向错误提交或同版本内容不符时停止，排查后用新提交发布。
-- 更新器固定读取本仓库 `ci.yml` 的成功 main push。检查三项验收和 `release-<SHA-256>` 作业、标签指向、正式发布者、附件元数据及下载字节。任一不符都不安装。机器无需 GitHub 凭据。主线写入与 CI 工作流是信任边界，建议启用[分支保护](../../docs/github-settings.md)。
+- 更新器固定读取本仓库 `ci.yml` 的成功 main push。有候选时先核对空闲。检查三项验收和 `release-<SHA-256>` 作业、标签指向、正式发布者、附件编号、原下载地址和接口地址。通过 [GitHub 附件接口](https://docs.github.com/en/rest/releases/assets#get-a-release-asset) 取二进制，核对长度和作业给出的摘要。任一不符都不安装。机器无需 GitHub 凭据。主线写入与 CI 工作流是信任边界，建议启用[分支保护](../../docs/github-settings.md)。
 - 当前宿主和更新器都不在自动替换范围。变更宿主、更新器信任策略、模型组合或不兼容的持久化结构时，先暂停定时器，另行评估和授权。
 
 本机可以在干净检出上复现打包和回归。回环前按[安装说明](../../adapters/dsh/README.md)准备隔离的 `prefix`。不要在含私人文件的目录构建发布包。

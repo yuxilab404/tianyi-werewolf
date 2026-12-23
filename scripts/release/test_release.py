@@ -96,18 +96,29 @@ class PackageTest(unittest.TestCase):
         jobs = [dict(name=name, head_sha=SHA, run_id=123, status='completed', conclusion='success')
                 for name in ('test', 'linux-probe', 'secrets', 'release-' + HASH)]
         name = f'tianyi-{SHA}-{HASH}.tar'
-        asset = dict(name=name, browser_download_url=f'{github.WEB}/releases/download/{TARGET}/{name}',
+        asset = dict(id=73, url=f'{github.API}/releases/assets/73', name=name,
+                     browser_download_url=f'{github.WEB}/releases/download/{TARGET}/{name}',
                      digest='sha256:' + HASH, size=len(DATA), state='uploaded')
         release = dict(tag_name=TARGET, draft=False, prerelease=False, published_at='2026-01-01',
                        author=dict(login='github-actions[bot]'), assets=[asset])
         inputs = [dict(jobs=jobs), dict(object=dict(sha=SHA, type='commit')), release]
-        with patch.object(github, 'api', side_effect=inputs), patch.object(github, 'download', return_value=DATA):
+        with patch.object(github, 'api', side_effect=inputs), patch.object(github, 'urlopen') as fetch:
+            response = fetch.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = DATA
             self.assertEqual(github.verified_release(CANDIDATE), (META, FILES))
+            fetch.assert_called_once()
+            request = fetch.call_args.args[0]
+            self.assertEqual(request.full_url, asset['url'])
+            self.assertEqual(request.get_header('Accept'), 'application/octet-stream')
+            self.assertFalse(request.has_header('Authorization'))
         for change in (lambda a: a[0]['jobs'].pop(0), lambda a: a[0]['jobs'][1].update(conclusion='skipped'),
                        lambda a: a[0]['jobs'][2].update(head_sha='3' * 40),
                        lambda a: a[0]['jobs'][3].update(run_id=124),
                        lambda a: a[1]['object'].update(sha='3' * 40), lambda a: a[2].update(draft=True),
                        lambda a: a[2].update(prerelease=True),
+                       lambda a: a[2]['assets'][0].update(id=True), lambda a: a[2]['assets'][0].update(id=0),
+                       lambda a: a[2]['assets'][0].update(url='https://example.invalid'),
                        lambda a: a[2]['assets'][0].update(browser_download_url='https://example.invalid'),
                        lambda a: a[2]['assets'][0].update(digest='sha256:' + '3' * 64)):
             invalid = copy.deepcopy(inputs)
@@ -382,6 +393,13 @@ class SwitchTest(unittest.TestCase):
         with patch.object(update, 'Seat', return_value=self.player):
             self.assertIn('READY', update.run_locked(self.root, 'update'))
         self.latest.assert_called_once()
+
+    def test_busy_does_not_download_a_candidate(self):
+        self.player.busy = True
+        self.assertIn('等待', self.worker.run('update'))
+        self.latest.assert_called_once()
+        self.verified.assert_not_called()
+        self.assertFalse(self.worker.journal.exists())
 
     def test_never_replace_or_follow_a_lock_link(self):
         lock = self.root / 'update.lock'

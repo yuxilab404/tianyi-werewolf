@@ -152,10 +152,10 @@ class Updater:
         candidate = latest()
         if candidate['number'] <= self.state['number']:
             return '没有更新的成功发布'
-        meta, files = verified_release(candidate)
         proof = self.seat.idle(self.state.get('checked'))
         if not proof:
             return '等待服务在线且空闲，' + self.seat.reason
+        meta, files = verified_release(candidate)
         if mode == 'check':
             return f'已核验，未切换，{proof.describe()} ' + json.dumps(meta)
         new = self.stage(meta, files)
