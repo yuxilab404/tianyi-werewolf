@@ -1,11 +1,9 @@
 import { interpret } from '../core/language.mjs';
 import { interpretEstimates } from '../core/understanding.mjs';
 import { isSeatNumber } from '../core/board.mjs';
+import { claimRoles, targets, voteFields } from '../core/speech-fields.mjs';
 
-const fields = ['claim', 'good', 'wolf', 'save', 'poison', 'suspect', 'trust',
-  'vote', 'lean', 'conditional', 'reported', 'denied', 'withdraw'];
-const roles = ['VILLAGER', 'SEER', 'WITCH', 'HUNTER', 'WOLF'];
-const voteFields = new Set(fields.slice(7));
+const fields = ['claim', ...targets];
 
 function valid(ok) {
   if (!ok) throw new Error('INVALID_SPEECH_EVALUATION');
@@ -29,7 +27,7 @@ export function ruleLabels(speech, size) {
     else if (kind === 'checkGood') kind = 'good';
     else if (kind === 'checkWolf') kind = 'wolf';
     else if (!['suspect', 'trust', 'withdraw', 'abstain'].includes(kind)) continue;
-    if (speech.lastWord && (voteFields.has(kind) || kind === 'abstain')) continue;
+    if (speech.lastWord && (voteFields.includes(kind) || kind === 'abstain')) continue;
     if (kind === 'abstain' || (kind === 'denied' || kind === 'withdraw') &&
         (!target || current.get('intent')?.target === target)) current.delete('intent');
     if (kind === 'abstain' || !target ||
@@ -76,6 +74,7 @@ function report({ tp, fp, fn }) {
 export function scoreSpeech(items, size, classify = ruleLabels) {
   valid(Array.isArray(items) && items.length && [8, 12].includes(size));
   valid(classify.boardSize === undefined || classify.boardSize === size);
+  const roles = claimRoles(size);
   const metrics = Object.fromEntries([...fields, 'either', 'owner', 'micro'].map(k => [k, metric()]));
   const falseFirm = { conditional: 0, reported: 0, combined: 0, total: 0 };
   for (const item of items) {
@@ -84,6 +83,9 @@ export function scoreSpeech(items, size, classify = ruleLabels) {
     valid(annotated === undefined || Array.isArray(annotated) && new Set(annotated).size === annotated.length);
     valid(labels && typeof labels === 'object' && !Array.isArray(labels));
     valid(item.includesWolf === undefined || typeof item.includesWolf === 'boolean');
+    valid(item.includesGuard === undefined || typeof item.includesGuard === 'boolean');
+    valid(!item.includesGuard || roles.includes('GUARD'));
+    valid(labels.claim !== 'GUARD' || item.includesGuard);
     valid(!Object.hasOwn(labels, 'claim') || roles.includes(labels.claim));
     valid(labels.claim !== 'WOLF' || item.includesWolf);
     const scope = item.voteScope !== undefined ? item.voteScope : (annotated ? 'commitment' : 'mixed');
@@ -117,7 +119,7 @@ export function scoreSpeech(items, size, classify = ruleLabels) {
     const selected = classify === ruleLabels ? classify(speech, size) : modelLabels(speech, size, classify);
     for (const { kind, target, owner, owners = [] } of selected) {
       if (roles.includes(kind)) {
-        if (kind !== 'WOLF' || item.includesWolf) guess.claim.add(kind);
+        if ((kind !== 'WOLF' || item.includesWolf) && (kind !== 'GUARD' || item.includesGuard)) guess.claim.add(kind);
       }
       else {
         valid(fields.includes(kind) && kind !== 'claim' && isSeatNumber(target, size));

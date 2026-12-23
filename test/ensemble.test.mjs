@@ -10,7 +10,8 @@ import { createSequence } from '../core/sequence.mjs';
 import { createRelations, relationFeatures } from '../core/relations.mjs';
 import { createEnsemble, combine } from '../core/ensemble.mjs';
 import { interpretEstimates } from '../core/understanding.mjs';
-import { loadClassifier, remember } from '../adapters/dsh/local-model.mjs';
+import { pairFeatures } from '../core/pair-weight.mjs';
+import { loadClassifier, loadPlayer, remember } from '../adapters/dsh/local-model.mjs';
 import { scoreSpeech } from '../evaluation/speech.mjs';
 import { readTable } from '../core/evidence.mjs';
 import { standardEight } from '../core/board.mjs';
@@ -45,7 +46,7 @@ function layered({ hidden = 4, project = 3, layers = 2 } = {}) {
   const common = { hidden: zeros(g * hidden), bias: zeros(g) };
   const first = { word: zeros(g * 5), left: zeros(g * 2), right: zeros(g * 2), ...common };
   const next = { input: zeros(g * 2 * hidden), ...common };
-  return { ...fixture(), format: 'seat-bilstm-v2', sizes: { token: 5, pair: 2, hidden, project, layers },
+  return { ...fixture(), format: 'seat-bilstm-v3', sizes: { token: 5, pair: 2, hidden, project, layers },
     tokenWeights: zeros(4 * 5), pairWeights: zeros(3 * 2), forward: first, backward: first,
     upper: [{ forward: next, backward: next }], projection: zeros(project * 2 * hidden),
     projectionBias: zeros(project), head: zeros(fields.length * project) };
@@ -218,9 +219,112 @@ test('离线打包器和运行端使用同一校验与摘要，禁止覆盖和�
   const loaded = loadClassifier({ TIANYI_SEMANTIC_FILE: out, TIANYI_SEMANTIC_SHA256: info.sha256 }, 12);
   assert.equal(loaded.classify.boardSize, 12);
   assert.equal(loaded.semanticVersion, 'seat-ensemble-v1:' + info.sha256);
+  const scoped = join(dir, 'scoped.json');
+  const result = JSON.parse(execFileSync(process.execPath, [packer, seq, rel, scoped, ...args, '--separate-reports'],
+    { encoding: 'utf8', stdio: 'pipe' }));
+  assert.notEqual(result.sha256, info.sha256);
+  const env = { TIANYI_SEMANTIC_FILE: scoped, TIANYI_SEMANTIC_SHA256: result.sha256 };
+  assert.equal(loadClassifier(env, 12).semanticVersion, 'seat-ensemble-v2:' + result.sha256);
+  assert.throws(() => loadClassifier({ ...env, TIANYI_SEMANTIC_SHA256: info.sha256 }, 12), /INVALID_SEMANTIC_MODEL/);
+  const apart = join(dir, 'apart.json');
+  const third = JSON.parse(execFileSync(process.execPath, [packer, seq, rel, apart, ...args, '--separate-mentions'],
+    { encoding: 'utf8', stdio: 'pipe' }));
+  assert.equal(loadClassifier({ TIANYI_SEMANTIC_FILE: apart, TIANYI_SEMANTIC_SHA256: third.sha256 }, 12).semanticVersion,
+    'seat-ensemble-v3:' + third.sha256);
+  assert.throws(() => loadPlayer(env), /INVALID_SEMANTIC_MODEL/);
 });
 
-test('v2 权重按声明的尺寸加载，尺寸缺项、越界或与权重不符时拒绝', () => {
+test('归属规则和双狼权重按摘要绑定，旧配置仍可原样加载', t => {
+  const root = mkdtempSync(join(tmpdir(), 'attribution-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  function save(name, data, pair = false) {
+    const file = join(root, name + '.json');
+    const bytes = Buffer.from(JSON.stringify(data));
+    writeFileSync(file, bytes, { flag: 'wx' });
+    const sha = createHash('sha256').update(bytes).digest('hex');
+    return pair ? { TIANYI_PAIR_FILE: file, TIANYI_PAIR_SHA256: sha } :
+      { TIANYI_SEMANTIC_FILE: file, TIANYI_SEMANTIC_SHA256: sha };
+  }
+  const fixture = ensemble(8);
+  fixture.limits.sequenceVote = .5;
+  fixture.sequence.threshold = fields.map(k => k === 'vote' ? .5 : null);
+  for (const head of fixture.relations[2][2]) head[0] = 1;
+  const configs = [1, 2].map(v => {
+    const semantic = save('m' + v, { ...fixture, format: 'seat-ensemble-v' + v });
+    const { classify, semanticVersion } = loadClassifier(semantic, 8);
+    const vote = classify({ seat: 1, text: '我投5号。' }).find(m => m.kind === 'vote');
+    assert.equal(vote.checkSpeaker, v === 2 ? true : undefined);
+    const pair = save('p' + v, { version: 'pair-logit-v2', board: { players: 8, wolves: 2, villagers: 3 },
+      semantic: true, semanticVersion, coefficients: Object.fromEntries(pairFeatures.map(k => [k, 0])) }, true);
+    assert.equal(loadPlayer({ ...semantic, ...pair }).versions.semanticVersion, semanticVersion);
+    return { semantic, pair };
+  });
+  for (const [i, j] of [[0, 1], [1, 0]]) {
+    assert.throws(() => loadPlayer({ ...configs[i].semantic, ...configs[j].pair }), /INVALID_PAIR_MODEL/);
+  }
+});
+
+test('新序列布局按标签过滤遗言，守卫、信任和票意不串位', () => {
+  const sequence = fixture(12);
+  const channels = [...fields];
+  channels.splice(5, 0, 'GUARD');
+  const extended = { ...sequence, fields: channels, format: 'seat-bilstm-v2',
+    threshold: channels.map(k => ['GUARD', 'trust', 'vote'].includes(k) ? .5 : null),
+    head: zeros(channels.length * 96), headBias: zeros(channels.length) };
+  const classify = createEnsemble({ ...ensemble(12), sequence: extended });
+  // 规则读不出这种自称，结果只来自模型通道。
+  const speech = { text: '守卫牌在我手里。我相信十二号。', seat: 11, lastWord: true };
+  const out = interpretEstimates([{ type: 'speech', day: 1, ...speech }], classify, 12);
+  assert.deepEqual(out.claims, { 11: 'GUARD' });
+  assert.deepEqual(out.statements.map(s => [s.kind, s.target]), [['claim', null], ['trust', 12]]);
+  assert.equal(out.statements[0].mode, 'uncertain');
+  assert(createSequence(extended)({ ...speech, lastWord: false }).some(m => m.kind === 'vote' && m.target === 12));
+  for (const change of [{ boardSize: 8 }, { fields }, { format: sequence.format }, { head: sequence.head },
+    { threshold: extended.threshold.with(-1, .1) }]) {
+    assert.throws(() => createSequence({ ...extended, ...change }), /INVALID_SEMANTIC_MODEL/);
+  }
+});
+
+test('十二席离线组合锁定两份摘要，重复的自称通道只用指定来源', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ty-labels-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  function save(name, data) {
+    const file = join(dir, name);
+    const bytes = JSON.stringify(data);
+    writeFileSync(file, bytes);
+    return [file, createHash('sha256').update(bytes).digest('hex')];
+  }
+  const [items] = save('input.json', [{ group: 'a', boardSize: 12, at: '2025-02-01T00:00:00Z', items: [
+    { seat: 1, text: '守卫牌在我手里。', labels: { claim: 'GUARD' }, includesGuard: true },
+  ] }]);
+  const channels = [...fields];
+  channels.splice(5, 0, 'GUARD');
+  const [seq, digest] = save('seq.json', {
+    ...fixture(12), format: 'seat-bilstm-v2', fields: channels,
+    threshold: channels.map(k => ['VILLAGER', 'GUARD'].includes(k) ? .5 : null),
+    head: zeros(channels.length * 96), headBias: zeros(channels.length),
+  });
+  const cnn = channels.slice(0, -1);
+  const [file, sha] = save('cnn.json', {
+    format: 'seat-cnn-v2', boardSize: 12, fields: cnn, dim: 8, alphabet: ['守'],
+    threshold: cnn.map(() => null), embedding: zeros(40),
+    layers: [{ dilation: 1, kernel: zeros(192), bias: zeros(8) }],
+    head: zeros(8 * cnn.length), bias: zeros(cnn.length),
+  });
+  const script = fileURLToPath(new URL('../scripts/score-speech.mjs', import.meta.url));
+  const run = (...args) => JSON.parse(execFileSync(process.execPath, [script, '12', items, ...args],
+    { encoding: 'utf8', env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+      TIANYI_SEMANTIC_FILE: file, TIANYI_SEMANTIC_SHA256: sha }, stdio: 'pipe' }));
+  const stats = run('--sequence', seq, digest);
+  assert.equal(stats.sequenceVersion, 'seat-bilstm-v2:' + digest);
+  assert.equal(stats.sequence.metrics.claim.fn, 1);
+  assert.equal(stats.model.metrics.claim.fn, 1);
+  assert.equal(stats.splitClaims.metrics.claim.tp, 1);
+  assert.throws(() => run('--sequence', seq, 'a'.repeat(64)));
+  assert.throws(() => run('--sequence', seq, digest, '--sequence', seq, digest));
+});
+
+test('v3 权重按声明的尺寸加载，尺寸缺项、越界或与权重不符时拒绝', () => {
   assert.equal(createSequence(layered())(speech).length, createSequence(fixture())(speech).length);
   const model = layered();
   for (const sizes of [undefined, { ...model.sizes, hidden: 5 }, { ...model.sizes, hidden: 257 }, { ...model.sizes, layers: 1 },

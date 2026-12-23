@@ -41,18 +41,33 @@ test('同一目标的定票和倾向合并为一条，方向不同仍按冲突�
   assert(split.statements.every(s => s.estimate.conflict));
 });
 
-test('跟票时转述和本人表态分别成立，同一次提及或来源不明的位置仍不计票', () => {
-  const text = '2号说投4号，我也投4号。';
-  const report = extra => hit(text, 'reported', 4, { owner: 2, ...extra });
+test('同一目标的转述只由归属核对解除冲突，降级、条件和否认都不能借此计票', () => {
+  const text = '2号说投4号。我投4号。';
+  const report = hit(text, 'reported', 4, { owner: 2 });
   const own = extra => hit(text, 'vote', 4, { nth: 1, ...extra });
-  const tentative = (...hits) => read([talk(3, text)], { [text]: hits }).tentative;
-  assert.deepEqual(tentative(own(), report()), { 3: 4 });
-  assert.deepEqual(tentative(report(), own()), { 3: 4 });
-  assert.deepEqual(tentative(hit(text, 'vote', 4), report()), {});
-  assert.deepEqual(tentative(own(), report({ source: 'relations' })), {});
-  assert.deepEqual(tentative(own({ kind: 'lean', demoted: true }), report()), {});
-  for (const kind of ['denied', 'withdraw']) assert.deepEqual(tentative(own(), hit(text, kind, 4)), {});
-  assert.deepEqual(tentative(own(), hit(text, 'conditional', 4)), { 3: 4 });
+  const run = (hits, format) => readTable({ ...view, events: [talk(3, text)] },
+    speech => combine(hits, [], speech, limits, format)).tentative;
+  assert.deepEqual(run([report, own()], 'seat-ensemble-v2'), { 3: 4 });
+  assert.deepEqual(run([report, own()], 'seat-ensemble-v1'), {});
+  assert.deepEqual(run([report, own({ score: .7 })], 'seat-ensemble-v2'), {});
+  for (const kind of ['conditional', 'denied', 'withdraw']) {
+    assert.deepEqual(run([report, own(), hit(text, kind, 4)], 'seat-ensemble-v2'), {});
+  }
+  assert.deepEqual(run([own(), hit(text, 'conditional', 4)], 'seat-ensemble-v2'), { 3: 4 });
+});
+
+test('v3 按提及位置区分转述和本人票意，同一次提及和来源不明的转述仍排除', () => {
+  const text = '2号说投4号。我投4号。';
+  const report = hit(text, 'reported', 4, { owner: 2 });
+  const own = extra => hit(text, 'vote', 4, { nth: 1, ...extra });
+  const run = (hits, relations = []) => readTable({ ...view, events: [talk(3, text)] },
+    speech => combine(hits, relations, speech, limits, 'seat-ensemble-v3')).tentative;
+  assert.deepEqual(run([report, own()]), { 3: 4 });
+  assert.deepEqual(run([report, own({ kind: 'lean' })]), { 3: 4 });
+  assert.deepEqual(run([report, own({ nth: 0 })]), {});
+  assert.deepEqual(run([report, own({ score: .7 })]), {});
+  assert.deepEqual(run([own()], [report]), {});
+  for (const kind of ['denied', 'withdraw']) assert.deepEqual(run([report, own(), hit(text, kind, 4)]), {});
 });
 
 test('支持不足的唯一定票作倾向，已有方向或候选不一致时只留审计', () => {

@@ -14,12 +14,15 @@ function read(path) {
 
 try {
   const args = process.argv.slice(2);
+  // 默认 v1。选项决定同一目标的转述与本人票意怎样分开。
+  const version = { '--separate-reports': 2, '--separate-mentions': 3 }[args.at(-1)];
+  if (version) args.pop();
   if (args.length !== 6) throw new Error();
   const [encoder, links, output, ...values] = args;
   const sequence = read(encoder);
   const relations = read(links);
   const [sequenceVote, relationVote, relationReport] = values.map(Number);
-  const data = { format: 'seat-ensemble-v1', boardSize: sequence.boardSize,
+  const data = { format: 'seat-ensemble-v' + (version ?? 1), boardSize: sequence.boardSize,
     sequence, relations, limits: { sequenceVote, relationVote, relationReport } };
   const bytes = Buffer.from(JSON.stringify(data));
   if (bytes.length > limit) throw new Error();

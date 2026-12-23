@@ -1,10 +1,8 @@
-// 双向 LSTM，v1 为单层固定尺寸，v2 由权重声明尺寸和层数。输入和输出按字符对齐，模型只读本轮公开发言。
+// 双向 LSTM。v1 和 v2 为单层固定尺寸，v3 由权重声明尺寸和层数。输入和输出按字符对齐，模型只读本轮公开发言。
 import { Buffer } from 'node:buffer';
 import { speechTokens } from './seat-text.mjs';
+import { speechLayout, voteFields } from './speech-fields.mjs';
 
-const fields = ['VILLAGER', 'SEER', 'WITCH', 'HUNTER', 'WOLF', 'good', 'wolf',
-  'save', 'poison', 'suspect', 'trust', 'vote', 'lean', 'conditional', 'reported',
-  'denied', 'withdraw', 'weak_vote'];
 const original = { token: 40, pair: 16, hidden: 64, project: 96, layers: 1 };
 const limits = { token: 128, pair: 64, hidden: 256, project: 256, layers: 2 };
 
@@ -100,9 +98,9 @@ function direction(layer, sizes, embeddings) {
 }
 
 function dimensions(data) {
-  if (data?.format === 'seat-bilstm-v1') return original;
+  if (data.format !== 'seat-bilstm-v3') return original;
   const keys = Object.keys(limits);
-  check(data?.format === 'seat-bilstm-v2' && data.sizes && typeof data.sizes === 'object' &&
+  check(data.sizes && typeof data.sizes === 'object' &&
     Object.keys(data.sizes).length === keys.length &&
     keys.every(k => Number.isInteger(data.sizes[k]) && data.sizes[k] > 0 && data.sizes[k] <= limits[k]));
   return { ...data.sizes };
@@ -113,12 +111,10 @@ function validSymbol(c) {
 }
 
 function validate(data) {
+  const { fields, roleCount } = speechLayout(data, 'seat-bilstm');
   const sizes = dimensions(data);
   const { token, pair, hidden, project } = sizes;
-  check([8, 12].includes(data.boardSize));
   const { boardSize, threshold, tokens, bigrams } = data;
-  check(Array.isArray(data.fields) && data.fields.length === fields.length &&
-    fields.every((f, i) => f === data.fields[i]));
   check(Array.isArray(threshold) && threshold.length === fields.length &&
     fields.every((k, i) => threshold[i] === null || (k !== 'weak_vote' &&
       Number.isFinite(threshold[i]) && threshold[i] > 0 && threshold[i] < 1)));
@@ -139,10 +135,10 @@ function validate(data) {
   const t = unpack(data.tokenWeights, (tokens.length + 2) * token);
   const b = unpack(data.pairWeights, (bigrams.length + 2) * pair);
   check(t.subarray(0, token).every(v => v === 0) && b.subarray(0, pair).every(v => v === 0));
-  const upper = data.format === 'seat-bilstm-v1' ? [] : data.upper;
+  const upper = data.format === 'seat-bilstm-v3' ? data.upper : [];
   check(Array.isArray(upper) && upper.length === sizes.layers - 1);
   return {
-    boardSize, sizes, threshold: threshold.slice(), words, pairs,
+    boardSize, sizes, fields, roleCount, threshold: threshold.slice(), words, pairs,
     layers: [[direction(data.forward, sizes, [t, b]), direction(data.backward, sizes, [t, b])],
       ...upper.map(v => [direction(v?.forward, sizes), direction(v?.backward, sizes)])],
     projection: unpack(data.projection, project * 2 * hidden, 2 * hidden),
@@ -212,7 +208,7 @@ function encode(model, { seat, text }) {
   const logits = chars.map((_, i) => {
     dense(state, 2 * hidden * i, model.projection, 2 * hidden, features, model.projectionBias);
     for (let j = 0; j < features.length; j++) features[j] = gelu(features[j]);
-    const values = new Float32Array(fields.length);
+    const values = new Float32Array(model.fields.length);
     dense(features, 0, model.head, project, values, model.headBias);
     check(values.every(Number.isFinite));
     return values;
@@ -221,13 +217,14 @@ function encode(model, { seat, text }) {
 }
 
 function decode({ chars, logits }, { text, seat, lastWord }, model) {
+  const { fields, roleCount } = model;
   const stride = model.boardSize + 1;
   const best = new Float32Array(fields.length * stride).fill(-Infinity);
   const positions = new Int32Array(best.length);
   for (let i = 0; i < chars.length; i++) {
     const { target } = chars[i];
-    for (let j = 0; j < (target ? fields.length : 5); j++) {
-      const slot = (j < 5 ? 0 : target) * fields.length + j;
+    for (let j = 0; j < (target ? fields.length : roleCount); j++) {
+      const slot = (j < roleCount ? 0 : target) * fields.length + j;
       if (logits[i][j] > best[slot]) {
         best[slot] = logits[i][j];
         positions[slot] = i;
@@ -240,7 +237,7 @@ function decode({ chars, logits }, { text, seat, lastWord }, model) {
     if (model.threshold[j] === null || best[i] === -Infinity) continue;
     const target = Math.floor(i / fields.length);
     const kind = fields[j];
-    if ((lastWord && j >= 11) || (target === seat && (kind === 'suspect' || kind === 'trust'))) continue;
+    if ((lastWord && voteFields.includes(kind)) || (target === seat && (kind === 'suspect' || kind === 'trust'))) continue;
     const score = sigmoid(best[i]);
     if (score < model.threshold[j]) continue;
     const { start, end } = chars[positions[i]];

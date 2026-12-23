@@ -79,10 +79,10 @@ def check_board(trainer, core, folder, size, sizes):
     check.assertEqual(list(vocab[1].values()), list(range(2, 2 + len(vocab[1]))))
     model = trainer.export(*frozen)
     check.assertEqual(model["boardSize"], size)
-    check.assertEqual(model["format"], "seat-bilstm-v2" if sizes else "seat-bilstm-v1")
+    check.assertEqual(model["format"], "seat-bilstm-v3" if sizes else "seat-bilstm-v2" if size == 12 else "seat-bilstm-v1")
     check.assertIsNone(model["threshold"][-1])
     check.assertTrue(all(t is None or 0 < t < 1 for t in model["threshold"]))
-    check.assertTrue(all(t is None for k, t in zip(trainer.FIELDS, model["threshold"], strict=True)
+    check.assertTrue(all(t is None for k, t in zip(trainer.fields_for(size), model["threshold"], strict=True)
                          if k not in {"vote", "lean", "reported"}))
     with check.assertRaises(ValueError):
         trainer.export(net, vocab, [float("nan")] * len(limits))
@@ -133,7 +133,7 @@ def check_board(trainer, core, folder, size, sizes):
                 score = float(reference[peak, j].sigmoid())
                 if score >= threshold:
                     loc = result["chars"][peak]
-                    want[trainer.FIELDS[j], seat] = ([loc["start"], loc["end"]], score)
+                    want[trainer.fields_for(size)[j], seat] = ([loc["start"], loc["end"]], score)
         check.assertEqual(len(want), len(result["candidates"]))
         for candidate in result["candidates"]:
             anchor, score = want.pop((candidate["kind"], candidate["target"]))
@@ -145,8 +145,22 @@ def check_board(trainer, core, folder, size, sizes):
     expect = [10, 11, 12, 12, 8] if size == 12 else [8]
     check.assertEqual([c["target"] for c in responses[0]["chars"] if c["target"]], expect)
     check.assertGreater(candidates, 0)
-    return dict(boardSize=size, format=model["format"], positions=count, candidates=candidates, channels=len(trainer.FIELDS), maxAbs=max(peaks),
+    return dict(boardSize=size, format=model["format"], positions=count, candidates=candidates,
+                channels=len(trainer.fields_for(size)), maxAbs=max(peaks),
                 bestEpoch=stats["bestEpoch"], repeatable=True)
+
+
+def check_exclusive_loss(trainer):
+    # 未覆盖的通道即便分数很大也无梯度，完全缺标的整行不影响其余样本。
+    logits = torch.tensor([[0., 42.], [3., 4.], [0., -2.]], requires_grad=True)
+    truth = torch.tensor([[1., 0.], [0., 0.], [0., 0.]])
+    mask = torch.tensor([[1., 0.], [0., 0.], [1., 0.]])
+    loss = trainer.exclusive_claim_loss(logits, truth, mask)
+    torch.testing.assert_close(loss, 2 * torch.log(torch.tensor(2.)))
+    loss.backward()
+    torch.testing.assert_close(logits.grad, torch.tensor([[-.5, 0.], [0., 0.], [.5, 0.]]))
+    with check.assertRaises(ValueError):
+        trainer.exclusive_claim_loss(logits, 1 - truth, mask)
 
 
 def main():
@@ -158,6 +172,7 @@ def main():
     root = args.repo_root.resolve()
     sys.path.insert(1, str(root / "training"))
     import train_sequence as trainer
+    check_exclusive_loss(trainer)
     core = (args.core or root / "core").resolve()
     for size in ([args.board_size] if args.board_size else [8, 12]):
         # 第二组尺寸不是八的倍数，同时覆盖双层网络和内层乘加的余数部分。

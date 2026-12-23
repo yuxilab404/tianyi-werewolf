@@ -1,12 +1,14 @@
 import { eightSeats, isSeatNumber } from './board.mjs';
-import { speechTokens } from './seat-text.mjs';
+import { speechTokens, speechLines } from './seat-text.mjs';
+import { claimRoles } from './speech-fields.mjs';
 
 // 发言是公开的说法。每个座位的声明和票向仅从本人明确陈述中提取。
-const roles = new Map([
+const basicRoles = new Map([
   ['预言家', 'SEER'], ['女巫', 'WITCH'], ['猎人', 'HUNTER'],
   ['村民', 'VILLAGER'], ['平民', 'VILLAGER'], ['民', 'VILLAGER'],
   ['狼人', 'WOLF'], ['狼', 'WOLF'],
 ]);
+const guardRoles = new Map([...basicRoles, ['守卫', 'GUARD']]);
 
 // 先按本局人数识别完整席号。超出范围的数字串不能把尾数当成另一席。
 function normalize(text, size) {
@@ -25,7 +27,7 @@ function fragments(text, size) {
   const quotes = [];
   let field;
   let scope = {};
-  for (const piece of text.split(separators)) {
+  for (const piece of speechLines(text).split(separators)) {
     if (!piece.trim() && piece !== '\n') continue;
     const last = parts.at(-1);
     if (piece.startsWith('【') && piece.endsWith('】')) {
@@ -42,7 +44,9 @@ function fragments(text, size) {
     } else if (/^[，,。！!？?；;：:\n]$/.test(piece)) {
       if (last) {
         if (/[？?]/.test(piece)) last.question = true;
-        if (/[。！!？?；;\n]/.test(piece)) last.end = true;
+        // 换行先分开席号。是否结束引述要等到识别出说话人和正文才能确定。
+        if (piece === '\n') last.lineEnd = true;
+        if (/[。！!？?；;]/.test(piece)) last.end = true;
       }
     } else if (!/^[”’」』]$/.test(piece)) {
       for (const source of piece.trim().split(/(?<=\d号?了?)(?=(?:我)?改投)/)) {
@@ -63,7 +67,7 @@ const instruction = /照着念|照着说|跟我念|跟我说|请你?(?:回答|�
 const indirect = /^(?:上轮|上一轮|昨天|刚才|我没(?:有)?说|(?:你|他|她|有人|别人)(?:表示|说过?|提到))$/;
 const address = /^(?:各位|大家|你们|你|[1-9]\d*号)$/;
 
-function attribute(text, speaker, scope) {
+function attribute(text, speaker, scope, roles) {
   const report = text.match(/^(?:我听|听|据)?([1-9]\d*)号?(?:上一轮|昨天|刚才|第(?:[一二三四五六七八九十]+|\d+)天)?(?:说过|说|表示|声称|自称|提到|建议|认为|觉得|报过)(.*)$/);
   if (report) {
     const body = report[2].replace(/^(?:自己|他|她)/, '');
@@ -79,7 +83,7 @@ function attribute(text, speaker, scope) {
   return { actor: speaker, body: text, reported: false };
 }
 
-function classify(body, reference, actor, field) {
+function classify(body, reference, actor, field, roles) {
   if (field === '身份声明' && roles.has(body)) return { kind: 'claim', role: roles.get(body) };
   if (field === '行动计划' && /^(?:自票|这票给我自己)$/.test(body) && actor) return { kind: 'vote', target: actor };
   if (field === '行动计划' && /^(?:投)?[1-9]\d*号?$/.test(body)) {
@@ -134,6 +138,7 @@ function classify(body, reference, actor, field) {
 }
 
 function parseSpeech({ day, round, seat: speaker, text, lastWord }, eventIndex, size) {
+  const roles = claimRoles(size).includes('GUARD') ? guardRoles : basicRoles;
   const parts = fragments(text, size);
   const statements = [];
   for (const [i, part] of parts.entries()) {
@@ -149,12 +154,15 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord }, eventIndex, 
     const main = value
       .replace(conditionIntro, '')
       .replace(/^[1-9]\d*号?(?:再不|还不|不|没|再没)解释(?:的话)?/, '');
-    const { actor, body, reported } = attribute(main, speaker, scope);
-    const { kind, target = null, role, scope: subject, leaning } = classify(body, scope.reference ?? null, actor, field);
+    const { actor, body, reported } = attribute(main, speaker, scope, roles);
+    const { kind, target = null, role, scope: subject, leaning } = classify(body, scope.reference ?? null, actor, field, roles);
     const next = parts[i + 1];
+    const lead = instruction.test(value) || indirect.test(value);
+    const introducing = reported && !body;
+    if (part.lineEnd && !introducing && !lead) part.end = true;
     const conditional = scope.pendingCondition || startsCondition || field === '改票条件'
       || (kind === 'vote' && !part.end && next?.scope === scope && conditionIntro.test(next.text));
-    scope.nonPersonal ||= instruction.test(value) || indirect.test(value);
+    scope.nonPersonal ||= lead;
     const before = parts[i - 1];
     const directed = !main.includes('我') && before?.scope === scope && !before.end && address.test(before.text);
     const vote = kind === 'vote' || subject === 'vote';
@@ -178,9 +186,16 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord }, eventIndex, 
     scope.previous = reported && !part.end ? actor : null;
     scope.pendingCondition = conditional && !part.end;
     if (part.end) scope.nonPersonal = false;
-    // 引述提示词本身不重复计为观点，带冒号的无引号引文以句末为界。
-    scope.introducing = !!scope.previous && (scope.introducing || !body);
-    if (!body && scope.previous && next) continue;
+    // 无正文的引导语延续到下一片。另起栏目时也只传递归属，不继承上一栏的结论。
+    scope.introducing = !!scope.previous && (scope.introducing || introducing);
+    if (introducing && scope.previous && next) {
+      const continuation = next.scope.parent ?? next.scope;
+      if (!scope.parent && continuation !== scope) {
+        continuation.previous = actor;
+        continuation.introducing = true;
+      }
+      continue;
+    }
     const statement = { day, eventIndex, speaker, actor, target, kind, mode, source: part.source };
     if (reported && denial.test(body) && !['reject', 'withdraw', 'unknown'].includes(kind)) statement.negated = true;
     if (reported && conditional) statement.conditional = true;

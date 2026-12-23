@@ -32,9 +32,12 @@ function inQuote(text, [start, end]) {
 
 const key = m => m.kind + '/' + m.target;
 
+// 三版只在同一目标既有转述又有本人票意时不同：v1 一律按冲突处理，v2 核对整段发言，v3 看是否落在两次提及上。
+export const formats = Object.freeze(['seat-ensemble-v1', 'seat-ensemble-v2', 'seat-ensemble-v3']);
+
 // 两路分数分别使用各自的尺度。关系模型可以补足转述的来源或目标，
 // 不能独自给本人增加一张票。所有互斥候选一并交给 observations。
-export function combine(sequence, relations, speech, limits) {
+export function combine(sequence, relations, speech, limits, format = 'seat-ensemble-v1') {
   const supports = new Map(relations.map(m => [key(m), m]));
   const reported = new Set();
   const weak = [];
@@ -62,6 +65,12 @@ export function combine(sequence, relations, speech, limits) {
     if (settled || weak.some(m => m.target !== hit.target)) hit.withheld = 'insufficientSupport';
     else Object.assign(hit, { kind: 'lean', demoted: true });
   }
+  // 标记只请求证据层核对，不能直接解除转述冲突。降级和附条件的票意不在此列。
+  if (format === 'seat-ensemble-v2') {
+    for (const m of out) if (m.kind === 'vote' && !m.withheld && !m.conditional) m.checkSpeaker = true;
+  } else if (format === 'seat-ensemble-v3') {
+    for (const m of out) if ((m.kind === 'vote' || m.kind === 'lean') && !m.withheld) m.separateMentions = true;
+  }
   for (const m of relations) {
     if (m.kind === 'reported' && !reported.has(m.target) && m.score >= limits.relationReport) {
       out.push({ ...m, source: 'relations' });
@@ -72,9 +81,9 @@ export function combine(sequence, relations, speech, limits) {
 }
 
 export function createEnsemble(data) {
-  const { boardSize, sequence, relations, limits } = data ?? {};
+  const { boardSize, sequence, relations, limits, format } = data ?? {};
   const cuts = ['sequenceVote', 'relationVote', 'relationReport'];
-  if (data?.format !== 'seat-ensemble-v1' || ![8, 12].includes(boardSize) ||
+  if (!formats.includes(format) || ![8, 12].includes(boardSize) ||
       sequence?.boardSize !== boardSize || !limits || Object.keys(limits).length !== cuts.length ||
       !cuts.every(k => Number.isFinite(limits[k]) && limits[k] > 0 && limits[k] <= 1)) {
     throw new Error('INVALID_SEMANTIC_MODEL');
@@ -82,6 +91,6 @@ export function createEnsemble(data) {
   const primary = createSequence(sequence);
   const links = createRelations(relations, boardSize);
   const fixed = { ...limits };
-  const classify = speech => combine(primary(speech), links(speech), speech, fixed);
+  const classify = speech => combine(primary(speech), links(speech), speech, fixed, format);
   return Object.assign(classify, { boardSize });
 }

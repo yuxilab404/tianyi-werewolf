@@ -1,6 +1,6 @@
 # ADR-0006 在同一段发言上联合判断内容与来源
 
-已采纳，2026-12-23。补充 [ADR-0005](./0005-local-understanding.md) 的模型选择与评估。低分定票和引文的处理由 [ADR-0008](./0008-merge-evidence.md) 修订。
+已采纳，2026-12-23。补充 [ADR-0005](./0005-local-understanding.md) 的模型选择与评估。低分定票和引文的处理由 [ADR-0012](./0012-merge-evidence.md) 修订。
 
 ## 问题
 

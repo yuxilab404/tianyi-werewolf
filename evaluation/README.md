@@ -21,7 +21,7 @@ node scripts/soak.mjs --seconds 86400 --interval-seconds 3 --progress-seconds 60
 node scripts/score-speech.mjs 8 "$PRIVATE/validation.json" --exclude "$PRIVATE/train.json"
 ```
 
-用 `--exclude` 排除训练集中的原文。评测最终留出局时，可再传一次排除验证集。较早集合必须早于本次评测，局号不能重复。按开局时间保留首次出现的文字，统一 NFKC 并忽略空白。同一目标兼有两种相反的立场或查验标签时，仅排除这对标签。转述归属可单独复核，缺少来源标注的发言不计入 `owner`。
+用 `--exclude` 排除训练集中的原文。评测最终留出局时，可再传一次排除验证集。较早集合必须早于本次评测，局号不能重复。按开局时间保留首次出现的文字，统一 NFKC 和排版空白，席号分界不同的文字分别保留。例如上一行以 1 结束、下一行以 2 开头时，不能与 12 号去重。同一目标兼有两种相反的立场或查验标签时，仅排除这对标签。转述归属可单独复核，缺少来源标注的发言不计入 `owner`。
 
 分类器只接收发言席号、正文和遗言标记。输出只含汇总。按每条发言的目标席或声明身份去重。`micro` 合并各类命中、误报和漏报。`either` 另算混合票意，`owner` 另算转述来源和目标的有序对。分母为零时相应指标为 `null`。`falseFirm.combined` 统计将转述或条件误判为本人定票的目标数，同段同一目标只算一次。模型分数不直接解释成置信概率。
 
@@ -60,3 +60,16 @@ node scripts/compare.mjs --holdout 0.2 /path/to/decisions.sqlite
 - `tiesCorrect` 要求平票席位完全一致。若本席不同投法可能改变最高票名单，记为一个 `pivotal` 视角，全部合法选项都命中才算 `pivotalCorrect`。多分类 Brier 分数为各类概率与实际结果指示值之差的平方和取样本均值，越低越好。
 
 双狼模型另用 `node scripts/compare.mjs` 比较原始决策点，配置见[回环说明](../adapters/dsh/README.md)。不要用本席之后的结果补齐当时没有证据的历史存活名单。
+
+## 单独评测序列模型与十二人分项组合
+
+`--sequence` 后跟本地文件和预先记录的 SHA-256。评分前核对人数、摘要和布局。单独传入时，`sequence` 与 `rules` 分别记录序列模型和规则。再指定十二人 v2 卷积权重，与 v2 序列权重配对时，`model` 记录卷积结果，`splitClaims` 只从卷积取平民自称，其余候选只从序列模型取。四路都按原发言和同一标注范围评分。
+
+```bash
+TIANYI_SEMANTIC_FILE="$PRIVATE/cnn12.json" TIANYI_SEMANTIC_SHA256="$CNN_SHA" \
+  node scripts/score-speech.mjs 12 "$PRIVATE/test.json" \
+  --exclude "$PRIVATE/train.json" --exclude "$PRIVATE/validation.json" \
+  --sequence "$PRIVATE/sequence12.json" "$SEQUENCE_SHA"
+```
+
+先用验证集选型，只排除训练集。锁定两份导出、分工和评分版本后，再运行上面的留出评测。`--sequence` 只作用于离线评分，线上接入按[适配器配置](../adapters/dsh/README.md)加载。

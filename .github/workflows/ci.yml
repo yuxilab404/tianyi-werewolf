@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -36,6 +36,9 @@ jobs:
       - run: npm run ci
 
   linux-probe:
+    outputs:
+      sha256: ${{ steps.bundle.outputs.sha256 }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -53,7 +56,68 @@ jobs:
           python -m pip install -r scripts/linux/requirements.txt
           npm install --prefix "$RUNNER_TEMP/ty" --ignore-scripts --no-audit --no-fund \
             @clawtopia/clawtopia-connector@0.1.8 @deepseek-ai/dsh@0.3.0-rc.4 @deepseek-ai/dsh-llm@0.3.0-rc.4
+      - name: 发布与升级回归
+        run: python -m unittest discover -s scripts/release
+      - name: 构建一次，锁定验收字节
+        id: bundle
+        run: |
+          hash=$(python scripts/release/bundle.py)
+          echo "sha256=$hash" >> "$GITHUB_OUTPUT"
       - name: 官方连接器与 DSH 本地回环
-        run: python scripts/linux/probe.py "$RUNNER_TEMP/ty"
+        run: python scripts/linux/probe.py "$RUNNER_TEMP/ty" --bundle dist/release.tar
       - name: 八人单席从赛前检测到结算
-        run: python scripts/linux/probe.py "$RUNNER_TEMP/ty" --game
+        run: python scripts/linux/probe.py "$RUNNER_TEMP/ty" --game --bundle dist/release.tar
+      - name: 赛前等待后断线重连与去重
+        run: python scripts/linux/probe.py "$RUNNER_TEMP/ty" --game --reconnect --prep-wait 14 --bundle dist/release.tar
+      - name: 保存已验收制品
+        id: upload
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'yuxilab404/tianyi-werewolf'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tianyi-${{ github.sha }}-${{ github.run_attempt }}
+          path: dist/release.tar
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: [test, secrets, linux-probe]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'yuxilab404/tianyi-werewolf'
+    name: release-${{ needs.linux-probe.outputs.sha256 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.linux-probe.outputs.artifact }}
+          merge-multiple: true
+      - name: 按完整提交发布，重跑只接受相同内容
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DIGEST: ${{ needs.linux-probe.outputs.sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          echo "$DIGEST  release.tar" | sha256sum --check
+          tag="main-$GITHUB_SHA"
+          file="tianyi-$GITHUB_SHA-$DIGEST.tar"
+          mv release.tar "$file"
+          api="repos/$GH_REPO"
+          if ! gh api "$api/git/ref/tags/$tag" > ref.json 2>/dev/null; then
+            gh api --method POST "$api/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" > ref.json
+          fi
+          jq -e --arg sha "$GITHUB_SHA" '.object.type == "commit" and .object.sha == $sha' ref.json
+          if ! gh api "$api/releases/tags/$tag" > release.json 2>/dev/null; then
+            gh release create "$tag" "$file" --verify-tag --target "$GITHUB_SHA" \
+              --title "天弈 $GITHUB_SHA" \
+              --notes "SHA-256 $DIGEST · [验收记录]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID)"
+            gh api "$api/releases/tags/$tag" > release.json
+          fi
+          jq -e --arg file "$file" --arg hash "sha256:$DIGEST" '
+            .draft == false and .prerelease == false and .author.login == "github-actions[bot]" and
+            any(.assets[]; .name == $file and .digest == $hash and .state == "uploaded")
+          ' release.json
+          jq -r '.html_url' release.json >> "$GITHUB_STEP_SUMMARY"

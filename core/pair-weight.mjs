@@ -208,7 +208,7 @@ function validate(data) {
     !Number.isFinite(Number(k)) || Number(k) <= 0 || !Number.isFinite(loss) || loss < 0))) fail();
   if (data.ridge !== undefined && (!Number.isFinite(data.ridge) || data.ridge <= 0)) fail();
   if (data.semanticVersion !== undefined && (typeof data.semanticVersion !== 'string' ||
-      !/^seat-(?:ensemble|cnn)-v1:[0-9a-f]{64}$/.test(data.semanticVersion))) fail();
+      !/^seat-(?:ensemble-v[12]|cnn-v1):[0-9a-f]{64}$/.test(data.semanticVersion))) fail();
   return pairFeatures.map(k => {
     const v = data.coefficients[k];
     if (!Object.hasOwn(data.coefficients, k) || !Number.isFinite(v) || Math.abs(v) > 64) fail();

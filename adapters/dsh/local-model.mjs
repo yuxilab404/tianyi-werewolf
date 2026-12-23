@@ -4,14 +4,14 @@ import { isAbsolute } from 'node:path';
 import { eightSeats } from '../../core/board.mjs';
 import { createPairWeight } from '../../core/pair-weight.mjs';
 import { createPairDecider } from '../../core/pair-decision.mjs';
-import { createEnsemble } from '../../core/ensemble.mjs';
+import { createEnsemble, formats } from '../../core/ensemble.mjs';
 import { createClassifier } from '../../core/cnn.mjs';
 import { createDecider, decide, versions } from '../../core/engine.mjs';
 
 export const rules = Object.freeze({ versions, decide });
 
 // 配置来自受信任的启动环境，任务正文没有选择模型的权限。
-function readVerified(file, expected, limit, decode, message) {
+export function readVerified(file, expected, limit, decode, message) {
   let fd;
   try {
     fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
@@ -56,7 +56,7 @@ export function loadClassifier(env, size) {
   }
   return readVerified(file, sha, 16 * 1024 * 1024, (data, length) => {
     if (data?.boardSize !== size) throw new Error();
-    const ensemble = data.format === 'seat-ensemble-v1';
+    const ensemble = formats.includes(data.format);
     if (!ensemble && length > 8 * 1024 * 1024) throw new Error();
     const classify = ensemble ? createEnsemble(data) : createClassifier(data);
     return { classify: remember(classify), semanticVersion: data.format + ':' + sha };
