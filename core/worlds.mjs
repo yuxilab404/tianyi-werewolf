@@ -161,11 +161,10 @@ export function weight(world, { claims, signals, ballots }, selfSeat) {
       score += world[actor] === 'WOLF' ? -0.38 : 0.12;
     }
   }
-  for (const { actor, target, promised } of ballots) {
+  for (const { actor, target } of ballots) {
     // 本席自己的猜测和投票不能循环强化身份判断。
     if (actor === selfSeat) continue;
     const wolf = world[actor] === 'WOLF';
-    if (promised && promised !== target && wolf) score += 0.27;
     if (target && world[target] === 'WOLF') score += wolf ? -0.8 : 0.22;
   }
   return Math.exp(Math.min(35, Math.max(-35, score)));

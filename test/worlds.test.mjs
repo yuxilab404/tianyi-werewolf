@@ -190,3 +190,19 @@ test('可替换权重的边际与直接求和一致，角色总量和每席概�
     assert.ok(Math.abs(sum - 1) < 1e-12);
   }
 });
+
+test('言票不一留作复核线索，单独改变承诺不增加狼组合权重', () => {
+  const world = { 1: 'VILLAGER', 2: 'WOLF', 3: 'SEER', 4: 'WITCH', 5: 'HUNTER',
+    6: 'WOLF', 7: 'VILLAGER', 8: 'VILLAGER' };
+  const evidence = promised => ({ claims: {}, signals: [],
+    ballots: [{ actor: 2, target: 3, promised }] });
+  const before = rules.weight(world, evidence(3), 1);
+  assert.equal(rules.weight(world, evidence(4), 1), before);
+  assert.equal(rules.weight(world, evidence(null), 1), before);
+  const table = readTable({ ...base, events: [
+    { type: 'speech', seat: 2, day: 1, round: 1, text: '我投4号。' },
+    { type: 'vote', seat: 2, day: 1, round: 1, target: 3 },
+  ] });
+  assert.equal(table.ballots[0].promised, 4);
+  assert.equal(table.ballots[0].target, 3);
+});

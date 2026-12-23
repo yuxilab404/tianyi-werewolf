@@ -55,7 +55,7 @@ test('撤票、转述、条件和否定不算承诺，票向不跨天', () => {
 });
 
 test('追问有公开记录的改票，条件与撤回不触发', () => {
-  const events = [talk(4, '我投1号。'), vote(4, 8)];
+  const events = [talk(2, '我是预言家。我验4号是狼。'), talk(4, '我投1号。'), vote(4, 8)];
   const { action, audit } = play({ events });
   assert.match(action.speech, /4号.*投我.*8号/);
   assert.equal(audit.evidence.ballots[0].promised, 1);
@@ -199,7 +199,7 @@ test('狼刀在提出方案前回应已有提议，并把实际目标说清', ()
   const events = [talk(2, '我是预言家。')];
   const result = play({ role, options, privateInfo: { teammates: [3] }, events });
   assert.match(result.action.speech, /刀2号.*跳过预言家/);
-  assert.equal(result.audit.strategyVersion, 'eight-seat-v1');
+  assert.equal(result.audit.strategyVersion, 'eight-seat-v2');
 });
 
 test('首轮不盲目承诺，已发言对象留到下轮再问', () => {
