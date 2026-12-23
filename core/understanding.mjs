@@ -36,7 +36,7 @@ function group(kind, target) {
   return kind + '-' + target;
 }
 
-function observations(matches, { seat, text, lastWord }, size) {
+export function observations(matches, { seat, text, lastWord }, size) {
   verify(Array.isArray(matches) && isSeatNumber(seat, size) && typeof text === 'string');
   const distinct = new Map();
   const groups = new Map();

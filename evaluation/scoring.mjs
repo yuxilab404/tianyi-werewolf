@@ -1,3 +1,4 @@
+import { inWindow, maySeeCheck } from '../core/visibility.mjs';
 import { boardSize, standardEight } from '../core/board.mjs';
 import { decide } from '../core/engine.mjs';
 import { isDeepStrictEqual } from 'node:util';
@@ -89,13 +90,14 @@ function futureVoters(view) {
 // 不将这些座位的二元身份估计计为预测能力。
 function unknownAlignments(view, { seats, roles }) {
   const known = new Map([[view.selfSeat, view.role === 'WOLF']]);
-  for (const s of view.privateInfo.teammates) known.set(s, true);
+  if (view.role === 'WOLF') for (const s of view.privateInfo.teammates) known.set(s, true);
   for (const c of view.privateInfo.checks) {
-    if (c.day <= view.day && typeof c.wolf === 'boolean') known.set(c.seat, c.wolf);
+    if (maySeeCheck(view, c) && typeof c.wolf === 'boolean') known.set(c.seat, c.wolf);
   }
   for (const e of view.events) {
-    if (e.type === 'hunterResult' && e.day <= view.day) known.set(e.seat, false);
-    if (e.type === 'reveal' && e.day <= view.day && roles.includes(e.role)) known.set(e.seat, e.role === 'WOLF');
+    if (!inWindow(view, e)) continue;
+    if (e.type === 'hunterResult') known.set(e.seat, false);
+    if (e.type === 'reveal' && roles.includes(e.role)) known.set(e.seat, e.role === 'WOLF');
   }
   const wolves = [...known.values()].filter(Boolean).length;
   if (wolves === view.counts.WOLF || known.size - wolves === seats.length - view.counts.WOLF) return [];

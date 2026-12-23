@@ -1,3 +1,4 @@
+import { inWindow, maySeeCheck } from './visibility.mjs';
 // 仅适用于两狼、预女猎、三民的八人局。固定按座位和角色顺序遍历。
 import { standardEight as board, eightSeats as seats } from './board.mjs';
 const roles = Object.keys(board);
@@ -6,7 +7,8 @@ function checkSeat(seat) {
   if (!seats.includes(seat)) throw new Error('座位不在八人名单');
 }
 
-function constraintsFor({ counts, selfSeat, role, privateInfo, alive, day, round, options }, events, checks) {
+function constraintsFor(view, events, checks) {
+  const { counts, selfSeat, role, privateInfo, alive } = view;
   if (Object.keys(counts).length !== roles.length || roles.some(r => counts[r] !== board[r])) {
     throw new Error('身份配置与八人局不符');
   }
@@ -20,9 +22,8 @@ function constraintsFor({ counts, selfSeat, role, privateInfo, alive, day, round
     }
   }
   if (role === 'SEER') {
-    const beforeCheck = options?.some(o => o.actionType === 'SEER_CHECK' || o.actionType === 'SEER_SKIP_CHECK');
     for (const c of checks) {
-      if (c.day > day || beforeCheck && c.day === day) continue;
+      if (Number.isInteger(c.day) && !maySeeCheck(view, c)) continue;
       if (!Number.isInteger(c.day) || c.day < 1 || typeof c.wolf !== 'boolean' || c.seat === selfSeat) {
         throw new Error('查验信息冲突');
       }
@@ -33,7 +34,7 @@ function constraintsFor({ counts, selfSeat, role, privateInfo, alive, day, round
   const nights = new Map();
   let hunter = null;
   for (const [eventIndex, e] of events.entries()) {
-    if (e.day > day || e.day === day && round != null && e.round > round) continue;
+    if (!inWindow(view, e)) continue;
     const { type, seat } = e;
     if (type === 'reveal') {
       constraints.push({ source: type, seat, role: e.role, eventIndex });

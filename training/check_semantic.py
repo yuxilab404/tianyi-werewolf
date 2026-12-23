@@ -69,6 +69,12 @@ def checks(core, size, folder):
     check.assertFalse(any(sample({**marked, "lastWord": True}).mask))
     check.assertFalse(any(sample({**marked, "text": "我还没决定"}).mask))
     check.assertFalse(any(sample(row("1号", annotated=["trust"])).mask))
+    both = sample(row("2号和3号", annotated=["suspect", "trust", "good", "wolf"],
+                      labels={"suspect": [2, 3], "trust": [2], "good": [2], "wolf": [2]}))
+    for key in ("suspect", "trust", "good", "wolf"):
+        region = dict(trainer.regions(size))[key]
+        check.assertEqual(both.mask[region][1], 0)
+        check.assertEqual(both.mask[region][2], 1)
     for change in ({"seat": True}, {"seat": size+1}, {"lastWord": 0}, {"labels": {"vote": [0]}},
                    {"labels": {"vote": [True]}}, {"labels": {"claim": "OTHER"}},
                    {"annotated": ["vote", "lean"], "labels": {"vote": [1], "lean": [2]}},

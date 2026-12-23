@@ -111,3 +111,10 @@ test('十二人模型的目标和转述来源允许两位席号，八人权重�
   assert.deepEqual(parsed.tentative, { 9: 12 });
   assert.throws(() => readTable({ ...view, events: [talk(4)] }, fn), /INVALID_SEMANTIC_RESULT/);
 });
+
+test('同一发言对不同席的立场分别保留，重复的查验和同席立场只使用查验', () => {
+  const hits = [hit('suspect', 5, { score: 2 }), hit('suspect', 4, { score: 0 }), hit('trust', 6), hit('good', 6)];
+  for (const result of [table(...hits), table(...hits.toReversed())]) {
+    assert.deepEqual(result.signals.map(s => [s.kind, s.target]).sort(), [['checkGood', 6], ['suspect', 4], ['suspect', 5]]);
+  }
+});

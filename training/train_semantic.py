@@ -22,7 +22,7 @@ TARGETS = ["good", "wolf", "save", "poison", "suspect", "trust", "vote",
 FIELDS = ROLES + TARGETS
 LEGACY = ["claim", *TARGETS[:7]]
 SPECIAL = 4  # 补齐、未登录字、发言者席号、其他席号
-TRAINER = 'semantic-cnn-1'
+TRAINER = 'semantic-cnn-2'
 CORE = Path(__file__).resolve().parent.parent / "core"
 
 
@@ -144,11 +144,15 @@ def example(item, fields, tokens, board_size):
     mask = [int("claim" in fields and (r != "WOLF" or item.get("includesWolf", False)))
             for r in ROLES]
     mentions = set(targets)
+    opposites = {"good": "wolf", "wolf": "good", "suspect": "trust", "trust": "suspect"}
     for key in TARGETS:
         eligible = key in fields and not (item["lastWord"] and key in TARGETS[6:])
         for target in range(1, board_size + 1):
             valid = eligible and target in mentions and not (
                 target == speaker and key in ("suspect", "trust"))
+            # 同一发言对同一人的互斥立场或查验无法单独还原时，只屏蔽该对标签。
+            if target in labels.get(key, []) and target in labels.get(opposites.get(key), []):
+                valid = False
             y.append(int(valid and target in labels.get(key, [])))
             mask.append(int(valid))
     return Example(words, targets, y, mask)

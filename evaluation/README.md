@@ -18,8 +18,10 @@ node scripts/soak.mjs --seconds 86400 --interval-seconds 3 --progress-seconds 60
 使用[训练输入格式](../training/README.md)，每次评测一种板型。用 `8` 或 `12` 指明开局人数。默认只评规则，按[模型配置](../adapters/dsh/README.md)设置模型文件与摘要后，另报同一批样例的模型结果。
 
 ```bash
-node scripts/score-speech.mjs 8 "$PRIVATE/validation.json"
+node scripts/score-speech.mjs 8 "$PRIVATE/validation.json" --exclude "$PRIVATE/train.json"
 ```
+
+用 `--exclude` 排除训练集中的原文。评测最终留出局时，可再传一次排除验证集。较早集合必须早于本次评测，局号不能重复。按开局时间保留首次出现的文字，统一 NFKC 并忽略空白。同一目标兼有两种相反的立场或查验标签时，仅排除这对标签。转述归属可单独复核，缺少来源标注的发言不计入 `owner`。
 
 分类器只接收发言席号、正文和遗言标记。输出只含汇总。按每条发言的目标席或声明身份去重。`micro` 合并各类命中、误报和漏报。`either` 另算混合票意，`owner` 另算转述来源和目标的有序对。分母为零时相应指标为 `null`。`falseFirm.combined` 统计将转述或条件误判为本人定票的目标数，同段同一目标只算一次。模型分数不直接解释成置信概率。
 

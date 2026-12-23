@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { readTable } from '../core/evidence.mjs';
 import { createClassifier } from '../core/cnn.mjs';
 import { loadPlayer, rules } from '../adapters/dsh/local-model.mjs';
 import { playTask } from '../adapters/dsh/player.mjs';
@@ -146,4 +147,20 @@ test('十二人权重逐席汇总到完整目标，接入不支持的板型在�
   assert.throws(() => loadPlayer(save(data)), /INVALID_SEMANTIC_MODEL/);
   delete data.boardSize;
   assert.throws(() => loadPlayer(save(data)), /INVALID_SEMANTIC_MODEL/);
+});
+
+test('真实分类器将超过各自阈值的冲突都交给理解层，不按遍历顺序决定立场和票向', () => {
+  const data = sample(8);
+  data.head = tensor(8 * data.fields.length);
+  data.bias = tensor(data.fields.length);
+  data.threshold = data.fields.map(k => ['SEER', 'HUNTER', 'vote', 'good', 'wolf', 'suspect', 'trust'].includes(k) ? 0 : null);
+  const classify = createClassifier(data);
+  for (const text of ['投4还是投5', '投5还是投4']) {
+    const table = readTable({ day: 1, events: [{ type: 'speech', seat: 3, day: 1, text }] }, classify);
+    assert.deepEqual(table.tentative, {});
+    assert.deepEqual(table.claims, {});
+    assert.deepEqual(table.signals, []);
+    assert.equal(table.statements.length, 12);
+    assert(table.statements.every(s => s.estimate.conflict));
+  }
 });

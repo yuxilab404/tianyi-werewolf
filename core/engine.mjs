@@ -1,3 +1,4 @@
+import { maySeeCheck } from './visibility.mjs';
 import { boardSize, isSeatKey } from './board.mjs';
 import { readTable } from './evidence.mjs';
 import { forecastVotes } from './forecast.mjs';
@@ -32,9 +33,7 @@ export const decide = createDecider(versions);
 function visibleView(input, events) {
   const { role, selfSeat, day, phase, round, pk, pkSeats, lastWordNight, counts, alive,
     options, limits, privateInfo, prior = [] } = input;
-  const currentCheck = options.some(o => o.actionType === 'SEER_CHECK' || o.actionType === 'SEER_SKIP_CHECK');
-  const checks = role === 'SEER' ? privateInfo.checks.filter(c =>
-    c.day < day || c.day === day && !currentCheck) : [];
+  const checks = role === 'SEER' ? privateInfo.checks.filter(c => maySeeCheck(input, c)) : [];
   return { role, selfSeat, day, phase, round, pk, pkSeats, lastWordNight, counts, alive, events,
     options, limits, prior: prior.filter(p => p.day <= day),
     privateInfo: {

@@ -134,17 +134,12 @@ export function createClassifier(data) {
   const classify = ({ text, seat, lastWord }) => {
     const matches = scores(model, encode(model, { text, seat }));
     const selected = [];
-    const slots = new Set();
     for (const match of matches) {
       const { kind, target } = match;
       const voting = TARGETS.indexOf(kind) >= 6;
       if (lastWord && voting) continue;
       if (target === seat && ['suspect', 'trust'].includes(kind)) continue;
-      const slot = !target ? 'claim' : ['vote', 'lean'].includes(kind) ? 'intent' :
-        ['good', 'wolf'].includes(kind) ? 'check' + target :
-        ['suspect', 'trust'].includes(kind) ? 'stance' + target : kind + target;
-      if (slots.has(slot)) continue;
-      slots.add(slot);
+      // 训练使用独立标签头。超过阈值的互斥项一起交给理解层，不能只保留最高分。
       selected.push(match);
     }
     return selected;

@@ -106,3 +106,18 @@ test('复投只评分第二轮合法未投票玩家，狼队已知所有阵营',
   assert.equal(score.roles.eligible, 0);
   assert.equal(score.roles.brier, null);
 });
+
+test('计分排除本席已知身份时，当前查验、他人私有字段和未来轮次仍未知', () => {
+  const roleAfter = { type: 'reveal', day: 1, round: 2, seat: 7, role: 'HUNTER' };
+  const vote = turn({ events: [roleAfter],
+    privateInfo: { teammates: [3], checks: [{ day: 1, seat: 4, wolf: false }] } });
+  const night = turn({ role: 'SEER', phase: 'night',
+    options: [{ actionType: 'SEER_CHECK', targets: [4] }],
+    privateInfo: { teammates: [], checks: [{ day: 1, seat: 4, wolf: false }] } });
+  for (const view of [vote, night]) {
+    const points = [{ view, replay: { audit: { wolfProbabilities: { 4: .4, 7: .5 } } } }];
+    const result = scorePoints(points, { roles: { 4: 'VILLAGER', 7: 'HUNTER' } });
+    assert.equal(result.roles.eligible, 7);
+    assert.equal(result.roles.verified, 2);
+  }
+});

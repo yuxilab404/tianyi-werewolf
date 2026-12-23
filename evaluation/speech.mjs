@@ -1,4 +1,5 @@
 import { interpret } from '../core/language.mjs';
+import { observations } from '../core/understanding.mjs';
 import { isSeatNumber } from '../core/board.mjs';
 
 const fields = ['claim', 'good', 'wolf', 'save', 'poison', 'suspect', 'trust',
@@ -13,15 +14,12 @@ function valid(ok) {
 // 把基线的单段判断投影到与模型相同的评分字段。原话中的转述与当前本人表态分别计分。
 export function ruleLabels(speech, size) {
   const current = new Map();
-  const { statements } = interpret([{ ...speech, type: 'speech', day: 1, round: 1 }], size);
+  const { statements, claims } = interpret([{ ...speech, type: 'speech', day: 1, round: 1 }], size);
   for (const s of statements) {
     let { target, kind, mode, actor } = s;
     const direct = mode === 'direct' && actor === speech.seat;
-    if (kind === 'claim' && direct) kind = s.role;
-    else if (kind === 'withdraw' && s.scope === 'claim' && direct) {
-      current.delete('role');
-      continue;
-    } else if (kind === 'vote' || kind === 'pastVote') {
+    if (kind === 'claim' || s.scope === 'claim') continue;
+    if (kind === 'vote' || kind === 'pastVote') {
       if (mode === 'reported' && actor && actor !== speech.seat && !s.negated && !s.conditional) kind = 'reported';
       else if (kind === 'pastVote' || actor !== speech.seat) continue;
       else if (s.tentative) kind = 'lean';
@@ -34,13 +32,14 @@ export function ruleLabels(speech, size) {
     if (speech.lastWord && (voteFields.has(kind) || kind === 'abstain')) continue;
     if (kind === 'abstain' || (kind === 'denied' || kind === 'withdraw') &&
         (!target || current.get('intent')?.target === target)) current.delete('intent');
-    if (kind === 'abstain' || !target && !roles.includes(kind) ||
+    if (kind === 'abstain' || !target ||
         target === speech.seat && (kind === 'suspect' || kind === 'trust')) continue;
-    const key = roles.includes(kind) ? 'role' : kind === 'vote' || kind === 'lean' ? 'intent' :
+    const key = kind === 'vote' || kind === 'lean' ? 'intent' :
       kind === 'good' || kind === 'wolf' ? 'check' + target :
-      kind === 'suspect' || kind === 'trust' ? 'stance' + target : kind + target;
+      kind === 'suspect' || kind === 'trust' ? 'stance' + target : kind + target + '-' + actor;
     current.set(key, { kind, target: target ?? 0, ...(kind === 'reported' && { owner: actor }) });
   }
+  if (claims[speech.seat]) current.set('role', { kind: claims[speech.seat], target: 0 });
   return [...current.values()];
 }
 
@@ -70,30 +69,46 @@ export function scoreSpeech(items, size, classify = ruleLabels) {
   for (const item of items) {
     const { seat, text, lastWord = false, labels, owners, annotated } = item;
     valid(isSeatNumber(seat, size) && typeof text === 'string' && text.trim() && typeof lastWord === 'boolean');
+    valid(annotated === undefined || Array.isArray(annotated) && new Set(annotated).size === annotated.length);
+    valid(labels && typeof labels === 'object' && !Array.isArray(labels));
+    valid(item.includesWolf === undefined || typeof item.includesWolf === 'boolean');
+    valid(!Object.hasOwn(labels, 'claim') || roles.includes(labels.claim));
+    valid(labels.claim !== 'WOLF' || item.includesWolf);
+    const scope = item.voteScope !== undefined ? item.voteScope : (annotated ? 'commitment' : 'mixed');
+    valid(['commitment', 'mixed'].includes(scope));
+    valid((labels.lean?.length ?? 0) + (scope === 'commitment' ? labels.vote?.length ?? 0 : 0) <= 1);
     const known = new Set(annotated ?? fields.slice(0, 8));
     valid([...known].every(k => fields.includes(k)) && Object.keys(labels).every(k => known.has(k)));
     if (lastWord) for (const k of voteFields) known.delete(k);
     const actual = {}, guess = {};
     for (const k of fields) {
-      const values = k === 'claim' ? (labels.claim ? [labels.claim] : []) : labels[k] ?? [];
-      valid(Array.isArray(values) && values.every(v => k === 'claim' ? roles.includes(v) : isSeatNumber(v, size)));
+      const values = k === 'claim' ? (labels.claim ? [labels.claim] : []) : Object.hasOwn(labels, k) ? labels[k] : [];
+      valid(Array.isArray(values) && new Set(values).size === values.length && values.every(v => k === 'claim' ? roles.includes(v) : isSeatNumber(v, size)));
       actual[k] = new Set(values);
       guess[k] = new Set();
     }
     guess.owner = new Set();
-    if (owners !== undefined && !lastWord) {
+    if (owners !== undefined) {
       valid(Array.isArray(owners));
-      known.add('owner');
+      if (!lastWord) known.add('owner');
       actual.owner = new Set(owners.map(pair => {
-        valid(pair.length === 2 && pair.every(n => isSeatNumber(n, size)) && pair[0] !== seat);
+        valid(Array.isArray(pair) && pair.length === 2 && pair.every(n => isSeatNumber(n, size)) && pair[0] !== seat);
         return pair.join('/');
       }));
+      valid(actual.owner.size === owners.length);
     }
     // 只向分类器交付当时公开的三个字段，标签与局号始终在评分端。
     const speech = { seat, text, lastWord };
     const output = classify === ruleLabels ? classify(speech, size) : classify(speech);
-    for (const { kind, target, owner, owners = [] } of output) {
-      if (roles.includes(kind)) guess.claim.add(kind);
+    // 模型输出使用同一层冲突判断，未决的互斥候选只保留在审计中。
+    const selected = classify === ruleLabels ? output :
+      observations(output, speech, size).filter(m => !m.conflict).map(m => ({
+        kind: m.kind, target: m.target, owners: [...m.actors].map(s => [s, m.target]),
+      }));
+    for (const { kind, target, owner, owners = [] } of selected) {
+      if (roles.includes(kind)) {
+        if (kind !== 'WOLF' || item.includesWolf) guess.claim.add(kind);
+      }
       else {
         valid(fields.includes(kind) && kind !== 'claim' && isSeatNumber(target, size));
         guess[kind].add(target);
@@ -102,7 +117,16 @@ export function scoreSpeech(items, size, classify = ruleLabels) {
         if (owner != null) guess.owner.add([owner, target].join('/'));
       }
     }
-    const mixed = (item.voteScope ?? (annotated ? 'commitment' : 'mixed')) === 'mixed';
+    for (const [a, b] of [['suspect', 'trust'], ['good', 'wolf']]) {
+      for (const target of actual[a]) {
+        if (!actual[b].has(target)) continue;
+        for (const key of [a, b]) {
+          actual[key].delete(target);
+          guess[key].delete(target);
+        }
+      }
+    }
+    const mixed = scope === 'mixed';
     if (known.has('vote') && (mixed || known.has('lean'))) {
       known.add('either');
       for (const map of [actual, guess]) map.either = new Set([...map.vote, ...map.lean]);
