@@ -38,7 +38,7 @@ export TIANYI_SEMANTIC_SHA256="$TRAINING_SHA256"
 node scripts/compare.mjs "$PRIVATE/decisions.sqlite"
 ```
 
-路径必须是绝对路径。启动时核对格式、人数和摘要，配置缺项或不匹配会停止加载。带 `--semantic` 的回环额外核对每条决策记录和局中审计使用同一份模型，汇总 `semantic.pinned_records`、`audited_turns` 和 `estimates`。这些数字用于核对接入，不衡量理解正确率。
+`seat-cnn-v1` 权重上限为 8 MiB，`seat-ensemble-v1` 的序列和关系权重合计上限为 16 MiB。可按[训练说明](../../training/README.md)生成文件。路径必须是绝对路径。启动时核对格式、人数和摘要，配置缺项或不匹配会停止加载。带 `--semantic` 的回环额外核对每条决策记录和局中审计使用同一份模型，汇总 `semantic.pinned_records`、`audited_turns` 和 `estimates`。这些数字用于核对接入，不衡量理解正确率。
 
 启用时在局间将这两个变量一同写入实例的私有环境，切换插件并复查。回退到规则时移除两个变量，回退到旧模型时还原对应的插件、权重与摘要。已开始的对局仍按原组合处理。
 

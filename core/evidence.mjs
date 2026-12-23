@@ -73,7 +73,7 @@ export function readTable(view, classify) {
     while (statements[cursor]?.eventIndex === eventIndex) {
       const s = statements[cursor++];
       const { kind, target, mode, tentative } = s;
-      if (s.estimate?.conflict || actor !== s.actor || mode !== 'direct' && mode !== 'denied' && !tentative &&
+      if (s.estimate?.conflict || s.estimate?.withheld || actor !== s.actor || mode !== 'direct' && mode !== 'denied' && !tentative &&
           !(s.estimate && (kind !== 'vote' || s.scope === 'vote'))) continue;
       const item = { actor, target, kind, eventIndex, day: e.day };
       if (s.estimate) item.estimate = s.estimate;

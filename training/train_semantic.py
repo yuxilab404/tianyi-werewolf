@@ -158,7 +158,7 @@ def example(item, fields, tokens, board_size):
     return Example(words, targets, y, mask)
 
 
-def load_splits(train_path, validation_path, board_size, core=CORE, *, stats=None):
+def load_splits(train_path, validation_path, board_size, core=CORE, *, stats=None, mapper=None):
     """按实际开局时间保留最早出现的发言。训练和验证共用去重集合。"""
     require(type(board_size) is int and board_size in (8, 12), "只支持 8 或 12 席")
     seen, texts = set(), set()
@@ -183,7 +183,7 @@ def load_splits(train_path, validation_path, board_size, core=CORE, *, stats=Non
                 texts.add(key)
                 sample = example(row, active, data["tokens"], board_size)
                 if any(sample.mask):
-                    result.append(sample)
+                    result.append(mapper(row, sample) if mapper else sample)
         require(result, "去重后没有可用监督")
         if stats is not None:
             stats[split] = dict(groups=len(groups), rows=len(rows), duplicates=duplicates,

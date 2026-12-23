@@ -59,3 +59,28 @@ python3 -m venv .venv
 脚本报告数据量、重复数、逐类正例数、停用项、选中的轮次、阈值指标和文件 SHA-256。验证集按类别用 F0.7 选阈值，偏重精确率。`--min-positives` 控制每类在两个集合中各自需要的正例段数。无有效命中的类别也保持关闭。
 
 用更晚的留出局检验每类误读、漏读和原文归属。再按同一决策点比较选票、技能与对外说法。按[回环说明](../adapters/dsh/README.md)验证本地权重和模型版本。确认切换前保留上一组配置、代码和权重。
+
+## 组合模型
+
+[ADR-0006](../docs/adr/0006-ensemble.md) 将序列分类和转述关系分开训练。两者沿用上面的输入格式、整局划分和发言去重。先在本地用合成样例核对八人、十二人，再用同一板型的私有数据训练。
+
+```bash
+.venv/bin/python -m pip install 'lightgbm==4.7.0' 'scikit-learn==1.9.1' \
+  'scipy==1.17.1' 'threadpoolctl==3.8.0' 'joblib==1.6.0'
+.venv/bin/python -B training/check_sequence.py
+.venv/bin/python -B training/check_relations.py
+.venv/bin/python -B training/train_sequence.py --board-size 8 \
+  --train "$PRIVATE/train.json" --validation "$PRIVATE/validation.json" \
+  --epochs 12 --seed 426 --min-positives 5 --output "$PRIVATE/sequence.json"
+.venv/bin/python -B training/train_relations.py --board-size 8 \
+  --train "$PRIVATE/train.json" --validation "$PRIVATE/validation.json" \
+  --rounds 125 --min-count 16 --min-positives 10 --output "$PRIVATE/relations.json"
+node training/pack-ensemble.mjs "$PRIVATE/sequence.json" "$PRIVATE/relations.json" \
+  "$PRIVATE/weights.json" .95 .8 .6
+```
+
+新增包来自 PyPI。关系模型用 [LightGBM](https://pypi.org/project/lightgbm/)（MIT）拟合树，用 [scikit-learn](https://pypi.org/project/scikit-learn/)（BSD-3-Clause）训练逻辑回归。[SciPy](https://pypi.org/project/scipy/)（BSD-3-Clause 及随包组件的许可）存放稀疏矩阵。[threadpoolctl](https://pypi.org/project/threadpoolctl/) 和 [joblib](https://pypi.org/project/joblib/)（均为 BSD-3-Clause）用于限制并发和支持训练环境。额外的安装、特征提取和训练仅在离线环境进行。运行端使用 Node 读取数值文件。
+
+`owners` 中的每一对都要求原发言者与本段说话人不同，目标已列在 `labels.reported` 中。缺少 `owners` 表示整个来源字段未标。标注了转述目标但该目标没有来源时，跳过该目标的来源监督。训练脚本用 Node 导出运行端的特征，在验证集上分别选择各类的阈值。单项阈值成绩和融合后表现分别核对。
+
+打包命令的最后三个参数分别控制直接采纳序列定票的最低分、较低定票需要的关系模型支持分、单独补充转述所需的关系分。示例值来自八人验证局。引文、条件、否认和冲突仍受[证据检查](../core/understanding.mjs)约束。打包会同时检查两份权重和训练人数，拒绝覆盖已有文件。固定整份文件摘要，再对独立测试局跑[发言评测](../evaluation/README.md)。
