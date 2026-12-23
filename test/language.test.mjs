@@ -202,3 +202,28 @@ test('不把直接建议、软意向或未投票当成无条件承诺', () => {
   }
   assert.equal(read('【行动计划】自票').intents[3], 3);
 });
+
+test('转述引导后的换行不会把他人的票意或身份交给发言人', () => {
+  for (const gap of ['\n', '\r', '\r\n', '\n\n', '\u2028', '\u2029']) {
+    for (const intro of ['10号说', '10号说：', '【当前判断】10号说']) {
+      for (const body of ['【行动计划】投11号。', '“我投11号。”', '我投11号。']) {
+        const t = interpret([speech(8, intro + gap + body)], 12);
+        assert.deepEqual(t.intents, {});
+        assert.deepEqual(t.statements.map(s => [s.actor, s.mode, s.target]), [[10, 'reported', 11]]);
+      }
+    }
+    assert.deepEqual(read('2号说。' + gap + '我投7号。').intents, { 3: 7 });
+    const parse = text => interpret([speech(8, '10号说：' + gap + text)], 12);
+    const vote = parse('我投11号' + gap + '我投12号。');
+    assert.deepEqual(vote.intents, { 8: 12 });
+    assert.deepEqual(vote.statements.map(s => [s.actor, s.mode, s.target]),
+      [[10, 'reported', 11], [8, 'direct', 12]]);
+    for (const body of ['我是守卫。', '“我是守卫。”', '【身份声明】我是守卫。']) {
+      const info = parse(body);
+      assert.deepEqual(info.claims, {});
+      assert.deepEqual(info.statements.map(s => [s.actor, s.mode, s.role]), [[10, 'reported', 'GUARD']]);
+    }
+    assert.deepEqual(read('2号说:' + gap + '我投7号。').intents, {});
+    assert.deepEqual(read('2号说投7号。' + gap + '我投8号。').intents, { 3: 8 });
+  }
+});

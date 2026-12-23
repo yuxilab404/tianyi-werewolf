@@ -258,3 +258,20 @@ test('整桌首投预测只使用已绑定的编码器和当日公开发言，�
   }
   assert.deepEqual(estimate({ ...day, speeches: [...day.speeches, ...day.speeches] }).predictions, {});
 });
+
+test('卷积头按格式和完整字段校验，旧十二席权重与守卫布局都可回放', () => {
+  const legacy = { ...sample(), boardSize: 12 };
+  const speech = { text: '我是守卫，我验十二号，信十号。', seat: 11, lastWord: true };
+  assert.deepEqual(createClassifier(legacy)(speech).map(m => [m.kind, m.target]), [['good', 12]]);
+  const fields = [...legacy.fields];
+  fields.splice(5, 0, 'GUARD');
+  const model = { ...legacy, format: 'seat-cnn-v2', fields,
+    threshold: fields.map(k => ['GUARD', 'vote', 'trust'].includes(k) ? 0 : null),
+    bias: tensor(fields.length), head: tensor(legacy.dim * fields.length) };
+  const hits = createClassifier(model)(speech);
+  assert.deepEqual(hits.map(m => [m.kind, m.target]), [['GUARD', 0], ['trust', 12], ['trust', 10]]);
+  for (const change of [{ boardSize: 8 }, { format: legacy.format }, { fields: legacy.fields },
+    { head: legacy.head }, { fields: fields.toReversed() }, { threshold: legacy.threshold }]) {
+    assert.throws(() => createClassifier({ ...model, ...change }), /INVALID_SEMANTIC_MODEL/);
+  }
+});

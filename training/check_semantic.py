@@ -58,6 +58,24 @@ def checks(core, size, folder):
         return trainer.example(item, fields, tokens, size)
 
     vote = dict(trainer.regions(size))["vote"]
+    claim = row("我是守卫", annotated=["claim"], labels={"claim": "GUARD"})
+    with check.assertRaises(ValueError):
+        sample(claim)
+    with check.assertRaises(ValueError):
+        sample({**claim, "includesGuard": 1})
+    if size == 12:
+        guard = dict(trainer.regions(size))["GUARD"]
+        check.assertEqual(sample(row("我是守卫")).mask[guard], [0])
+        check.assertEqual(sample(row("我是守卫", includesGuard=True)).mask[guard], [1])
+        check.assertEqual(sample({**claim, "includesGuard": True}).labels[guard], [1])
+        split, joined = trainer.tokenize(["我投1\n2号说投十号", "我投12号说投十号"], size, core)
+        check.assertNotEqual(split["canonical"], joined["canonical"])
+        item = sample(row("我投1\n2号说投十号", seat=11, labels={"vote": [1]}, annotated=["vote"]))
+        check.assertEqual(item.labels[vote][0], 1)
+        check.assertEqual(item.mask[vote][11], 0)
+    else:
+        with check.assertRaises(ValueError):
+            sample({**claim, "includesGuard": True})
     target = str(size)
     statement = row("我投" + target, labels={"vote": [size]})
     check.assertFalse(any(sample(statement).mask[vote]))
@@ -116,7 +134,7 @@ def checks(core, size, folder):
     check.assertEqual(stats["trainPositives"]["vote"], 5)
     model = json.loads(output.read_bytes())
     check.assertEqual(model["boardSize"], size)
-    check.assertEqual(stats["disabled"], [k for k in trainer.FIELDS if k != "vote"])
+    check.assertEqual(stats["disabled"], [k for k in trainer.fields_for(size) if k != "vote"])
     speech = row("🪴我投" + target + "号")
     scored = probe(core, model, speech)
     check.assertEqual(scored["results"][1], [])
@@ -130,7 +148,7 @@ def checks(core, size, folder):
     features = sample(item)
     vocab = {c: i for i, c in enumerate(dict.fromkeys(v for v in fields if type(v) is str), 4)}
     net = trainer.MeaningNet(len(vocab)+4, 8, size).eval()
-    encoded = trainer.export(net, vocab, [-64.] * len(trainer.FIELDS))
+    encoded = trainer.export(net, vocab, [-64.] * len(trainer.fields_for(size)))
     scored = probe(core, encoded, item)
     check.assertEqual([c["target"] for c in scored["chars"]], features.targets)
     if size == 12:
@@ -141,7 +159,7 @@ def checks(core, size, folder):
         actual = net(x, targets)[0]
     logits = torch.tensor(scored["logits"])
     for k, (name, region) in enumerate(trainer.regions(size)):
-        if name in trainer.ROLES:
+        if name in trainer.roles_for(size):
             torch.testing.assert_close(actual[region][0], logits[:, k].max())
         else:
             for n in set(expected):

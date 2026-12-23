@@ -1,4 +1,4 @@
-"""按单一板型训练双向 LSTM，导出仅含模型参数的 seat-bilstm-v1。"""
+"""按单一板型训练双向 LSTM，导出带身份通道布局的本地权重。"""
 
 import argparse
 from collections import Counter, defaultdict
@@ -17,8 +17,11 @@ import train_semantic as base
 from train_semantic import require
 
 
-FIELDS = [*base.FIELDS, "weak_vote"]
 SPECIAL = {2: "<me>", 3: "<seat>"}
+
+
+def fields_for(size):
+    return [*base.fields_for(size), "weak_vote"]
 
 
 def symbols(row):
@@ -75,7 +78,8 @@ class SequenceNet(nn.Module):
         self.pair = nn.Embedding(len(vocab[1]) + 2, 16, padding_idx=0)
         self.rnn = nn.LSTM(72, 64, bidirectional=True, batch_first=True)
         self.project = nn.Linear(128, 96)
-        self.head = nn.Linear(96, len(FIELDS))
+        self.role_count = len(base.roles_for(board_size))
+        self.head = nn.Linear(96, len(fields_for(board_size)))
         nn.init.constant_(self.head.bias, -2.)
 
     def logits(self, ids):
@@ -87,7 +91,7 @@ class SequenceNet(nn.Module):
 
     def forward(self, ids, seats):
         values = self.logits(ids)
-        n = len(base.ROLES)
+        n = self.role_count
         roles = values[:, :, :n].masked_fill(ids[:, :, :1] == 0, -1e4).amax(1)
         mentions = values[:, :, n:]
         scores = values.new_full((len(ids), self.board_size + 1, mentions.size(2)), -1e4)
@@ -97,7 +101,7 @@ class SequenceNet(nn.Module):
 
 def export(net, vocab, limits):
     tokens, pairs = vocab
-    require(len(limits) == len(base.FIELDS) and all(
+    require(len(limits) == len(base.fields_for(net.board_size)) and all(
         c is None or (math.isfinite(c) and -4 <= c <= 4) for c in limits), "分类阈值无效")
     require(type(net.board_size) is int and net.board_size in (8, 12), "模型人数无效")
     require(all(v == i for table in vocab for i, v in enumerate(table.values(), 2)),
@@ -117,7 +121,8 @@ def export(net, vocab, limits):
 
     # 运行端使用 sigmoid 强度。辅助通道不输出候选。
     thresholds = [None if c is None else 1 / (1 + math.exp(-c)) for c in limits]
-    return dict(format="seat-bilstm-v1", boardSize=net.board_size, fields=FIELDS,
+    return dict(format="seat-bilstm-v2" if net.board_size == 12 else "seat-bilstm-v1",
+                boardSize=net.board_size, fields=fields_for(net.board_size),
                 threshold=[*thresholds, None], tokens=list(tokens), bigrams=list(pairs),
                 tokenWeights=base.encode(net.token.weight), pairWeights=base.encode(net.pair.weight),
                 forward=direction(""), backward=direction("_reverse"),
@@ -125,7 +130,17 @@ def export(net, vocab, limits):
                 head=base.encode(net.head.weight), headBias=base.encode(net.head.bias))
 
 
-def fit(train, validation, board_size, *, epochs, seed, min_positives, stats):
+def exclusive_claim_loss(logits, labels, mask):
+    """同一段选一个身份或没有声明。未核对的身份不参与归一化。"""
+    require(not (labels * (1 - mask)).any() and labels.sum(1).max() <= 1, "身份标注与覆盖范围冲突")
+    scores = logits.masked_fill(~mask.bool(), -1e4)
+    absent = 1 - labels.sum(1, keepdim=True)
+    gold = torch.cat([absent, labels], 1).argmax(1)
+    return F.cross_entropy(F.pad(scores, (1, 0)), gold, reduction="sum")
+
+
+def fit(train, validation, board_size, *, epochs, seed, min_positives, stats, claim_loss="binary"):
+    require(claim_loss in ("binary", "exclusive"), "未知的身份损失")
     require(type(board_size) is int and board_size in (8, 12), "只支持 8 或 12 席")
     require(type(seed) is int and 0 <= seed < 2**63, "种子无效")
     require(all(type(x) is int and x > 0 for x in (epochs, min_positives)), "轮次和最低正例数应为正整数")
@@ -138,9 +153,10 @@ def fit(train, validation, board_size, *, epochs, seed, min_positives, stats):
     valid = list(batches(validation, vocab, board_size))
     seen = base.support(training, board_size)
     held = base.support(valid, board_size)
-    enabled = {k for k in base.FIELDS if min(seen[k], held[k]) >= min_positives}
+    enabled = {k for k in base.fields_for(board_size) if min(seen[k], held[k]) >= min_positives}
     require(enabled, "没有同时满足训练与验证正例数要求的类别")
-    stats.update(trainer="semantic-bilstm-1", boardSize=board_size, seed=seed, epochs=epochs,
+    stats.update(trainer="semantic-bilstm-1" if board_size == 8 else "semantic-bilstm-guard-1",
+                 boardSize=board_size, seed=seed, epochs=epochs, claimLoss=claim_loss,
                  minPositives=min_positives, trainPositives=seen, validationPositives=held)
     optimizer = torch.optim.AdamW(net.parameters(), lr=.006, weight_decay=.02)
     scheduler = torch.optim.lr_scheduler.MultiStepLR(optimizer, [6, 9, 11], gamma=.5)
@@ -148,17 +164,25 @@ def fit(train, validation, board_size, *, epochs, seed, min_positives, stats):
     def expand(roles, targets):
         return torch.tensor([*roles, *(p for p in targets for _ in range(board_size))], dtype=torch.float32)
 
-    positive = expand([2, 3, 3, 4, 5], [3, 3, 3, 5, 2, 2, 3, 4, 5, 3, 5, 4, 2])
-    importance = expand([1] * 5, [1, 1, 1, 1, .85, .85, 1.6, 1.5, 1.5, 1.25, 1.5, 1, .5])
+    role_weights = {"VILLAGER": 2, "SEER": 3, "WITCH": 3, "HUNTER": 4, "WOLF": 5, "GUARD": 4}
+    positive = expand([role_weights[r] for r in base.roles_for(board_size)],
+                      [3, 3, 3, 5, 2, 2, 3, 4, 5, 3, 5, 4, 2])
+    importance = expand([1] * net.role_count, [1, 1, 1, 1, .85, .85, 1.6, 1.5, 1.5, 1.25, 1.5, 1, .5])
     best = -1
     for epoch in range(1, epochs + 1):
         net.train()
         rng.shuffle(training)
         for ids, seats, labels, mask in training:
             optimizer.zero_grad(set_to_none=True)
-            losses = F.binary_cross_entropy_with_logits(net(ids, seats), labels, pos_weight=positive,
-                                                        reduction="none")
-            loss = (losses * mask * importance).sum() / len(ids)
+            scores = net(ids, seats)
+            # 默认按标签独立训练。互斥对照只改变身份部分，逐席目标仍可同时为真。
+            offset = net.role_count if claim_loss == "exclusive" else 0
+            losses = F.binary_cross_entropy_with_logits(scores[:, offset:], labels[:, offset:],
+                                                        pos_weight=positive[offset:], reduction="none")
+            loss = (losses * mask[:, offset:] * importance[offset:]).sum()
+            if offset:
+                loss = loss + exclusive_claim_loss(scores[:, :offset], labels[:, :offset], mask[:, :offset])
+            loss = loss / len(ids)
             require(torch.isfinite(loss), "训练损失非有限值")
             loss.backward()
             nn.utils.clip_grad_norm_(net.parameters(), 3, error_if_nonfinite=True)
@@ -168,7 +192,7 @@ def fit(train, validation, board_size, *, epochs, seed, min_positives, stats):
         if score > best:
             best, selected, limits = score, deepcopy(net), cutoffs
             stats.update(bestEpoch=epoch, calibrationF07=metrics, disabled=[
-                k for k, c in zip(FIELDS, [*cutoffs, None], strict=True) if c is None])
+                k for k, c in zip(fields_for(board_size), [*cutoffs, None], strict=True) if c is None])
     require(best > 0, "验证集无有效命中")
     return selected, vocab, limits
 
@@ -183,12 +207,13 @@ def main():
     parser.add_argument("--seed", type=int, default=426)
     parser.add_argument("--epochs", type=int, default=12)
     parser.add_argument("--min-positives", type=int, default=10)
+    parser.add_argument("--claim-loss", choices=("binary", "exclusive"), default="binary")
     args = parser.parse_args()
     require(not args.output.exists(), "请指定新的输出文件")
     stats = {}
     train, validation = base.load_splits(args.train, args.validation, args.board_size, args.core, stats=stats)
     frozen = fit(train, validation, args.board_size, epochs=args.epochs, seed=args.seed,
-                 min_positives=args.min_positives, stats=stats)
+                 min_positives=args.min_positives, stats=stats, claim_loss=args.claim_loss)
     payload = json.dumps(export(*frozen), allow_nan=False, ensure_ascii=False, separators=(",", ":")).encode()
     with args.output.open("xb") as stream:
         stream.write(payload)

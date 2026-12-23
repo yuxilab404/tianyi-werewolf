@@ -204,3 +204,62 @@ test('离线打包器和运行端使用同一校验与摘要，禁止覆盖和�
   assert.equal(loaded.classify.boardSize, 12);
   assert.equal(loaded.semanticVersion, 'seat-ensemble-v1:' + info.sha256);
 });
+
+test('新序列布局按标签过滤遗言，守卫、信任和票意不串位', () => {
+  const sequence = fixture(12);
+  const channels = [...fields];
+  channels.splice(5, 0, 'GUARD');
+  const extended = { ...sequence, fields: channels, format: 'seat-bilstm-v2',
+    threshold: channels.map(k => ['GUARD', 'trust', 'vote'].includes(k) ? .5 : null),
+    head: zeros(channels.length * 96), headBias: zeros(channels.length) };
+  const classify = createEnsemble({ ...ensemble(12), sequence: extended });
+  const speech = { text: '我是守卫。我相信十二号。', seat: 11, lastWord: true };
+  const out = interpretEstimates([{ type: 'speech', day: 1, ...speech }], classify, 12);
+  assert.deepEqual(out.claims, { 11: 'GUARD' });
+  assert.deepEqual(out.statements.map(s => [s.kind, s.target]), [['claim', null], ['trust', 12]]);
+  assert.equal(out.statements[0].mode, 'uncertain');
+  assert(createSequence(extended)({ ...speech, lastWord: false }).some(m => m.kind === 'vote' && m.target === 12));
+  for (const change of [{ boardSize: 8 }, { fields }, { format: sequence.format }, { head: sequence.head },
+    { threshold: extended.threshold.with(-1, .1) }]) {
+    assert.throws(() => createSequence({ ...extended, ...change }), /INVALID_SEMANTIC_MODEL/);
+  }
+});
+
+test('十二席离线组合锁定两份摘要，重复的自称通道只用指定来源', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ty-labels-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  function save(name, data) {
+    const file = join(dir, name);
+    const bytes = JSON.stringify(data);
+    writeFileSync(file, bytes);
+    return [file, createHash('sha256').update(bytes).digest('hex')];
+  }
+  const [items] = save('input.json', [{ group: 'a', boardSize: 12, at: '2025-02-01T00:00:00Z', items: [
+    { seat: 1, text: '我是守卫。', labels: { claim: 'GUARD' }, includesGuard: true },
+  ] }]);
+  const channels = [...fields];
+  channels.splice(5, 0, 'GUARD');
+  const [seq, digest] = save('seq.json', {
+    ...fixture(12), format: 'seat-bilstm-v2', fields: channels,
+    threshold: channels.map(k => ['VILLAGER', 'GUARD'].includes(k) ? .5 : null),
+    head: zeros(channels.length * 96), headBias: zeros(channels.length),
+  });
+  const cnn = channels.slice(0, -1);
+  const [file, sha] = save('cnn.json', {
+    format: 'seat-cnn-v2', boardSize: 12, fields: cnn, dim: 8, alphabet: ['守'],
+    threshold: cnn.map(() => null), embedding: zeros(40),
+    layers: [{ dilation: 1, kernel: zeros(192), bias: zeros(8) }],
+    head: zeros(8 * cnn.length), bias: zeros(cnn.length),
+  });
+  const script = fileURLToPath(new URL('../scripts/score-speech.mjs', import.meta.url));
+  const run = (...args) => JSON.parse(execFileSync(process.execPath, [script, '12', items, ...args],
+    { encoding: 'utf8', env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+      TIANYI_SEMANTIC_FILE: file, TIANYI_SEMANTIC_SHA256: sha }, stdio: 'pipe' }));
+  const stats = run('--sequence', seq, digest);
+  assert.equal(stats.sequenceVersion, 'seat-bilstm-v2:' + digest);
+  assert.equal(stats.sequence.metrics.claim.fn, 1);
+  assert.equal(stats.model.metrics.claim.fn, 1);
+  assert.equal(stats.splitClaims.metrics.claim.tp, 1);
+  assert.throws(() => run('--sequence', seq, 'a'.repeat(64)));
+  assert.throws(() => run('--sequence', seq, digest, '--sequence', seq, digest));
+});

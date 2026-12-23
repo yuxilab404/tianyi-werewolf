@@ -1,11 +1,11 @@
 // 分类器只接触一段公开发言。模型输出一律作为估计，不能创建平台事实。
 import { isSeatNumber } from './board.mjs';
+import { claimRoles } from './speech-fields.mjs';
 
 const types = { good: 'checkGood', wolf: 'checkWolf', save: 'save', poison: 'poison',
   suspect: 'suspect', trust: 'trust' };
 const modifiers = new Set(['conditional', 'reported', 'denied', 'withdraw']);
 const intents = new Set(['vote', 'lean']);
-const roles = new Set(['SEER', 'WITCH', 'HUNTER', 'VILLAGER', 'WOLF']);
 
 function verify(ok) {
   if (!ok) throw new Error('INVALID_SEMANTIC_RESULT');
@@ -28,8 +28,8 @@ function attributed(match, speaker, size) {
 }
 
 // 一次事件中的重复提及合并。同一目标的相反立场和查验、多个身份或票向不能因遍历顺序定案。
-function group(kind, target) {
-  if (roles.has(kind)) return 'claim';
+function group(kind, target, claim) {
+  if (claim) return 'claim';
   if (intents.has(kind)) return 'intent';
   if (kind === 'good' || kind === 'wolf') return 'check-' + target;
   if (kind === 'suspect' || kind === 'trust') return 'stance-' + target;
@@ -49,7 +49,7 @@ export function observations(matches, { seat, text, lastWord }, size) {
       (withheld === 'quotation' || withheld === 'insufficientSupport' || withheld === 'conditional' || withheld === 'denied'));
     verify(relationScore === undefined || Number.isFinite(relationScore) && relationScore >= 0 && relationScore <= 1);
     const vote = modifiers.has(kind) || intents.has(kind);
-    const claim = roles.has(kind);
+    const claim = claimRoles(size).includes(kind);
     verify(Number.isFinite(score) && Array.isArray(anchor) && anchor.length === 2 &&
       anchor.every(Number.isSafeInteger) && anchor[0] >= 0 && anchor[0] < anchor[1] && anchor[1] <= text.length &&
       (claim ? target === 0 : isSeatNumber(target, size) && (vote || Object.hasOwn(types, kind))));
@@ -62,7 +62,7 @@ export function observations(matches, { seat, text, lastWord }, size) {
       for (const s of actors) existing.actors.add(s);
       continue;
     }
-    const slot = group(kind, target);
+    const slot = group(kind, target, claim);
     if (!withheld) groups.set(slot, (groups.get(slot) ?? 0) + 1);
     distinct.set(key, { kind, target, anchor, score, actors, slot, source, withheld, relationScore });
   }
@@ -81,7 +81,7 @@ export function interpretEstimates(events, classify, size) {
     const matches = classify({ seat, text, lastWord });
     for (const item of observations(matches, event, size)) {
       const { kind: label, target, anchor, score, conflict } = item;
-      const kind = roles.has(label) ? 'claim' : types[label] ?? 'vote';
+      const kind = item.slot === 'claim' ? 'claim' : types[label] ?? 'vote';
       const result = { speaker: seat, actor: seat, day, eventIndex, kind, mode: 'uncertain',
         target: target || null, estimate: { label, score, anchor: [...anchor] } };
       if (round != null) result.round = round;

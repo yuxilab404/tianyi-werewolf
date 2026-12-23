@@ -2,11 +2,7 @@
 // 训练端将卷积的归一化参数折入权重。推理端只做数值计算，不加载可执行模型代码。
 import { Buffer } from 'node:buffer';
 import { speechTokens } from './seat-text.mjs';
-
-const ROLES = ['VILLAGER', 'SEER', 'WITCH', 'HUNTER', 'WOLF'];
-const TARGETS = ['good', 'wolf', 'save', 'poison', 'suspect', 'trust', 'vote',
-  'lean', 'conditional', 'reported', 'denied', 'withdraw'];
-const FIELDS = [...ROLES, ...TARGETS];
+import { speechLayout, voteFields } from './speech-fields.mjs';
 
 function requireFormat(valid) {
   if (!valid) throw new Error('INVALID_SEMANTIC_MODEL');
@@ -27,17 +23,16 @@ function floats(encoded, count) {
 
 function validate(data) {
   requireFormat(data && typeof data === 'object');
-  const { format, dim, alphabet, threshold, fields, layers } = data;
+  const { dim, alphabet, threshold, layers } = data;
+  const { fields, roleCount } = speechLayout(data, 'seat-cnn');
   const size = data.boardSize;
-  requireFormat(size === 8 || size === 12);
-  requireFormat(format === 'seat-cnn-v1' && Number.isInteger(dim) && dim >= 8 && dim <= 96);
+  requireFormat(Number.isInteger(dim) && dim >= 8 && dim <= 96);
   requireFormat(Array.isArray(alphabet) && alphabet.length && alphabet.length <= 6144 &&
     new Set(alphabet).size === alphabet.length && alphabet.every(c => typeof c === 'string' && [...c].length === 1));
-  requireFormat(Array.isArray(fields) && fields.length === FIELDS.length && fields.every((k, i) => k === FIELDS[i]));
-  requireFormat(Array.isArray(threshold) && threshold.length === FIELDS.length && threshold.every(x => x === null || Number.isFinite(x) && Math.abs(x) <= 64));
+  requireFormat(Array.isArray(threshold) && threshold.length === fields.length && threshold.every(x => x === null || Number.isFinite(x) && Math.abs(x) <= 64));
   requireFormat(Array.isArray(layers) && layers.length > 0 && layers.length <= 8);
   return {
-    dim, size, vocab: new Map(alphabet.map((c, i) => [c, i + 4])), threshold: [...threshold],
+    dim, size, fields, roleCount, vocab: new Map(alphabet.map((c, i) => [c, i + 4])), threshold: [...threshold],
     embedding: floats(data.embedding, (alphabet.length + 4) * dim),
     layers: layers.map(layer => {
       requireFormat(layer && typeof layer === 'object');
@@ -45,7 +40,7 @@ function validate(data) {
       requireFormat(Number.isInteger(dilation) && dilation > 0 && dilation <= 64);
       return { dilation, bias: floats(bias, dim), kernel: floats(kernel, 3 * dim * dim) };
     }),
-    head: floats(data.head, dim * FIELDS.length), bias: floats(data.bias, FIELDS.length),
+    head: floats(data.head, dim * fields.length), bias: floats(data.bias, fields.length),
   };
 }
 
@@ -82,7 +77,7 @@ function convolve(x, y, dim, { kernel, bias, dilation }) {
 }
 
 function encode(model, { seat, text }) {
-  const { dim, vocab, embedding, layers, head, bias, size } = model;
+  const { dim, vocab, embedding, layers, head, bias, size, fields } = model;
   if (!Number.isInteger(seat) || seat < 1 || seat > size) throw new Error('INVALID_SPEECH');
   const chars = speechTokens(text, size);
   let x = new Float32Array(chars.length * dim);
@@ -99,7 +94,7 @@ function encode(model, { seat, text }) {
     const row = bias.slice();
     for (let j = 0; j < dim; j++) {
       const a = x[i * dim + j];
-      for (let k = 0; k < FIELDS.length; k++) row[k] += a * head[j * FIELDS.length + k];
+      for (let k = 0; k < fields.length; k++) row[k] += a * head[j * fields.length + k];
     }
     requireFormat(row.every(Number.isFinite));
     return row;
@@ -112,17 +107,17 @@ export function createEncoder(data) {
   return Object.freeze(Object.assign(speech => encode(model, speech), { boardSize: model.size }));
 }
 
-function scores({ threshold, size }, { chars, logits }) {
+function scores({ threshold, size, roleCount, fields }, { chars, logits }) {
   const stride = size + 1;
   const best = new Map();
   for (const [i, { target, start, end }] of chars.entries()) {
-    const width = target ? FIELDS.length : ROLES.length;
+    const width = target ? fields.length : roleCount;
     for (let k = 0; k < width; k++) {
       const score = logits[i][k];
       if (threshold[k] === null || score < threshold[k]) continue;
-      const slot = k * stride + (k < ROLES.length ? 0 : target);
+      const slot = k * stride + (k < roleCount ? 0 : target);
       if (best.has(slot) && best.get(slot).score >= score) continue;
-      best.set(slot, { kind: FIELDS[k], score, target: slot % stride, anchor: [start, end] });
+      best.set(slot, { kind: fields[k], score, target: slot % stride, anchor: [start, end] });
     }
   }
   return [...best.values()].sort((a, b) => b.score - a.score);
@@ -136,7 +131,7 @@ export function createClassifier(data) {
     const selected = [];
     for (const match of matches) {
       const { kind, target } = match;
-      const voting = TARGETS.indexOf(kind) >= 6;
+      const voting = voteFields.includes(kind);
       if (lastWord && voting) continue;
       if (target === seat && ['suspect', 'trust'].includes(kind)) continue;
       // 训练使用独立标签头。超过阈值的互斥项一起交给理解层，不能只保留最高分。

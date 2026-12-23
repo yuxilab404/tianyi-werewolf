@@ -109,3 +109,20 @@ test('转述来源核对到目标，已知有转述且来源未标的目标不�
   assert.equal(assess({ annotated: [], labels: {}, owners: [[2, 3], [4, 5]] }).tp, 2);
   assert.equal(assess({ lastWord: true }).fn, 0);
 });
+
+test('守卫和狼人自称的标注覆盖分别计分，未核对时不加负例', () => {
+  const sample = { seat: 1, text: '我是守卫。', annotated: ['claim'], labels: {} };
+  const scored = (changes = {}, size = 12, fn) => scoreSpeech([{ ...sample, ...changes }], size, fn).metrics.claim;
+  const labelled = { labels: { claim: 'GUARD' }, includesGuard: true };
+  assert.equal(scored(labelled).tp, 1);
+  assert.equal(scored({ includesWolf: true }).fp, 0);
+  assert.equal(scored({ includesGuard: true }).fp, 1);
+  assert.equal(scored(labelled, 12, () => []).fn, 1);
+  assert.equal(scored({ includesGuard: true, text: '我是狼人。' }).fp, 0);
+  for (const bad of [{ includesGuard: 1 }, { includesGuard: null }, { labels: labelled.labels }]) {
+    assert.throws(() => scored(bad), /INVALID_SPEECH_EVALUATION/);
+  }
+  assert.throws(() => scored(labelled, 8), /INVALID_SPEECH_EVALUATION/);
+  assert.throws(() => scored({}, 8, () => [{ kind: 'GUARD', target: 0, score: 2, anchor: [0, 2] }]),
+    /INVALID_SEMANTIC_RESULT/);
+});
