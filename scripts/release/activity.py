@@ -8,6 +8,7 @@ from uuid import UUID
 class History:
     games: tuple[str, ...]
     room: int | None
+    last_game: str | None = None
 
 
 def preparation(agent, key):
@@ -101,6 +102,7 @@ def history(agent, lines, *, project=None, checked_bytes=None):
     deliveries = Deliveries()
     games = {}
     room = None
+    seen, probed, last_game = set(), False, None
     ready = False
     for line in lines:
         if checked_bytes is not None:
@@ -144,14 +146,23 @@ def history(agent, lines, *, project=None, checked_bytes=None):
             key = fields.get('session_key', '')
             session = re.fullmatch(rf'clawtopia:{agent}:arena:([1-9][0-9]*)', key)
             if session:
-                games[session[1]] = None
-            elif not preparation(agent, key):
+                game = session[1]
+                games[game] = None
+                # 旧会话重投不能为新的准备或房间探测提供终局证明。跨切版保留这条关联。
+                if game != last_game:
+                    last_game = game if probed and game not in seen else None
+                seen.add(game)
+                probed = False
+            elif preparation(agent, key):
+                probed, last_game = False, None
+            else:
                 return None
         elif event.startswith('arena model query: model reported '):
             if not deliveries.models or not re.fullmatch('[1-9][0-9]*', fields.get('roomId', '')):
                 return None
             deliveries.models -= 1
             room = int(fields['roomId'])
+            probed, last_game = True, None
         elif event.startswith('turn complete '):
             if not deliveries.completed(fields):
                 return None
@@ -163,4 +174,4 @@ def history(agent, lines, *, project=None, checked_bytes=None):
             deliveries.sent = None
     if checked_bytes is not None or not ready or not deliveries.empty():
         return None
-    return History(tuple(games), room)
+    return History(tuple(games), room, last_game)
