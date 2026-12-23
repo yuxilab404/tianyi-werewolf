@@ -10,7 +10,8 @@ import { createSequence } from '../core/sequence.mjs';
 import { createRelations, relationFeatures } from '../core/relations.mjs';
 import { createEnsemble, combine } from '../core/ensemble.mjs';
 import { interpretEstimates } from '../core/understanding.mjs';
-import { loadClassifier } from '../adapters/dsh/local-model.mjs';
+import { pairFeatures } from '../core/pair-weight.mjs';
+import { loadClassifier, loadPlayer } from '../adapters/dsh/local-model.mjs';
 import { scoreSpeech } from '../evaluation/speech.mjs';
 import { readTable } from '../core/evidence.mjs';
 import { standardEight } from '../core/board.mjs';
@@ -203,6 +204,44 @@ test('离线打包器和运行端使用同一校验与摘要，禁止覆盖和�
   const loaded = loadClassifier({ TIANYI_SEMANTIC_FILE: out, TIANYI_SEMANTIC_SHA256: info.sha256 }, 12);
   assert.equal(loaded.classify.boardSize, 12);
   assert.equal(loaded.semanticVersion, 'seat-ensemble-v1:' + info.sha256);
+  const scoped = join(dir, 'scoped.json');
+  const result = JSON.parse(execFileSync(process.execPath, [packer, seq, rel, scoped, ...args, '--separate-reports'],
+    { encoding: 'utf8', stdio: 'pipe' }));
+  assert.notEqual(result.sha256, info.sha256);
+  const env = { TIANYI_SEMANTIC_FILE: scoped, TIANYI_SEMANTIC_SHA256: result.sha256 };
+  assert.equal(loadClassifier(env, 12).semanticVersion, 'seat-ensemble-v2:' + result.sha256);
+  assert.throws(() => loadClassifier({ ...env, TIANYI_SEMANTIC_SHA256: info.sha256 }, 12), /INVALID_SEMANTIC_MODEL/);
+  assert.throws(() => loadPlayer(env), /INVALID_SEMANTIC_MODEL/);
+});
+
+test('归属规则和双狼权重按摘要绑定，旧配置仍可原样加载', t => {
+  const root = mkdtempSync(join(tmpdir(), 'attribution-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  function save(name, data, pair = false) {
+    const file = join(root, name + '.json');
+    const bytes = Buffer.from(JSON.stringify(data));
+    writeFileSync(file, bytes, { flag: 'wx' });
+    const sha = createHash('sha256').update(bytes).digest('hex');
+    return pair ? { TIANYI_PAIR_FILE: file, TIANYI_PAIR_SHA256: sha } :
+      { TIANYI_SEMANTIC_FILE: file, TIANYI_SEMANTIC_SHA256: sha };
+  }
+  const fixture = ensemble(8);
+  fixture.limits.sequenceVote = .5;
+  fixture.sequence.threshold = fields.map(k => k === 'vote' ? .5 : null);
+  for (const head of fixture.relations[2][2]) head[0] = 1;
+  const configs = [1, 2].map(v => {
+    const semantic = save('m' + v, { ...fixture, format: 'seat-ensemble-v' + v });
+    const { classify, semanticVersion } = loadClassifier(semantic, 8);
+    const vote = classify({ seat: 1, text: '我投5号。' }).find(m => m.kind === 'vote');
+    assert.equal(vote.checkSpeaker, v === 2 ? true : undefined);
+    const pair = save('p' + v, { version: 'pair-logit-v2', board: { players: 8, wolves: 2, villagers: 3 },
+      semantic: true, semanticVersion, coefficients: Object.fromEntries(pairFeatures.map(k => [k, 0])) }, true);
+    assert.equal(loadPlayer({ ...semantic, ...pair }).versions.semanticVersion, semanticVersion);
+    return { semantic, pair };
+  });
+  for (const [i, j] of [[0, 1], [1, 0]]) {
+    assert.throws(() => loadPlayer({ ...configs[i].semantic, ...configs[j].pair }), /INVALID_PAIR_MODEL/);
+  }
 });
 
 test('新序列布局按标签过滤遗言，守卫、信任和票意不串位', () => {

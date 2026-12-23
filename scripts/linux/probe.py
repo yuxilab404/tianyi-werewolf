@@ -286,7 +286,7 @@ def semantic_summary(game, env):
     records = [json.loads(row[2]) for row in rows]
     version = records[0]['versions'].get('semanticVersion') if records else None
     require(version in {f"{kind}:{env['TIANYI_SEMANTIC_SHA256']}"
-                        for kind in ('seat-cnn-v1', 'seat-ensemble-v1')}, 'unexpected semantic model')
+                        for kind in ('seat-cnn-v1', 'seat-ensemble-v1', 'seat-ensemble-v2')}, 'unexpected semantic model')
     require(len(records) == game.accepted and all(
         r['versions'].get('semanticVersion') == version for r in records), 'semantic version mismatch')
     audits = [r['audit'] for r in records if r['type'] == 'turn']

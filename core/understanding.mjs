@@ -1,6 +1,8 @@
 // 分类器只接触一段公开发言。模型输出一律作为估计，不能创建平台事实。
 import { isSeatNumber } from './board.mjs';
 import { claimRoles } from './speech-fields.mjs';
+import { interpret } from './language.mjs';
+import { speechTokens } from './seat-text.mjs';
 
 const types = { good: 'checkGood', wolf: 'checkWolf', save: 'save', poison: 'poison',
   suspect: 'suspect', trust: 'trust' };
@@ -36,6 +38,35 @@ function group(kind, target, claim) {
   return kind + '-' + target;
 }
 
+// 只在两路估计对同一目标产生冲突时调用。整段核对归属和最后表态，
+// 不把从句单独送去解析，否则引述中的“我”可能被误认为本席。
+function speakerSpan(vote, matches, event, size) {
+  const { text, seat } = event;
+  const { target, anchor } = vote;
+  const limits = matches.filter(m => m.target === target && modifiers.has(m.kind));
+  if (limits.some(m => m.kind !== 'reported') ||
+      matches.filter(m => intents.has(m.kind) && !m.withheld).length !== 1) return;
+  const tokens = speechTokens(text, size).filter(t => t.target === target);
+  // 序列模型锚定席号，关系模型也可能包含紧随其后的“号”。
+  const complete = ([start, end]) => tokens.some(t => start === t.start &&
+    (end === t.end || end === t.end + 1 && text[t.end] === '号'));
+  if (!complete(anchor) || !limits.every(m => complete(m.anchor) &&
+      (m.anchor[1] <= anchor[0] || m.anchor[0] >= anchor[1]))) return;
+  const { statements, intents: current } = interpret([{ type: 'speech', day: 1, seat, text }], size);
+  const last = statements.findLast(s => s.actor === seat &&
+    (s.kind === 'vote' || s.kind === 'pastVote' || s.scope === 'vote'));
+  if (current[seat] !== target || last?.kind !== 'vote' || last.mode !== 'direct' || last.target !== target) return;
+  const begin = text.indexOf(last.source);
+  const end = begin + last.source.length;
+  if (begin < 0 || begin !== text.lastIndexOf(last.source) || begin > anchor[0] || end < anchor[1]) return;
+  // 冒号、逗号、单独换行和栏目都可能延续前面的引述或条件。
+  const prefix = text.slice(0, begin).trimEnd();
+  const plan = '【行动计划】';
+  const before = prefix.endsWith(plan) ? prefix.slice(0, -plan.length).trimEnd() : prefix;
+  if (before && !/[。！？!?；;]$/.test(before)) return;
+  return [begin, end];
+}
+
 export function observations(matches, { seat, text, lastWord }, size) {
   verify(Array.isArray(matches) && isSeatNumber(seat, size) && typeof text === 'string');
   const distinct = new Map();
@@ -53,6 +84,8 @@ export function observations(matches, { seat, text, lastWord }, size) {
     verify(Number.isFinite(score) && Array.isArray(anchor) && anchor.length === 2 &&
       anchor.every(Number.isSafeInteger) && anchor[0] >= 0 && anchor[0] < anchor[1] && anchor[1] <= text.length &&
       (claim ? target === 0 : isSeatNumber(target, size) && (vote || Object.hasOwn(types, kind))));
+    verify(m.checkSpeaker === undefined || m.checkSpeaker === true &&
+      kind === 'vote' && source === 'sequence' && !withheld);
     const actors = attributed(m, seat, size);
     if (lastWord && vote || target === seat && (kind === 'suspect' || kind === 'trust')) continue;
     if (modifiers.has(kind)) limited.add(target);
@@ -64,11 +97,15 @@ export function observations(matches, { seat, text, lastWord }, size) {
     }
     const slot = group(kind, target, claim);
     if (!withheld) groups.set(slot, (groups.get(slot) ?? 0) + 1);
-    distinct.set(key, { kind, target, anchor, score, actors, slot, source, withheld, relationScore });
+    distinct.set(key, { kind, target, anchor, score, actors, slot, source, withheld, relationScore,
+      ...(m.checkSpeaker && { checkSpeaker: true }) });
   }
-  return [...distinct.values()].map(m => ({
-    ...m, conflict: !m.withheld && groups.get(m.slot) > 1 || intents.has(m.kind) && limited.has(m.target),
-  }));
+  return [...distinct.values()].map(({ checkSpeaker, ...m }) => {
+    const blocked = intents.has(m.kind) && limited.has(m.target);
+    const span = checkSpeaker && blocked ? speakerSpan(m, matches, { seat, text }, size) : null;
+    const conflict = !m.withheld && groups.get(m.slot) > 1 || (blocked && !span);
+    return { ...m, conflict, ...(span && { speakerSpan: span }) };
+  });
 }
 
 export function interpretEstimates(events, classify, size) {
@@ -86,6 +123,7 @@ export function interpretEstimates(events, classify, size) {
         target: target || null, estimate: { label, score, anchor: [...anchor] } };
       if (round != null) result.round = round;
       if (conflict) result.estimate.conflict = true;
+      if (item.speakerSpan) result.estimate.speakerSpan = item.speakerSpan;
       if (item.source) result.estimate.source = item.source;
       if (item.relationScore !== undefined) result.estimate.relationScore = item.relationScore;
       if (item.withheld) result.estimate.withheld = item.withheld;
