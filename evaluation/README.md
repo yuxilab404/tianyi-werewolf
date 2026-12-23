@@ -39,3 +39,5 @@ node scripts/compare.mjs --holdout 0.2 /path/to/decisions.sqlite
 - `changedActions` 计入文字变化，`changedSelections` 只比较动作类型和参数。更正前的被拒尝试不参与计分。
 - `eligible`、`verified`、`scored` 分别统计可预测的座位、有真值的座位和实际给出有效预测的座位。命中率的分母是最后一项。没有样本时相应比例为 `null`。
 - 同一局多个回执的相同标签只计一次。互斥的标签计入 `conflicts`，对应座位或票型不计分。原始材料与单局结果只在私有环境保存。
+
+转述来源按目标核对。已标转述却缺来源的目标保持未知。来源与已标转述目标不一致时拒绝评分。仅独立核对来源的样本可省略 `annotated` 中的 `reported`，独立来源结果不参与其他标签的统计。遗言不评分票意或转述来源。引文、支持不足和互斥候选沿用运行端的排除逻辑。

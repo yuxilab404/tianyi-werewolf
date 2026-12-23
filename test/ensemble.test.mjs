@@ -1,0 +1,206 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
+import { createSequence } from '../core/sequence.mjs';
+import { createRelations, relationFeatures } from '../core/relations.mjs';
+import { createEnsemble, combine } from '../core/ensemble.mjs';
+import { interpretEstimates } from '../core/understanding.mjs';
+import { loadClassifier } from '../adapters/dsh/local-model.mjs';
+import { scoreSpeech } from '../evaluation/speech.mjs';
+import { readTable } from '../core/evidence.mjs';
+import { standardEight } from '../core/board.mjs';
+
+const fields = ['VILLAGER', 'SEER', 'WITCH', 'HUNTER', 'WOLF', 'good', 'wolf',
+  'save', 'poison', 'suspect', 'trust', 'vote', 'lean', 'conditional', 'reported',
+  'denied', 'withdraw', 'weak_vote'];
+
+// 全零小词表用于验证模型形状、筛选和定位，不依赖外部权重。
+function zeros(n) {
+  return Buffer.alloc(4 * n).toString('base64');
+}
+
+function fixture(boardSize = 8) {
+  const layer = {
+    word: zeros(256 * 40), left: zeros(256 * 16), right: zeros(256 * 16),
+    hidden: zeros(256 * 64), bias: zeros(256),
+  };
+  return {
+    format: 'seat-bilstm-v1', boardSize, fields,
+    threshold: fields.map(k => ['vote', 'lean', 'reported', 'suspect'].includes(k) ? 0.5 : null),
+    tokens: ['<me>', '<seat>'], bigrams: [['<me>', '<seat>']],
+    tokenWeights: zeros(4 * 40), pairWeights: zeros(3 * 16),
+    forward: layer, backward: layer, projection: zeros(96 * 128),
+    projectionBias: zeros(96), head: zeros(fields.length * 96), headBias: zeros(fields.length),
+  };
+}
+
+function relationFixture(size) {
+  const leaf = () => [.5, 0, 0, [0], [[-1, 2, 0, 0]]];
+  return [1, size, [[1], [1], Array.from({ length: 5 }, leaf)], [[1], [1], [leaf()]]];
+}
+const limits = { sequenceVote: .99, relationVote: .8, relationReport: .8 };
+const ensemble = boardSize => ({ format: 'seat-ensemble-v1', boardSize,
+  sequence: fixture(boardSize), relations: relationFixture(boardSize), limits: { ...limits } });
+const speech = { type: 'speech', day: 1, round: 1, seat: 1, text: '2号和3号都说要投4号。' };
+
+test('两路独立命中合并为一条转述，多位来源保持并列，不能当成说话人承诺', () => {
+  const classify = createEnsemble(ensemble(8));
+  const parsed = interpretEstimates([speech], classify, 8);
+  const reports = parsed.statements.filter(m => m.mode === 'reported' && m.target === 4);
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].actor, null);
+  assert.deepEqual(reports[0].estimate.owners, [2, 3]);
+  assert.equal(reports[0].estimate.source, 'sequence');
+  assert(reports[0].estimate.relationScore > .8);
+  const table = readTable({ events: [speech], day: 1, round: 1, selfSeat: 6, counts: standardEight }, classify);
+  assert.deepEqual(table.announced, {});
+  assert.deepEqual(table.tentative, {});
+  assert(table.statements.filter(s => s.kind === 'vote' && s.mode === 'uncertain').every(s => s.estimate.conflict));
+  const one = createRelations(relationFixture(8), 8);
+  assert.deepEqual(one({ ...speech, lastWord: true }), []);
+  assert.deepEqual(one(speech), one(speech));
+});
+
+test('同一定位规则识别十至十二号、空格和兼容字符，训练与运行按完整席位建立关系', () => {
+  const row = { seat: 10, text: '🐾十一号想投１ ２号，10号反对，13号忽略。' };
+  const features = relationFeatures(row, 12);
+  assert.deepEqual(features.filter(f => f[1] === 0).map(f => f[0]), [11, 12, 10]);
+  assert(features.every(([t, s, vector]) => s !== 10 && t !== 1 && vector.every(Number.isFinite)));
+  assert.deepEqual(relationFeatures(row, 8), []);
+  const infer = createEnsemble(ensemble(12));
+  const hits = infer(row);
+  const checks = hits.filter(m => m.kind === 'reported');
+  assert.deepEqual(checks.map(m => row.text.slice(...m.anchor)), ['10', '十一', '１ ２']);
+  assert.deepEqual(checks.find(m => m.target === 12).owners, [[11, 12]]);
+  assert.deepEqual(infer({ ...row, lastWord: true }).map(m => m.kind), ['suspect', 'suspect']);
+  assert.throws(() => createSequence(fixture())(row), /INVALID_SPEECH/);
+});
+
+test('引文和支持不足的定票只记审计，关系模型不能单独替本人表态', () => {
+  const vote = { kind: 'vote', target: 4, anchor: [2, 3], score: .95 };
+  const run = (text, other = []) => {
+    const row = { seat: 1, text };
+    const classifier = input => combine([vote], other, input, limits);
+    const detail = interpretEstimates([{ ...row, type: 'speech', day: 1 }], classifier, 8);
+    const stats = scoreSpeech([{ ...row, annotated: ['vote'], labels: { vote: [4] } }], 8, classifier);
+    return [detail.statements[0].estimate.withheld, stats.metrics.vote.tp];
+  };
+  assert.deepEqual(run('“投4号”', [vote]), ['quotation', 0]);
+  assert.deepEqual(run('我投4号。'), ['insufficientSupport', 0]);
+  assert.deepEqual(run('我投4号。', [vote]), [undefined, 1]);
+  assert.deepEqual(combine([], [vote], speech, limits), []);
+  assert.equal(combine([], [{ ...vote, kind: 'reported' }], speech, limits)[0].source, 'relations');
+});
+
+test('每一组权重、来源树、阈值与适用人数都在读取阶段校验', () => {
+  for (const patch of [
+    m => m.boardSize = 12, m => m.relations[1] = 12, m => m.sequence.boardSize = 12,
+    m => m.sequence.threshold[17] = .3, m => m.limits.relationReport = -1,
+    m => m.sequence.headBias = zeros(20), m => m.sequence.forward = null,
+    m => m.sequence.fields = fields.toReversed(), m => m.sequence.bigrams = [['?', '<me>']],
+    m => m.relations[3][1][0] = Infinity, m => m.relations[2][2][0][3].push(1),
+    m => m.relations[3][2][0][4][0] = [0, 1, 0, 0], m => m.format = 'invalid',
+  ]) {
+    const data = ensemble(8);
+    patch(data);
+    assert.throws(() => createEnsemble(data));
+  }
+});
+
+test('组合权重作为整体校验，摘要和两种板型不混用', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ensemble-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'mock.json');
+  const data = ensemble(12);
+  const body = JSON.stringify(data);
+  writeFileSync(file, body);
+  const digest = createHash('sha256').update(body).digest('hex');
+  const env = { TIANYI_SEMANTIC_FILE: file, TIANYI_SEMANTIC_SHA256: digest };
+  const c = loadClassifier(env, 12);
+  assert.equal(c.semanticVersion, 'seat-ensemble-v1:' + digest);
+  assert.equal(c.classify.boardSize, 12);
+  assert.throws(() => loadClassifier(env, 8), /INVALID_SEMANTIC_MODEL/);
+  data.limits.relationReport = .6;
+  writeFileSync(file, JSON.stringify(data));
+  assert.throws(() => loadClassifier(env, 12), /INVALID_SEMANTIC_MODEL/);
+});
+
+test('已排除的引文和弱候选不否决随后本人明确的另一票', () => {
+  for (const [text, score] of [['“投4”。我投5', .999], ['或投4。我投5', .91]]) {
+    const row = { ...speech, text };
+    const classify = input => combine([4, 5].map(target => {
+      const start = text.indexOf(String(target));
+      return { kind: 'vote', target, anchor: [start, start + 1], score: target === 4 ? score : .995 };
+    }), [], input, limits);
+    const table = readTable({ events: [row], day: 1, round: 1, selfSeat: 6, counts: standardEight }, classify);
+    assert.deepEqual(table.tentative, { 1: 5 });
+    assert(table.statements[0].estimate.withheld);
+    assert.equal(scoreSpeech([{ ...row, annotated: ['vote'], labels: { vote: [5] } }], 8, classify).metrics.vote.tp, 1);
+  }
+});
+
+test('关系模型对同一票的否认或条件阻止采纳，不能因此撤销之前的倾向', () => {
+  const row = { ...speech, text: '我不投4号。' };
+  for (const [index, kind] of [[4, 'denied'], [3, 'conditional']]) {
+    const data = ensemble(8);
+    data.sequence.threshold = fields.map(f => f === 'vote' ? .5 : null);
+    data.relations[2][2].forEach((head, i) => { head[4][0][1] = i === index ? 6 : i === 1 ? 2 : -2; });
+    const classifier = createEnsemble(data);
+    const read = events => readTable({ events, day: 1, round: 1, selfSeat: 6, counts: standardEight },
+      e => e.text === row.text ? classifier(e) : [{ kind: 'vote', target: 4, score: .99, anchor: [2, 3] }]);
+    const table = read([row]);
+    assert.deepEqual(table.tentative, {});
+    assert.equal(table.statements[0].estimate.withheld, kind);
+    assert.deepEqual(read([{ ...row, text: '我投4号。' }, row]).tentative, { 1: 4 });
+  }
+});
+
+test('关系模型拒绝单精度不可表示的特征参数', () => {
+  for (const x of [1e40, 1e-80]) {
+    const data = relationFixture(8);
+    data[2][1][0] = x;
+    assert.throws(() => createRelations(data, 8));
+  }
+});
+
+test('转述来源和转述目标各自用本类阈值，来源不被目标阈值再次筛掉', () => {
+  const data = relationFixture(8);
+  data[2][2][0][0] = .81;
+  data[2][2][0][4][0][1] = -1.4;
+  data[3][2][0][0] = .63;
+  data[3][2][0][4][0][1] = .57;
+  const input = { seat: 1, text: '2号说投4号' };
+  const hits = createRelations(data, 8)(input);
+  const item = hits.find(m => m.kind === 'reported' && m.target === 4);
+  assert.deepEqual(item?.owners, [[2, 4]]);
+  assert(item.score >= .63 && item.score < .81);
+  const mentions = combine([{ kind: 'reported', target: 4, anchor: [4, 5], score: .9 }], hits, input, limits);
+  assert.deepEqual(mentions[0].owners, [[2, 4]]);
+});
+
+test('离线打包器和运行端使用同一校验与摘要，禁止覆盖和跨板拼装', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pack-ensemble-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const seq = join(dir, 'sequence.json'), rel = join(dir, 'relations.json'), out = join(dir, 'model.json');
+  const packer = fileURLToPath(new URL('../training/pack-ensemble.mjs', import.meta.url));
+  const pack = (...args) => JSON.parse(execFileSync(process.execPath, [packer, seq, rel, out, ...args],
+    { encoding: 'utf8', stdio: 'pipe' }));
+  const args = ['.95', '.8', '.6'];
+  writeFileSync(seq, JSON.stringify(fixture(12)));
+  writeFileSync(rel, JSON.stringify(relationFixture(8)));
+  assert.throws(() => pack(...args), /INVALID_ENSEMBLE_PACKAGE/);
+  writeFileSync(rel, JSON.stringify(relationFixture(12)));
+  assert.throws(() => pack('.95', 'NaN', '.6'), /INVALID_ENSEMBLE_PACKAGE/);
+  const info = pack(...args);
+  assert.equal(info.boardSize, 12);
+  assert.equal(info.bytes, readFileSync(out).length);
+  assert.throws(() => pack('.99', '.9', '.7'), /INVALID_ENSEMBLE_PACKAGE/);
+  const loaded = loadClassifier({ TIANYI_SEMANTIC_FILE: out, TIANYI_SEMANTIC_SHA256: info.sha256 }, 12);
+  assert.equal(loaded.classify.boardSize, 12);
+  assert.equal(loaded.semanticVersion, 'seat-ensemble-v1:' + info.sha256);
+});

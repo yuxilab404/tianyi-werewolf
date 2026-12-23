@@ -96,3 +96,16 @@ test('坏标注不能当作缺失或同一目标重复计分', () => {
     { labels: { claim: '' }, annotated: ['claim'] }, { owners: [[11, 12], [11, 12]] },
   ]) assert.throws(() => scoreSpeech([{ ...line, ...change }], 12), /INVALID_SPEECH_EVALUATION/);
 });
+
+test('转述来源核对到目标，已知有转述且来源未标的目标不计负例', () => {
+  const quoted = { seat: 1, text: '2号说投3号。4号说投5号。', annotated: ['reported'],
+    labels: { reported: [3, 5] }, owners: [[2, 3]] };
+  const assess = patch => scoreSpeech([{ ...quoted, ...patch }], 8).metrics.owner;
+  assert.equal(assess({}).tp, 1);
+  assert.equal(assess({}).fp, 0);
+  assert.equal(assess({ owners: [] }).fp, 0);
+  assert.equal(assess({ labels: { reported: [3] } }).fp, 1);
+  assert.throws(() => assess({ labels: { reported: [5] } }), /INVALID_SPEECH_EVALUATION/);
+  assert.equal(assess({ annotated: [], labels: {}, owners: [[2, 3], [4, 5]] }).tp, 2);
+  assert.equal(assess({ lastWord: true }).fn, 0);
+});

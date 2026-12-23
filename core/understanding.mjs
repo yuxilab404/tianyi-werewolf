@@ -43,7 +43,11 @@ export function observations(matches, { seat, text, lastWord }, size) {
   const limited = new Set();
   for (const m of matches) {
     verify(m && typeof m.kind === 'string');
-    const { kind, target, anchor, score } = m;
+    const { kind, target, anchor, score, source, withheld, relationScore } = m;
+    verify(source === undefined || source === 'sequence' || source === 'relations');
+    verify(withheld === undefined || intents.has(kind) &&
+      (withheld === 'quotation' || withheld === 'insufficientSupport' || withheld === 'conditional' || withheld === 'denied'));
+    verify(relationScore === undefined || Number.isFinite(relationScore) && relationScore >= 0 && relationScore <= 1);
     const vote = modifiers.has(kind) || intents.has(kind);
     const claim = roles.has(kind);
     verify(Number.isFinite(score) && Array.isArray(anchor) && anchor.length === 2 &&
@@ -54,16 +58,16 @@ export function observations(matches, { seat, text, lastWord }, size) {
     if (modifiers.has(kind)) limited.add(target);
     const key = kind + '-' + target;
     const existing = distinct.get(key);
-    if (existing) {
+    if (existing && (!existing.withheld || withheld)) {
       for (const s of actors) existing.actors.add(s);
       continue;
     }
     const slot = group(kind, target);
-    groups.set(slot, (groups.get(slot) ?? 0) + 1);
-    distinct.set(key, { kind, target, anchor, score, actors, slot });
+    if (!withheld) groups.set(slot, (groups.get(slot) ?? 0) + 1);
+    distinct.set(key, { kind, target, anchor, score, actors, slot, source, withheld, relationScore });
   }
   return [...distinct.values()].map(m => ({
-    ...m, conflict: groups.get(m.slot) > 1 || intents.has(m.kind) && limited.has(m.target),
+    ...m, conflict: !m.withheld && groups.get(m.slot) > 1 || intents.has(m.kind) && limited.has(m.target),
   }));
 }
 
@@ -82,6 +86,9 @@ export function interpretEstimates(events, classify, size) {
         target: target || null, estimate: { label, score, anchor: [...anchor] } };
       if (round != null) result.round = round;
       if (conflict) result.estimate.conflict = true;
+      if (item.source) result.estimate.source = item.source;
+      if (item.relationScore !== undefined) result.estimate.relationScore = item.relationScore;
+      if (item.withheld) result.estimate.withheld = item.withheld;
       if (kind === 'claim') {
         result.role = label;
         if (conflict) delete claims[seat];
@@ -94,7 +101,7 @@ export function interpretEstimates(events, classify, size) {
           result.estimate.owners = owners;
         }
         if (label === 'withdraw') result.scope = 'vote';
-      } else if (kind === 'vote' && !conflict) {
+      } else if (kind === 'vote' && !conflict && !item.withheld) {
         result.tentative = true;
       }
       statements.push(result);

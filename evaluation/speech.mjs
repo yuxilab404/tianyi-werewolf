@@ -88,11 +88,14 @@ export function scoreSpeech(items, size, classify = ruleLabels) {
       guess[k] = new Set();
     }
     guess.owner = new Set();
+    const unknownSources = new Set(known.has('reported') ? actual.reported : []);
     if (owners !== undefined) {
       valid(Array.isArray(owners));
       if (!lastWord) known.add('owner');
       actual.owner = new Set(owners.map(pair => {
         valid(Array.isArray(pair) && pair.length === 2 && pair.every(n => isSeatNumber(n, size)) && pair[0] !== seat);
+        valid(!known.has('reported') || actual.reported.has(pair[1]));
+        unknownSources.delete(pair[1]);
         return pair.join('/');
       }));
       valid(actual.owner.size === owners.length);
@@ -102,7 +105,7 @@ export function scoreSpeech(items, size, classify = ruleLabels) {
     const output = classify === ruleLabels ? classify(speech, size) : classify(speech);
     // 模型输出使用同一层冲突判断，未决的互斥候选只保留在审计中。
     const selected = classify === ruleLabels ? output :
-      observations(output, speech, size).filter(m => !m.conflict).map(m => ({
+      observations(output, speech, size).filter(m => !m.conflict && !m.withheld).map(m => ({
         kind: m.kind, target: m.target, owners: [...m.actors].map(s => [s, m.target]),
       }));
     for (const { kind, target, owner, owners = [] } of selected) {
@@ -112,7 +115,7 @@ export function scoreSpeech(items, size, classify = ruleLabels) {
       else {
         valid(fields.includes(kind) && kind !== 'claim' && isSeatNumber(target, size));
         guess[kind].add(target);
-        if (kind !== 'reported') continue;
+        if (kind !== 'reported' || unknownSources.has(target)) continue;
         for (const pair of owners) guess.owner.add(pair.join('/'));
         if (owner != null) guess.owner.add([owner, target].join('/'));
       }

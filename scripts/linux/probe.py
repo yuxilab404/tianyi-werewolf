@@ -268,8 +268,10 @@ async def run(root, deps, env, cycles, burst, game=None):
 
 def semantic_summary(game, env):
     rows, _, _ = game.local_snapshot(env)
-    version = 'seat-cnn-v1:' + env['TIANYI_SEMANTIC_SHA256']
     records = [json.loads(row[2]) for row in rows]
+    version = records[0]['versions'].get('semanticVersion') if records else None
+    require(version in {f"{kind}:{env['TIANYI_SEMANTIC_SHA256']}"
+                        for kind in ('seat-cnn-v1', 'seat-ensemble-v1')}, 'unexpected semantic model')
     require(len(records) == game.accepted and all(
         r['versions'].get('semanticVersion') == version for r in records), 'semantic version mismatch')
     audits = [r['audit'] for r in records if r['type'] == 'turn']
