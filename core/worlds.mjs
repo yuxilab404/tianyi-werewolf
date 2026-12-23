@@ -196,20 +196,35 @@ export function infer(view, evidence, checks, dayAction, weigh = weight) {
   });
 
   // 先按最大值缩放，避免总权重溢出。另记未加权的支持组合数，用于证明确定性。
-  const support = [null, ...seats.map(totals)];
-  const estimates = Object.fromEntries(seats.map(s => [s, totals()]));
+  // 女巫收到毒药询问且当夜刀口可见，先按狼刀结算。刀口不影响身份枚举本身。
+  const victim = view.role === 'WITCH' && view.phase === 'night' &&
+    view.options?.some(o => o.actionType === 'WITCH_POISON') ? view.privateInfo.victim : null;
+  const afterKnife = victim && view.alive.includes(victim) ? view.alive.filter(s => s !== victim) : null;
+  const initial = () => afterKnife ? { ...totals(), poisonEffective: 0, poisonWolf: 0 } : totals();
+  const support = [null, ...seats.map(initial)];
+  const estimates = Object.fromEntries(seats.map(s => [s, initial()]));
   let mass = 0;
   for (const [i, world] of worlds.entries()) {
     const w = logarithmic ? Math.exp(weights[i] - largest) : weights[i] / largest;
     mass += w;
-    const { wolves, villagers, gods, ongoing } = sides(world, view.alive);
+    const live = afterKnife ?? view.alive;
+    const { wolves, villagers, gods, ongoing } = sides(world, live);
     for (const s of seats) {
       const r = world[s];
       const key = r.toLowerCase();
       estimates[s][key] += w;
       support[s][key]++;
-      // 仅计算从未终局到单席出局触发胜负条件的分支。技能是否生效仍由行动推演判断。
-      if (!ongoing || !view.alive.includes(s)) continue;
+      // 狼刀已屠边、已杀掉最后一狼或同刀同毒的分支，不能再给毒药计收益。
+      if (!ongoing || !live.includes(s)) continue;
+      if (afterKnife) {
+        if (s === view.selfSeat) continue;
+        estimates[s].poisonEffective += w;
+        support[s].poisonEffective++;
+        if (r === 'WOLF') {
+          estimates[s].poisonWolf += w;
+          support[s].poisonWolf++;
+        }
+      }
       const group = r === 'WOLF' ? wolves : r === 'VILLAGER' ? villagers : gods;
       if (group !== 1) continue;
       const finish = r === 'WOLF' ? 'goodFinish' : 'wolfFinish';

@@ -105,6 +105,22 @@ test('天亮的猎人和首夜遗言看不到稍后的白天发言与放逐', ()
   }
 });
 
+test('狼刀已经决定胜负时毒药不再虚报制胜，未公开刀口不猜测', () => {
+  const night = { ...ballot, day: 3, phase: 'night', role: 'WITCH', alive: [1, 2, 3],
+    options: [{ actionType: 'WITCH_POISON', targets: [2, 3] }, { actionType: 'WITCH_SKIP_POISON', targets: [] }],
+    events: [{ type: 'speech', seat: 3, day: 1, text: '我是预言家。' }],
+    privateInfo: { victim: 2 }, limits: { speech: 100 } };
+  const known = decide(night);
+  const poison = known.audit.alternatives.find(a => a.target === 3);
+  assert.equal(poison.goodFinish, 0);
+  assert.equal(poison.wolfFinish, 0);
+  assert.equal(poison.poisonEffective, 0);
+  assert.equal(known.action.actionType, 'WITCH_SKIP_POISON');
+  const hidden = decide({ ...night, privateInfo: {} });
+  assert.equal(hidden.action.actionType, 'WITCH_POISON');
+  assert.equal(hidden.audit.alternatives[0].poisonEffective, undefined);
+});
+
 test('外部规划不能更改候选、估计、公开依据及原字数契约', () => {
   const sample = structuredClone(ballot);
   const original = decide(sample);

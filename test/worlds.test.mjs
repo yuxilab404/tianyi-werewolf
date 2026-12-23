@@ -112,6 +112,25 @@ test('明示公开询问的局双死需要女巫当晚在场，不能借用私�
   assert.equal(run({ ...view, events: shot }).estimates[2].certain.witch, null);
 });
 
+test('已知刀口的女巫按先刀后毒逐世界判胜，叠刀和已结束分支不再记毒药收益', () => {
+  const options = [{ actionType: 'WITCH_POISON', targets: [2, 3, 4] }];
+  for (const alive of [[1, 2, 3], [1, 2, 3, 4], [1, 2, 3, 4, 5], seats]) {
+    const active = all.filter(w => w[1] === 'WITCH' && !ended(w, alive));
+    const privateInfo = { victim: 2, checks: [] };
+    const result = run({ ...base, role: 'WITCH', phase: 'night', alive, privateInfo, options });
+    const after = alive.filter(s => s !== 2);
+    for (const target of alive.slice(1)) {
+      const possible = active.filter(w => target !== 2 && !ended(w, after));
+      const outcomes = possible.map(w => ended(w, after.filter(s => s !== target)));
+      const estimate = result.estimates[target];
+      assert.equal(estimate.poisonEffective, possible.length / active.length);
+      assert.equal(estimate.poisonWolf, possible.filter(w => w[target] === 'WOLF').length / active.length);
+      assert.equal(estimate.goodFinish, outcomes.filter(o => o === 'GOOD').length / active.length);
+      assert.equal(estimate.wolfFinish, outcomes.filter(o => o === 'WOLF').length / active.length);
+    }
+  }
+});
+
 test('极端权重保留反例，硬确定性独立于浮点舍入和下溢', () => {
   const view = { ...base, alive: [1, 2, 3], events: [reveal(1, 'VILLAGER')] };
   const weighted = run(view, true, w => w[2] === 'WOLF' ? Number.MAX_VALUE : Number.MIN_VALUE);
