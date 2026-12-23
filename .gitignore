@@ -17,3 +17,14 @@ __pycache__/
 *.db-*
 runtime/
 decisions/
+.venv/
+*.safetensors
+*.onnx
+*.pt
+*.pth
+*.pkl
+*.npz
+*.joblib
+training/*.json
+training/*.jsonl
+training/*.json.gz

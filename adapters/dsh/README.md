@@ -26,6 +26,22 @@ npm install --prefix "$prefix" --ignore-scripts --no-audit --no-fund \
 - 核对 `ok`、`prepared`、`result.winner`，以及 `sent = acks = replies = accepted`。赛前检测单独计入 `local_streams`。`timeouts` 和 `unconfirmed` 应为零。`without_deadline` 单列缺少平台截止时间的任务。测试超时保护仅用于发现回环挂起。
 - `timings` 是网关发送到收到回复的耗时。`peak_MiB.combined` 约每 20 ms 统计同一时刻的进程树 RSS，可能重复计算共享页。`system_MiB` 记录整机最低可用内存及交换活动。多局重启和去重见[离线验证](../../evaluation/README.md)。
 
+## 用指定权重复测
+
+默认使用规则版。使用[本地训练工具](../../training/README.md)导出八人权重后，将训练时记录的摘要填入下面的变量。文件应由运行账号只读。不要把权重放进插件目录。
+
+```bash
+export TIANYI_SEMANTIC_FILE="$PRIVATE/weights.json"
+export TIANYI_SEMANTIC_SHA256="$TRAINING_SHA256"
+"$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game --semantic
+"$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game --semantic --reconnect
+node scripts/compare.mjs "$PRIVATE/decisions.sqlite"
+```
+
+路径必须是绝对路径。启动时核对格式、人数和摘要，配置缺项或不匹配会停止加载。带 `--semantic` 的回环额外核对每条决策记录和局中审计使用同一份模型，汇总 `semantic.pinned_records`、`audited_turns` 和 `estimates`。这些数字用于核对接入，不衡量理解正确率。
+
+启用时在局间将这两个变量一同写入实例的私有环境，切换插件并复查。回退到规则时移除两个变量，回退到旧模型时还原对应的插件、权重与摘要。已开始的对局仍按原组合处理。
+
 ## 构建插件
 
 从仓库根目录运行 `node scripts/pack.mjs dist`。脚本按白名单将核心、适配器和两套 ACP 配置打进 `dist/dsh-plugin-tianyi-0.1.0.tgz`。直接打包本子目录会丢失核心依赖。安装前用 `tar -tzf` 核对包内容。

@@ -21,3 +21,9 @@
 | `plan` | 本轮公开哪些主张 | 获准的完整栏目及必选项，内部依据留在审计中 |
 
 在 [回放工具](../evaluation/README.md) 里传入新函数，确认下一道题仍沿用原局先前的决定。
+
+## 发言理解和板型
+
+`interpret(events, size)` 是规则基线。配置本地模型后，`readTable` 用 `interpretEstimates` 处理公开发言。分类器只接收 `seat`、`text` 和 `lastWord`。输出带目标席号、原文定位和未校准分数。`estimate.owners` 保留转述来源候选，`estimate.conflict` 标记互斥结果。模型输出不能生成承诺或实投。详见 [ADR-0005](../docs/adr/0005-local-understanding.md)。
+
+`boardSize(counts)` 按开局身份数量计算总席数。规则和分类器支持完整十至十二号的定位。当前行动策略、残局和等权投票结算只用于八人标准局。换板型前分别确认角色构成、技能时序、平票规则、投票权、发言和赛后动作契约。

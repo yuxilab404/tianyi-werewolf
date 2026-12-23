@@ -1,9 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
-import { replayPoints, scorePoints, uniqueRecords } from './scoring.mjs';
-
-const seats = [1, 2, 3, 4, 5, 6, 7, 8];
-const roles = ['WOLF', 'SEER', 'WITCH', 'HUNTER', 'VILLAGER'];
+import { replayPoints, scorePoints, scoringBoard, uniqueRecords } from './scoring.mjs';
+import { isSeatKey } from '../core/board.mjs';
 
 function sessionGroups(records) {
   const sessions = new Map();
@@ -45,7 +43,7 @@ function gameGroups(sessions) {
 
 // 只合并赛后明确揭晓的标签。同一票型或身份多次出现只算一次；
 // 冲突键保持未知，即使后续回执再次给出其中一个值也不恢复。
-function mergeLabels(sessions) {
+function mergeLabels(sessions, { seats, roles }) {
   const roleIndex = new Map();
   const voteIndex = new Map();
   const roleConflicts = new Set();
@@ -60,7 +58,7 @@ function mergeLabels(sessions) {
   for (const { settlements } of sessions) {
     for (const { audit } of settlements) {
       for (const [seat, role] of Object.entries(audit?.roles ?? {})) {
-        if (/^[1-8]$/.test(seat) && roles.includes(role)) merge(roleIndex, roleConflicts, seat, role);
+        if (isSeatKey(seat, seats.length) && roles.includes(role)) merge(roleIndex, roleConflicts, seat, role);
       }
       for (const vote of audit?.votes ?? []) {
         if (!Number.isSafeInteger(vote.day) || vote.day < 1 || ![1, 2].includes(vote.round) ||
@@ -99,8 +97,8 @@ function combineScores(scores) {
     confidentMissedWolves: scores.reduce((sum, score) => sum + score.roles.confidentMissedWolves, 0) } };
 }
 
-function compareGame(game, decideFn) {
-  const { labels, conflicts } = mergeLabels(game.sessions);
+function compareGame(game, decideFn, board) {
+  const { labels, conflicts } = mergeLabels(game.sessions, board);
   const points = [];
   let rejectedDecisions = 0;
   for (const { records } of game.sessions) {
@@ -137,12 +135,13 @@ function summarize(results) {
 export function compareRecords(records, { decideFn, holdout = 0.2 } = {}) {
   if (!Number.isFinite(holdout) || holdout <= 0 || holdout > 1) throw new Error('INVALID_HOLDOUT');
   const games = gameGroups(sessionGroups(records));
+  const board = scoringBoard(records.map(r => r.type === 'brief' ? r.brief?.counts : r.view?.counts));
   const times = games.map(game => game.at).filter(at => at !== null).sort((a, b) => a - b);
   const cutoff = times[times.length - Math.ceil(times.length * holdout)];
   const groups = { earlier: [], holdout: [], unassigned: [] };
   for (const game of games) {
     const group = game.at === null ? 'unassigned' : game.at < cutoff ? 'earlier' : 'holdout';
-    groups[group].push(compareGame(game, decideFn));
+    groups[group].push(compareGame(game, decideFn, board));
   }
   return { all: summarize([...groups.earlier, ...groups.holdout, ...groups.unassigned]),
     earlier: summarize(groups.earlier), holdout: summarize(groups.holdout), unassigned: summarize(groups.unassigned) };

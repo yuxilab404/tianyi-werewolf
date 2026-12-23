@@ -1,12 +1,15 @@
+import { inWindow } from './visibility.mjs';
+import { boardSize } from './board.mjs';
+import { interpretEstimates } from './understanding.mjs';
 import { interpret } from './language.mjs';
 
 // 过滤和去重时保留 view.events 的下标。票型按天、轮次和投票人唯一。
-function visibleEvents({ events, day, round }) {
+function visibleEvents(view) {
   const visible = [];
   const indices = [];
   const seen = new Map();
-  for (const [index, event] of events.entries()) {
-    if (event.day > day || event.day === day && round != null && event.round > round) continue;
+  for (const [index, event] of view.events.entries()) {
+    if (!inWindow(view, event)) continue;
     const { type, seat, text, lastWord, target } = event;
     if (type === 'speech' || type === 'vote') {
       const key = JSON.stringify([type, event.day, event.round, seat, !!lastWord, text]);
@@ -22,16 +25,18 @@ function visibleEvents({ events, day, round }) {
   return { visible, indices };
 }
 
-export function readTable(view) {
+export function readTable(view, classify) {
   const { day, selfSeat, round } = view;
   const { visible: events, indices } = visibleEvents(view);
-  const parsed = interpret(events);
+  const size = boardSize(view.counts);
+  const parsed = classify ? interpretEstimates(events, classify, size) : interpret(events, size);
   // 原话留在视图，结构化审计只保留出处。转述和假设可复核，不更新当事人状态。
   const statements = parsed.statements.map(({ source, eventIndex, ...rest }) =>
     ({ ...rest, eventIndex: indices[eventIndex] }));
   const ballots = [];
   const votes = new Map();
   const positions = new Map();
+  const estimatedPositions = new Map();
   const latest = new Map();
   const checks = new Map();
   let lastDay;
@@ -62,13 +67,16 @@ export function readTable(view) {
       ballots.push(ballot);
       votes.delete(actor);
       positions.delete(actor);
+      estimatedPositions.delete(actor);
       if (e.day === day) latest.set(actor, e.target);
     }
     while (statements[cursor]?.eventIndex === eventIndex) {
       const s = statements[cursor++];
       const { kind, target, mode, tentative } = s;
-      if (actor !== s.actor || mode !== 'direct' && mode !== 'denied' && !tentative) continue;
+      if (s.estimate?.conflict || actor !== s.actor || mode !== 'direct' && mode !== 'denied' && !tentative &&
+          !(s.estimate && (kind !== 'vote' || s.scope === 'vote'))) continue;
       const item = { actor, target, kind, eventIndex, day: e.day };
+      if (s.estimate) item.estimate = s.estimate;
       const position = positions.get(actor);
       if (s.scope === 'claim' || kind === 'claim' && mode === 'denied' && s.role === 'SEER') {
         for (const [key, check] of checks) if (check.actor === actor) checks.delete(key);
@@ -85,13 +93,19 @@ export function readTable(view) {
           if (position?.kind === 'vote') positions.delete(actor);
         }
         if (tentative || target === actor) continue;
-        if (['vote', 'suspect', 'trust'].includes(kind)) positions.set(actor, item);
+        if (s.estimate && (kind === 'suspect' || kind === 'trust')) {
+          // 本次发言可对多人表达立场。新发言更新立场后，替代该席上一段的估计。
+          if (estimatedPositions.get(actor)?.[0].eventIndex !== eventIndex) estimatedPositions.set(actor, []);
+          estimatedPositions.get(actor).push(item);
+        } else if (['vote', 'suspect', 'trust'].includes(kind)) positions.set(actor, item);
         if (kind === 'checkWolf' || kind === 'checkGood') checks.set(`${actor}-${target}`, item);
       }
     }
   }
   if (lastDay !== day || round != null && lastRound != null && round !== lastRound) clearVotes();
-  const signals = [...positions.values(), ...checks.values()].filter(s => s.actor !== selfSeat);
+  const stances = [...estimatedPositions.values()].flat().filter(s =>
+    checks.get(`${s.actor}-${s.target}`)?.eventIndex !== s.eventIndex);
+  const signals = [...positions.values(), ...stances, ...checks.values()].filter(s => s.actor !== selfSeat);
   const announced = {};
   const tentative = {};
   for (const [seat, s] of votes) (s.tentative ? tentative : announced)[seat] = s.target;

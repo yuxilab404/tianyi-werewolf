@@ -2,6 +2,7 @@
 import argparse
 import asyncio
 import json
+import os
 from pathlib import Path
 import platform
 import shlex
@@ -29,7 +30,7 @@ CASES = [
 ]
 
 
-def prepare(root, deps, game=False):
+def prepare(root, deps, game=False, semantic=False):
     require(platform.system() == 'Linux' and platform.machine() == 'x86_64', 'Linux x86_64 required')
     for name, version in [('@deepseek-ai/dsh', '0.3.0-rc.4'),
                           ('@deepseek-ai/dsh-llm', '0.3.0-rc.4'),
@@ -62,6 +63,10 @@ def prepare(root, deps, game=False):
     env = dict(PATH=f"{root}:{Path(shutil.which('node')).parent}:/usr/bin:/bin",
                HOME=str(root / 'home'), DSH_HOME=str(root / 'dsh-home'),
                TIANYI_STATE_DIR=str(root / 'state'), TIANYI_AGENT_ID=AGENT_ID, LANG='C.UTF-8')
+    if semantic:
+        for name in ('TIANYI_SEMANTIC_FILE', 'TIANYI_SEMANTIC_SHA256'):
+            require(os.environ.get(name), 'missing semantic model configuration')
+            env[name] = os.environ[name]
     # Disable core dumps for the two intentional SIGSYS controls.
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     guard = [sys.executable, str(HERE / 'guard.py')]
@@ -261,6 +266,19 @@ async def run(root, deps, env, cycles, burst, game=None):
                 require(game.local_streams == expected_streams, 'local stream count mismatch')
 
 
+def semantic_summary(game, env):
+    rows, _, _ = game.local_snapshot(env)
+    version = 'seat-cnn-v1:' + env['TIANYI_SEMANTIC_SHA256']
+    records = [json.loads(row[2]) for row in rows]
+    require(len(records) == game.accepted and all(
+        r['versions'].get('semanticVersion') == version for r in records), 'semantic version mismatch')
+    audits = [r['audit'] for r in records if r['type'] == 'turn']
+    require(audits and all(a.get('semanticVersion') == version for a in audits), 'semantic replay mismatch')
+    statements = [s for a in audits for s in a['evidence']['statements']]
+    require(all('estimate' in s for s in statements), 'unexpected statement source')
+    return dict(pinned_records=len(rows), audited_turns=len(audits), estimates=len(statements))
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('prefix', type=Path)
@@ -269,7 +287,10 @@ if __name__ == '__main__':
     modes.add_argument('--burst', action='store_true', help='send next task immediately after reply')
     modes.add_argument('--game', action='store_true', help='play one complete synthetic eight-seat game')
     parser.add_argument('--reconnect', action='store_true', help='disconnect and replay an accepted game task')
+    parser.add_argument('--semantic', action='store_true', help='use the explicitly configured local speech model')
     args = parser.parse_args()
+    if args.semantic and not args.game:
+        parser.error('--semantic requires --game')
     if args.reconnect and not args.game:
         parser.error('--reconnect requires --game')
     require(1 <= args.cycles <= 250, 'cycles must be between 1 and 250')
@@ -278,7 +299,10 @@ if __name__ == '__main__':
         root = Path(tmp)
         game = GameProbe(reconnect=args.reconnect) if args.game else None
         try:
-            asyncio.run(run(root, deps, prepare(root, deps, args.game), args.cycles, args.burst, game))
+            env = prepare(root, deps, args.game, args.semantic)
+            asyncio.run(run(root, deps, env, args.cycles, args.burst, game))
+            if args.semantic:
+                semantic = semantic_summary(game, env)
         except Exception as error:
             if game is not None:
                 print(json.dumps(game.report(error)))
@@ -288,4 +312,7 @@ if __name__ == '__main__':
                     print(path.read_text()[-1200:], file=sys.stderr)
             raise
         if game is not None:
-            print(json.dumps(game.report()))
+            report = game.report()
+            if args.semantic:
+                report['semantic'] = semantic
+            print(json.dumps(report))

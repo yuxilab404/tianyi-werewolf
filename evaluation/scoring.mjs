@@ -1,3 +1,5 @@
+import { inWindow, maySeeCheck } from '../core/visibility.mjs';
+import { boardSize, standardEight } from '../core/board.mjs';
 import { decide } from '../core/engine.mjs';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -42,16 +44,31 @@ export function replayPoints(records, decideFn = decide) {
   return points;
 }
 
-const seats = [1, 2, 3, 4, 5, 6, 7, 8];
-const roles = ['WOLF', 'SEER', 'WITCH', 'HUNTER', 'VILLAGER'];
+// 分板型计分。当前对照的狼人统一使用 WOLF，其他阵营编码需先明确映射。
+export function scoringBoard(configurations) {
+  let counts;
+  for (const config of configurations) {
+    if (config === undefined) continue;
+    if (counts && !isDeepStrictEqual(counts, config)) throw new Error('MIXED_BOARDS');
+    counts = config;
+  }
+  counts ??= standardEight;
+  const length = boardSize(counts);
+  const seats = Array.from({ length }, (_, i) => i + 1);
+  const roles = Object.keys(counts).filter(role => counts[role] > 0);
+  if (!roles.includes('WOLF') || !roles.every(r => Object.hasOwn(standardEight, r) || r === 'GUARD')) {
+    throw new Error('UNSUPPORTED_BOARD');
+  }
+  return { seats, roles };
+}
 const dayActions = ['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN'];
 const ballotKey = ({ day, round, seat }) => `${day}/${round}/${seat}`;
-const voteTarget = target => target === null || seats.includes(target);
+const voteTarget = (target, seats) => target === null || seats.includes(target);
 
-function indexVotes(votes) {
+function indexVotes(votes, seats) {
   const index = new Map();
   for (const vote of votes) {
-    if (!voteTarget(vote.target)) continue;
+    if (!voteTarget(vote.target, seats) || !seats.includes(vote.seat)) continue;
     const key = ballotKey(vote);
     if (index.has(key) && index.get(key) !== vote.target) throw new Error(`冲突的实际投票 ${key}`);
     index.set(key, vote.target);
@@ -71,15 +88,16 @@ function futureVoters(view) {
 
 // 本席、公开身份、私验、狼同伴及由身份数量直接确定的阵营均已知，
 // 不将这些座位的二元身份估计计为预测能力。
-function unknownAlignments(view) {
+function unknownAlignments(view, { seats, roles }) {
   const known = new Map([[view.selfSeat, view.role === 'WOLF']]);
-  for (const s of view.privateInfo.teammates) known.set(s, true);
+  if (view.role === 'WOLF') for (const s of view.privateInfo.teammates) known.set(s, true);
   for (const c of view.privateInfo.checks) {
-    if (c.day <= view.day && typeof c.wolf === 'boolean') known.set(c.seat, c.wolf);
+    if (maySeeCheck(view, c) && typeof c.wolf === 'boolean') known.set(c.seat, c.wolf);
   }
   for (const e of view.events) {
-    if (e.type === 'hunterResult' && e.day <= view.day) known.set(e.seat, false);
-    if (e.type === 'reveal' && e.day <= view.day && roles.includes(e.role)) known.set(e.seat, e.role === 'WOLF');
+    if (!inWindow(view, e)) continue;
+    if (e.type === 'hunterResult') known.set(e.seat, false);
+    if (e.type === 'reveal' && roles.includes(e.role)) known.set(e.seat, e.role === 'WOLF');
   }
   const wolves = [...known.values()].filter(Boolean).length;
   if (wolves === view.counts.WOLF || known.size - wolves === seats.length - view.counts.WOLF) return [];
@@ -103,7 +121,8 @@ function summarize(counts) {
 // labels.roles 提供已核实的公开身份，labels.votes 提供完整或部分实际票型。
 // 分母以决策点×座位计；缺失真值和缺失预测分别反映在覆盖率中。
 export function scorePoints(points, labels = {}) {
-  const votes = indexVotes(labels.votes ?? []);
+  const board = scoringBoard(points.map(p => p.view.counts));
+  const votes = indexVotes(labels.votes ?? [], board.seats);
   const voteCounts = sampleCounts();
   const roleCounts = sampleCounts();
   let squaredError = 0;
@@ -115,16 +134,16 @@ export function scorePoints(points, labels = {}) {
       const key = ballotKey({ day: view.day, round: view.round, seat });
       if (!votes.has(key)) continue;
       voteCounts.verified++;
-      if (!Object.hasOwn(predictions, seat) || !voteTarget(predictions[seat])) continue;
+      if (!Object.hasOwn(predictions, seat) || !voteTarget(predictions[seat], board.seats)) continue;
       voteCounts.scored++;
       if (predictions[seat] === votes.get(key)) voteCounts.hits++;
     }
 
     const probabilities = replay.audit?.wolfProbabilities ?? {};
-    for (const seat of unknownAlignments(view)) {
+    for (const seat of unknownAlignments(view, board)) {
       roleCounts.eligible++;
       const role = labels.roles?.[seat];
-      if (!roles.includes(role)) continue;
+      if (!board.roles.includes(role)) continue;
       roleCounts.verified++;
       const probability = probabilities[seat];
       if (!Number.isFinite(probability) || probability < 0 || probability > 1) continue;

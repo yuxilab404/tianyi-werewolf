@@ -1,11 +1,10 @@
+import { eightSeats as seats, standardEight as standard } from '../../core/board.mjs';
 import { check, one, readContract, sameSet } from './contract.mjs';
 
 const roles = new Map([
   ['平民', 'VILLAGER'], ['村民', 'VILLAGER'], ['预言家', 'SEER'],
   ['狼人', 'WOLF'], ['女巫', 'WITCH'], ['猎人', 'HUNTER'],
 ]);
-const seats = [1, 2, 3, 4, 5, 6, 7, 8];
-const standard = { WOLF: 2, SEER: 1, HUNTER: 1, WITCH: 1, VILLAGER: 3 };
 
 function parts(text, headings) {
   const headers = [...text.matchAll(/^## (.+)$/gm)];
@@ -16,7 +15,7 @@ function parts(text, headings) {
 function seatList(value) {
   if (value === '无') return [];
   check(/^[1-8]号(?:、[1-8]号)*$/.test(value), 'SEAT_LIST');
-  return value.split('、').map(s => +s[0]);
+  return value.split('、').map(s => Number(s.slice(0, -1)));
 }
 
 function teammate(text, role, selfSeat) {
@@ -28,13 +27,13 @@ function teammate(text, role, selfSeat) {
 function readCounts(rules) {
   const entries = [...rules.matchAll(/^\| (?:狼人阵营|好人阵营 · (?:神职|平民)) \| (\S+) \| (\d+) \|$/gm)];
   const counts = Object.fromEntries(entries.map(m => [roles.get(m[1]), +m[2]]));
-  check(entries.length === 5 && Object.entries(standard).every(([k, n]) => counts[k] === n), 'UNSUPPORTED_BOARD');
+  check(entries.length === Object.keys(standard).length && Object.entries(standard).every(([k, n]) => counts[k] === n), 'UNSUPPORTED_BOARD');
   return counts;
 }
 
 function readRoster(table, selfSeat, alive = seats) {
   const players = [...table.matchAll(/^\| ([1-8])号(（你当前位置）)? \| (\d+) \| (?:\\\||[^|\n])+ \| (存活|已出局) \|$/gm)];
-  check(sameSet(players.map(m => +m[1]), seats) && new Set(players.map(m => m[3])).size === 8 &&
+  check(sameSet(players.map(m => +m[1]), seats) && new Set(players.map(m => m[3])).size === seats.length &&
     sameSet(players.filter(m => m[2]).map(m => +m[1]), [selfSeat]), 'BRIEF_PLAYERS');
   check(sameSet(players.filter(m => m[4] === '存活').map(m => +m[1]), alive),
     alive === seats ? 'BRIEF_PLAYERS' : 'REFRESH_ROSTER');

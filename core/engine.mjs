@@ -1,3 +1,5 @@
+import { maySeeCheck } from './visibility.mjs';
+import { boardSize, isSeatKey } from './board.mjs';
 import { readTable } from './evidence.mjs';
 import { forecastVotes } from './forecast.mjs';
 import { infer, weight } from './worlds.mjs';
@@ -7,16 +9,21 @@ import { express } from './speech.mjs';
 
 const daytime = new Set(['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN']);
 
-export const versions = Object.freeze({ algorithmVersion: 'local-rules-3', strategyVersion: strategy.version });
+export const versions = Object.freeze({ algorithmVersion: 'local-rules-4', strategyVersion: strategy.version });
 
 // 替换函数仅用于受控的本地对照。任务解析、合法性、可见性和提交仍由同一条路径负责。
-export function createDecider({ algorithmVersion, strategyVersion, predict = forecastVotes, weigh = weight,
+export function createDecider({ algorithmVersion, strategyVersion, semanticVersion, classify, predict = forecastVotes, weigh = weight,
   value = scoreAction, rank = rankCandidates, plan = planSpeech }) {
   if (![algorithmVersion, strategyVersion].every(id => typeof id === 'string' && id.trim())) {
     throw new Error('需要算法和参数版本');
   }
   if (![predict, weigh, value, rank, plan].every(fn => typeof fn === 'function')) throw new Error('决策方法无效');
-  const methods = { algorithmVersion, strategyVersion, predict, weigh, value, rank, plan };
+  if (classify !== undefined || semanticVersion !== undefined) {
+    if (typeof classify !== 'function' || typeof semanticVersion !== 'string' || !semanticVersion.trim()) {
+      throw new Error('发言理解方法与版本必须同时指定');
+    }
+  }
+  const methods = { algorithmVersion, strategyVersion, semanticVersion, classify, predict, weigh, value, rank, plan };
   return view => evaluate(view, methods);
 }
 
@@ -26,9 +33,7 @@ export const decide = createDecider(versions);
 function visibleView(input, events) {
   const { role, selfSeat, day, phase, round, pk, pkSeats, lastWordNight, counts, alive,
     options, limits, privateInfo, prior = [] } = input;
-  const currentCheck = options.some(o => o.actionType === 'SEER_CHECK' || o.actionType === 'SEER_SKIP_CHECK');
-  const checks = role === 'SEER' ? privateInfo.checks.filter(c =>
-    c.day < day || c.day === day && !currentCheck) : [];
+  const checks = role === 'SEER' ? privateInfo.checks.filter(c => maySeeCheck(input, c)) : [];
   return { role, selfSeat, day, phase, round, pk, pkSeats, lastWordNight, counts, alive, events,
     options, limits, prior: prior.filter(p => p.day <= day),
     privateInfo: {
@@ -44,10 +49,11 @@ function forecast(view, table, targets, predict) {
   const result = predict({ alive: [...alive], selfSeat, pk, day, round },
     structuredClone({ announced, tentative, cast, ballots, statements }), [...targets]);
   const predictions = result?.predictions ?? result;
+  const size = boardSize(view.counts);
   const allowAbstain = view.options.some(o => o.actionType === 'DAY_VOTE_ABSTAIN');
   if (!predictions || Object.getPrototypeOf(predictions) !== Object.prototype) throw new Error('非法票向预测');
   for (const [actor, target] of Object.entries(predictions)) {
-    if (!/^[1-8]$/.test(actor) || !alive.includes(+actor) || +actor === selfSeat ||
+    if (!isSeatKey(actor, size) || !alive.includes(+actor) || +actor === selfSeat ||
         pk && targets.includes(+actor) || !targets.includes(target) && !(allowAbstain && target === null) ||
         ballots.some(b => b.actor === +actor && b.day === day && b.round === round)) {
       throw new Error('非法票向预测');
@@ -69,7 +75,7 @@ function ordered(candidates, view, rank) {
 }
 
 function evaluate(input, methods) {
-  const table = readTable(input);
+  const table = readTable(input, methods.classify);
   const view = visibleView(input, table.events);
   const { options, selfSeat, alive, privateInfo: { checks } } = view;
   const types = options.map(o => o.actionType);
@@ -96,7 +102,10 @@ function evaluate(input, methods) {
     estimate: seat => snapshot(estimates[seat]), prediction: seat => votePredictions[seat],
     consequences: () => snapshot(selected),
   };
-  const plan = methods.plan(...snapshot([view, selected, table, checks, change]), queries);
+  // 推测可参与加权和预测。公开举证只能使用可核实的记录，避免据模型命中指称某人跳身份或改票。
+  const publicTable = methods.classify ? { ...table, claims: {}, signals: [], statements: [],
+    announced: {}, tentative: {} } : table;
+  const plan = methods.plan(...snapshot([view, selected, publicTable, checks, change]), queries);
   if (customPlan && (plan?.actionType !== actionType || plan.target !== target)) {
     throw new Error('发言规划与已选动作不符');
   }
@@ -109,6 +118,7 @@ function evaluate(input, methods) {
   const { ballots, signals, claims, statements, announced, tentative, cast } = table;
   const audit = {
     version: 2, algorithmVersion: methods.algorithmVersion, strategyVersion: methods.strategyVersion,
+    ...(methods.semanticVersion && { semanticVersion: methods.semanticVersion }),
     worlds, constraints, excludedByPhase, phaseConflict, votePredictions, voteReasons,
     evidence: { ballots, signals, statements, claims, announced, tentative, cast },
     alternatives, selected: { actionType, target }, plan, change,

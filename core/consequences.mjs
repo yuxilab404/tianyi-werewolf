@@ -1,15 +1,16 @@
+import { eightSeats, isSeatKey } from './board.mjs';
 // 八人局同时投票。只有首轮部分存活者并列最高才开 PK，台上不参与复投。
 function electorate(alive, targets, pk) {
-  if (!alive.length || alive.some(s => !Number.isInteger(s) || s < 1 || s > 8) ||
+  if (!alive.length || alive.some(s => !eightSeats.includes(s)) ||
       new Set(alive).size !== alive.length || new Set(targets).size !== targets.length ||
       targets.some(s => !alive.includes(s))) throw new Error('投票名单或目标无效');
   return pk ? alive.filter(s => !targets.includes(s)) : alive;
 }
 
 function countVotes(voters, targets, ballots, abstain) {
-  const counts = Array(9).fill(0);
+  const counts = Array(eightSeats.length + 1).fill(0);
   for (const [seat, target] of Object.entries(ballots)) {
-    if (!/^[1-8]$/.test(seat) || !voters.includes(+seat)) throw new Error('座位没有投票权');
+    if (!isSeatKey(seat, eightSeats.length) || !voters.includes(+seat)) throw new Error('座位没有投票权');
     if (target === null && abstain) continue;
     if (!targets.includes(target)) throw new Error('投票目标无效');
     counts[target]++;

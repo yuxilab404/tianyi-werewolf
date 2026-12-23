@@ -1,3 +1,4 @@
+import { boardSize } from './board.mjs';
 import { analyzeBallot, directWins } from './consequences.mjs';
 
 // 调整策略参数时同步更换版本，以便按行动时版本复核。
@@ -132,9 +133,10 @@ export function evaluateCandidates(view, predictions, estimates, ballotTargets, 
   });
 }
 
-export function rankCandidates(candidates, { selfSeat, day }) {
+export function rankCandidates(candidates, { selfSeat, day, counts }) {
   // 同分时按天数和本席轮换次序，输入顺序不影响结果。阈值相等时保留技能。
-  const order = t => t == null ? -1 : (t + 16 - selfSeat - day % 8) % 8;
+  const size = boardSize(counts);
+  const order = t => t == null ? -1 : (t + 2 * size - selfSeat - day % size) % size;
   return candidates.toSorted((a, b) => b.score - a.score || order(a.target) - order(b.target) ||
     (a.actionType < b.actionType ? -1 : a.actionType > b.actionType ? 1 : 0));
 }
