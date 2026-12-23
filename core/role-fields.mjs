@@ -42,16 +42,26 @@ function respond({ rivalRole, rivals, response, contrary }) {
       case 'suspect': parts.push(`${by}怀疑我。我不同意，请核对我的发言和票型。`); break;
       case 'vote': parts.push(`${by}说要投我。我不同意，请核对我前后表态。`); break;
       case 'lean': parts.push(`${by}倾向投我，我不同意这个判断。`); break;
-      case 'address': {
-        const b = response.ballot;
-        const answer = b ? `第${b.day}天${b.round === 2 ? '复投' : '首投'}我${b.target ? '投了' + b.target + '号' : '弃票'}。`
-          : '还没有可核对的本席投票记录。';
-        parts.push(`回应${by}，${answer}`);
-        break;
-      }
     }
   }
   return parts.join('');
+}
+
+// 在获准的栏目中标明答复对象。保留未加称呼的版本，不挤掉短上限内的查验和定票。
+export function addressAnswer({ response, goal }, fields) {
+  if (response?.kind !== 'address' || goal === 'explain-vote') return fields;
+  const { actor, topic, ballot } = response;
+  const key = { identity: '身份声明', checks: '查验结果', plan: fields.当前判断 ? '当前判断' : '行动计划' }[topic];
+  const texts = fields[key];
+  if (Array.isArray(texts)) return { ...fields, [key]: [`回应${actor}号。${texts[0]}`, ...texts] };
+  let answer;
+  if (topic === 'identity') answer = '我暂不公开具体身份。';
+  else if (topic === 'checks') answer = '我没有可以公开的查验结果。';
+  else if (topic === 'ballot') {
+    answer = ballot ? `第${ballot.day}天${ballot.round === 2 ? '复投' : '首投'}我${ballot.target ? '投了' + ballot.target + '号' : '弃票'}。`
+      : '还没有可核对的本席投票记录。';
+  }
+  return answer ? { ...fields, 回应质疑: (fields.回应质疑 ?? '') + `回应${actor}号，${answer}` } : fields;
 }
 
 export function roleFields(plan, limit, action) {

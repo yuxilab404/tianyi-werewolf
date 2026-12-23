@@ -1,5 +1,5 @@
 import { disclosure } from './disclosure.mjs';
-import { roleFields } from './role-fields.mjs';
+import { roleFields, addressAnswer } from './role-fields.mjs';
 import { confirmedChange, correctionText, reasonText, wolfStatus } from './commitments.mjs';
 import { boardSize } from './board.mjs';
 import { speechTokens } from './seat-text.mjs';
@@ -129,7 +129,27 @@ function voteOutlook(target, { announced, tentative }, sources, { alive, selfSea
   return { actor, tied: result.leaders.length > 1 };
 }
 
-// 优先回应对本席的直接查杀、怀疑和票向。称呼只用来确定听众，不猜测问题的含义。
+// 只处理句首写明受话人的直接提问。问题只选择已有栏目，不能授权亮牌或增加事实。
+function addressedQuestion(text, view, ballots) {
+  const [seat, suffix] = speechTokens(text, boardSize(view.counts));
+  if (seat?.target !== view.selfSeat || suffix?.c !== '号') return;
+  const body = text.slice(suffix.end).normalize('NFKC').replace(/[^\S\n\r]/gu, '');
+  const question = body.match(/^(?:[,:]|(?=你))([^。!?"'“”‘’「」『』\n\r]+)\?/)?.[1];
+  const verb = question?.match(/(投|票)|(验|金水|查杀)|身份|预言家|猎人|女巫|守卫|平民|村民|狼人/);
+  if (!verb || /[号我他她]/.test(question.slice(0, verb.index))) return;
+  if (!verb[1]) return { topic: verb[2] ? 'checks' : 'identity' };
+  const day = /昨天|昨日/.test(question) ? view.day - 1 : /今天|今日/.test(question) ? view.day : null;
+  const round = question.includes('首投') ? 1 : question.includes('复投') ? 2 : null;
+  const past = /昨天|昨日|上(?:一)?轮|上次|投(?:给)?了|投过|弃了|刚才/.test(question);
+  if (!past && (!round && !question.includes('改票') || /打算|会|准备|计划/.test(question))) {
+    return { topic: 'plan' };
+  }
+  const ballot = ballots.findLast(b => b.actor === view.selfSeat && (day === null || b.day === day)
+    && (!round || b.round === round));
+  return { topic: 'ballot', ...(ballot && { ballot }) };
+}
+
+// 优先回应对本席的直接查杀、怀疑和票向。
 function responseTo(view, evidence) {
   const { day, selfSeat } = view;
   for (const kind of ['checkWolf', 'suspect', 'vote']) {
@@ -142,11 +162,8 @@ function responseTo(view, evidence) {
   for (let index = evidence.events.length - 1; index >= 0; index--) {
     const e = evidence.events[index];
     if (e.type !== 'speech' || e.day !== day || e.seat === selfSeat || !/[?？]/.test(e.text)) continue;
-    const [seat, suffix, separator] = speechTokens(e.text, boardSize(view.counts));
-    if (seat?.target === selfSeat && suffix?.c === '号' && separator?.c === ',') {
-      const ballot = evidence.ballots.findLast(b => b.actor === selfSeat);
-      return { actor: e.seat, kind: 'address', eventIndex: evidence.eventIndices[index], ...(ballot && { ballot }) };
-    }
+    const question = addressedQuestion(e.text, view, evidence.ballots);
+    if (question) return { actor: e.seat, kind: 'address', eventIndex: evidence.eventIndices[index], ...question };
   }
 }
 
@@ -232,7 +249,8 @@ function publicFields(plan, limit) {
   }
   const required = requiredFields(plan);
   const action = required.includes('行动计划') ? fields.行动计划 : undefined;
-  return { fields: { ...roleFields(plan, limit, action), ...fields }, required };
+  const approved = { ...roleFields(plan, limit, action), ...fields };
+  return { fields: addressAnswer(plan, approved), required };
 }
 
 export function planSpeech(view, chosen, evidence, checks = [], change, sources = {}) {
