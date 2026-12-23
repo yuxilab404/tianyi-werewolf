@@ -1,0 +1,104 @@
+// 分类器只接触一段公开发言。模型输出一律作为估计，不能创建平台事实。
+import { isSeatNumber } from './board.mjs';
+
+const types = { good: 'checkGood', wolf: 'checkWolf', save: 'save', poison: 'poison',
+  suspect: 'suspect', trust: 'trust' };
+const modifiers = new Set(['conditional', 'reported', 'denied', 'withdraw']);
+const intents = new Set(['vote', 'lean']);
+const roles = new Set(['SEER', 'WITCH', 'HUNTER', 'VILLAGER', 'WOLF']);
+
+function verify(ok) {
+  if (!ok) throw new Error('INVALID_SEMANTIC_RESULT');
+}
+
+function attributed(match, speaker, size) {
+  const { kind, target, owners = [], owner } = match;
+  const valid = n => kind === 'reported' && isSeatNumber(n, size) && n !== speaker;
+  verify(Array.isArray(owners));
+  const actors = new Set();
+  if (owner != null) {
+    verify(valid(owner));
+    actors.add(owner);
+  }
+  for (const pair of owners) {
+    verify(Array.isArray(pair) && pair.length === 2 && valid(pair[0]) && pair[1] === target);
+    actors.add(pair[0]);
+  }
+  return actors;
+}
+
+// 一次事件中的重复提及合并。同一目标的相反立场和查验、多个身份或票向不能因遍历顺序定案。
+function group(kind, target) {
+  if (roles.has(kind)) return 'claim';
+  if (intents.has(kind)) return 'intent';
+  if (kind === 'good' || kind === 'wolf') return 'check-' + target;
+  if (kind === 'suspect' || kind === 'trust') return 'stance-' + target;
+  return kind + '-' + target;
+}
+
+function observations(matches, { seat, text, lastWord }, size) {
+  verify(Array.isArray(matches) && isSeatNumber(seat, size) && typeof text === 'string');
+  const distinct = new Map();
+  const groups = new Map();
+  const limited = new Set();
+  for (const m of matches) {
+    verify(m && typeof m.kind === 'string');
+    const { kind, target, anchor, score } = m;
+    const vote = modifiers.has(kind) || intents.has(kind);
+    const claim = roles.has(kind);
+    verify(Number.isFinite(score) && Array.isArray(anchor) && anchor.length === 2 &&
+      anchor.every(Number.isSafeInteger) && anchor[0] >= 0 && anchor[0] < anchor[1] && anchor[1] <= text.length &&
+      (claim ? target === 0 : isSeatNumber(target, size) && (vote || Object.hasOwn(types, kind))));
+    const actors = attributed(m, seat, size);
+    if (lastWord && vote || target === seat && (kind === 'suspect' || kind === 'trust')) continue;
+    if (modifiers.has(kind)) limited.add(target);
+    const key = kind + '-' + target;
+    const existing = distinct.get(key);
+    if (existing) {
+      for (const s of actors) existing.actors.add(s);
+      continue;
+    }
+    const slot = group(kind, target);
+    groups.set(slot, (groups.get(slot) ?? 0) + 1);
+    distinct.set(key, { kind, target, anchor, score, actors, slot });
+  }
+  return [...distinct.values()].map(m => ({
+    ...m, conflict: groups.get(m.slot) > 1 || intents.has(m.kind) && limited.has(m.target),
+  }));
+}
+
+export function interpretEstimates(events, classify, size) {
+  verify(classify.boardSize === undefined || classify.boardSize === size);
+  const statements = [];
+  const claims = {};
+  for (const [eventIndex, event] of events.entries()) {
+    if (event.type !== 'speech') continue;
+    const { seat, text, day, round, lastWord = false } = event;
+    const matches = classify({ seat, text, lastWord });
+    for (const item of observations(matches, event, size)) {
+      const { kind: label, target, anchor, score, conflict } = item;
+      const kind = roles.has(label) ? 'claim' : types[label] ?? 'vote';
+      const result = { speaker: seat, actor: seat, day, eventIndex, kind, mode: 'uncertain',
+        target: target || null, estimate: { label, score, anchor: [...anchor] } };
+      if (round != null) result.round = round;
+      if (conflict) result.estimate.conflict = true;
+      if (kind === 'claim') {
+        result.role = label;
+        if (conflict) delete claims[seat];
+        else claims[seat] = label;
+      } else if (modifiers.has(label)) {
+        result.mode = label;
+        if (label === 'reported') {
+          const owners = [...item.actors].sort((a, b) => a - b);
+          result.actor = owners.length === 1 ? owners[0] : null;
+          result.estimate.owners = owners;
+        }
+        if (label === 'withdraw') result.scope = 'vote';
+      } else if (kind === 'vote' && !conflict) {
+        result.tentative = true;
+      }
+      statements.push(result);
+    }
+  }
+  return { statements, claims };
+}

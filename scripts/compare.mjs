@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { loadPlayer } from '../adapters/dsh/local-model.mjs';
 import { compareDatabases } from '../evaluation/compare.mjs';
 
 function argumentsOf(args) {
@@ -13,12 +14,15 @@ function argumentsOf(args) {
   return { paths, holdout };
 }
 
-const safeErrors = new Set(['INVALID_ARGUMENTS', 'INVALID_HOLDOUT', 'MISSING_DATABASE',
+const safeErrors = new Set(['INVALID_ARGUMENTS', 'INVALID_SEMANTIC_MODEL', 'SEMANTIC_CONFIG', 'INVALID_HOLDOUT', 'MISSING_DATABASE', 'MIXED_BOARDS', 'UNSUPPORTED_BOARD',
   'DATABASE_READ_FAILED', 'INVALID_RECORD', 'CONFLICTING_RECORD', 'CONFLICTING_GAME_ID', 'INVALID_CORRECTION']);
 
 try {
   const { paths, holdout } = argumentsOf(process.argv.slice(2));
-  console.log(JSON.stringify(compareDatabases(paths, { holdout }), null, 2));
+  const player = loadPlayer(process.env);
+  const results = compareDatabases(paths, { holdout, decideFn: player.decide });
+  if (player.versions.semanticVersion) results.versions = player.versions;
+  console.log(JSON.stringify(results, null, 2));
 } catch (error) {
   // SQLite、JSON 及算法异常可能包含私有输入或本机路径。命令行只输出固定错误码。
   console.error(JSON.stringify({ error: safeErrors.has(error?.message) ? error.message : 'COMPARE_FAILED' }));

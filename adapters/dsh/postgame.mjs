@@ -1,3 +1,4 @@
+import { eightSeats, standardEight as standard, isSeatKey } from "../../core/board.mjs";
 import { sameSet as same } from "./contract.mjs";
 import { renderFields } from "../../core/speech.mjs";
 
@@ -5,7 +6,6 @@ const roles = new Map([
   ["平民", "VILLAGER"], ["村民", "VILLAGER"], ["狼人", "WOLF"], ["预言家", "SEER"],
   ["女巫", "WITCH"], ["猎人", "HUNTER"],
 ]);
-const standard = { WOLF: 2, SEER: 1, WITCH: 1, HUNTER: 1, VILLAGER: 3 };
 
 function check(ok, code = "postgame-format") {
   if (!ok) throw new Error(code);
@@ -88,7 +88,7 @@ function roster(block, review) {
       ? [cells[0], null, ...cells.slice(1)] : cells;
     const seat = Number(num);
     const role = roles.get(title);
-    check(/^[1-8]$/.test(num) && role && !players.has(seat), "postgame-seat");
+    check(isSeatKey(num, eightSeats.length) && role && !players.has(seat), "postgame-seat");
     const camp = team(role);
     check(side === (camp === "GOOD" ? "好人阵营" : "狼人阵营") || side === camp + "_TEAM");
     if (review) {
@@ -99,7 +99,7 @@ function roster(block, review) {
     }
     players.set(seat, { seat, role, camp, id, name: nameText(name), used: review ? Number(result) : 0 });
   }
-  check(players.size === 8, "postgame-roster");
+  check(players.size === eightSeats.length, "postgame-roster");
   check(Object.entries(standard).every(([role, count]) =>
     [...players.values()].filter(player => player.role === role).length === count), "postgame-roster");
   return players;
@@ -128,14 +128,14 @@ function revealedPlayers(report, required) {
 }
 
 function briefPlayers(brief) {
-  check(brief && Object.hasOwn(standard, brief.role) && /^[1-8]$/.test(String(brief.selfSeat)) &&
+  check(brief && Object.hasOwn(standard, brief.role) && eightSeats.includes(brief.selfSeat) &&
     Number.isInteger(brief.selfSeat) && shape(brief.counts, Object.keys(standard)) &&
     Object.entries(standard).every(([key, n]) => brief.counts[key] === n) &&
-    shape(brief.roster, Array.from({ length: 8 }, (_, i) => String(i + 1))) &&
+    shape(brief.roster, eightSeats.map(String)) &&
     Object.values(brief.roster).every(id => typeof id === "string" && /^\d+$/.test(id)) &&
-    new Set(Object.values(brief.roster)).size === 8 && Array.isArray(brief.teammates) &&
+    new Set(Object.values(brief.roster)).size === eightSeats.length && Array.isArray(brief.teammates) &&
     brief.teammates.length === Number(brief.role === "WOLF") &&
-    brief.teammates.every(seat => Number.isInteger(seat) && seat >= 1 && seat <= 8 && seat !== brief.selfSeat), "postgame-brief");
+    brief.teammates.every(seat => eightSeats.includes(seat) && seat !== brief.selfSeat), "postgame-brief");
   return new Map(Object.entries(brief.roster).map(([num, id]) => {
     const seat = Number(num);
     const role = seat === brief.selfSeat ? brief.role : brief.teammates.includes(seat) ? "WOLF" : null;
@@ -294,7 +294,7 @@ function checkPartialRoster(players) {
   const known = [...players.values()];
   check(Object.entries(standard).every(([role, count]) => known.filter(p => p.role === role).length <= count) &&
     known.filter(p => p.camp === "WOLF").length <= standard.WOLF &&
-    known.filter(p => p.camp === "GOOD").length <= 8 - standard.WOLF, "postgame-roster");
+    known.filter(p => p.camp === "GOOD").length <= eightSeats.length - standard.WOLF, "postgame-roster");
 }
 
 function mvp(text, brief) {

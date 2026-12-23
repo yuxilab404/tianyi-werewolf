@@ -13,9 +13,19 @@ node scripts/soak.mjs --seconds 86400 --interval-seconds 3 --progress-seconds 60
 
 [scoring.mjs](scoring.mjs) 的 `replayPoints(records, decideFn)` 按原先顺序重建单局各决策点，只给替换算法当时可见的信息和先前的原局决定。`scorePoints(points, { roles, votes })` 对照独立的揭晓身份与实际票型。票型用 `day、round、seat、target` 关联。主动弃票的目标填 `null`，超时与未揭晓的记录不补成弃票。按决策点和座位统计已核实数、预测覆盖率、命中率与身份估计的 Brier 分数。
 
+## 核对发言理解
+
+使用[训练输入格式](../training/README.md)，每次评测一种板型。用 `8` 或 `12` 指明开局人数。默认只评规则，按[模型配置](../adapters/dsh/README.md)设置模型文件与摘要后，另报同一批样例的模型结果。
+
+```bash
+node scripts/score-speech.mjs 8 "$PRIVATE/validation.json"
+```
+
+分类器只接收发言席号、正文和遗言标记。输出只含汇总。按每条发言的目标席或声明身份去重。`micro` 合并各类命中、误报和漏报。`either` 另算混合票意，`owner` 另算转述来源和目标的有序对。分母为零时相应指标为 `null`。`falseFirm.combined` 统计将转述或条件误判为本人定票的目标数，同段同一目标只算一次。模型分数不直接解释成置信概率。
+
 ## 对照两个版本
 
-在私有环境中使用一份或多份本席数据库，文件以只读模式打开。先留存有明确时间和结算编号的完整牌局。例如将最后两成留作时间对照。
+在私有环境中使用一份或多份本席数据库，文件以只读模式打开。不同角色配置分开运行，混合输入会返回 `MIXED_BOARDS`。先留存有明确时间和结算编号的完整牌局。例如将最后两成留作时间对照。
 
 ```bash
 node scripts/compare.mjs --holdout 0.2 /path/to/decisions.sqlite

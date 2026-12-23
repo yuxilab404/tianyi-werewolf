@@ -1,3 +1,4 @@
+import { eightSeats } from '../../core/board.mjs';
 // 只接受已经实现的参数形状。任务中的示例、玩家的引文都不能增添动作。
 export function check(condition, code) {
   if (!condition) throw new Error(code);
@@ -14,7 +15,7 @@ export function sameSet(a, b) {
     new Set(a).size === a.length && new Set(b).size === b.length && a.every(v => b.includes(v));
 }
 
-export const isSeat = n => Number.isInteger(n) && n >= 1 && n <= 8;
+export const isSeat = n => eightSeats.includes(n);
 const targeted = new Set(['WOLF_KILL', 'WITCH_SAVE', 'WITCH_POISON', 'SEER_CHECK', 'HUNTER_SHOOT', 'DAY_VOTE']);
 const phases = {
   夜狼人行动: ['WOLF_KILL'],

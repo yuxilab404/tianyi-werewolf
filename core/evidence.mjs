@@ -1,3 +1,5 @@
+import { boardSize } from './board.mjs';
+import { interpretEstimates } from './understanding.mjs';
 import { interpret } from './language.mjs';
 
 // 过滤和去重时保留 view.events 的下标。票型按天、轮次和投票人唯一。
@@ -22,10 +24,11 @@ function visibleEvents({ events, day, round }) {
   return { visible, indices };
 }
 
-export function readTable(view) {
+export function readTable(view, classify) {
   const { day, selfSeat, round } = view;
   const { visible: events, indices } = visibleEvents(view);
-  const parsed = interpret(events);
+  const size = boardSize(view.counts);
+  const parsed = classify ? interpretEstimates(events, classify, size) : interpret(events, size);
   // 原话留在视图，结构化审计只保留出处。转述和假设可复核，不更新当事人状态。
   const statements = parsed.statements.map(({ source, eventIndex, ...rest }) =>
     ({ ...rest, eventIndex: indices[eventIndex] }));
@@ -67,8 +70,10 @@ export function readTable(view) {
     while (statements[cursor]?.eventIndex === eventIndex) {
       const s = statements[cursor++];
       const { kind, target, mode, tentative } = s;
-      if (actor !== s.actor || mode !== 'direct' && mode !== 'denied' && !tentative) continue;
+      if (s.estimate?.conflict || actor !== s.actor || mode !== 'direct' && mode !== 'denied' && !tentative &&
+          !(s.estimate && (kind !== 'vote' || s.scope === 'vote'))) continue;
       const item = { actor, target, kind, eventIndex, day: e.day };
+      if (s.estimate) item.estimate = s.estimate;
       const position = positions.get(actor);
       if (s.scope === 'claim' || kind === 'claim' && mode === 'denied' && s.role === 'SEER') {
         for (const [key, check] of checks) if (check.actor === actor) checks.delete(key);

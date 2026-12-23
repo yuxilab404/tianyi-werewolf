@@ -1,7 +1,6 @@
 // 仅适用于两狼、预女猎、三民的八人局。固定按座位和角色顺序遍历。
-const board = { WOLF: 2, SEER: 1, WITCH: 1, HUNTER: 1, VILLAGER: 3 };
+import { standardEight as board, eightSeats as seats } from './board.mjs';
 const roles = Object.keys(board);
-const seats = Array.from({ length: 8 }, (_, i) => i + 1);
 
 function checkSeat(seat) {
   if (!seats.includes(seat)) throw new Error('座位不在八人名单');

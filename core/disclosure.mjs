@@ -1,8 +1,10 @@
+import { boardSize, isSeatNumber } from './board.mjs';
 // 限定披露的窗口和用途，只投影获选的一次结果，不把查验记录交给渲染器。
-export function selectReport({ day, role, selfSeat, alive }, { actionType, defense }, checks) {
+export function selectReport({ day, role, selfSeat, alive, counts }, { actionType, defense }, checks) {
   if (role !== 'SEER' || !['DAY_SPEAK', 'LAST_WORD'].includes(actionType)) return;
+  const size = boardSize(counts);
   const visible = checks.filter(c => Number.isSafeInteger(c.day) && c.day > 0 && c.day <= day &&
-    Number.isInteger(c.seat) && c.seat >= 1 && c.seat <= 8 && c.seat !== selfSeat &&
+    isSeatNumber(c.seat, size) && c.seat !== selfSeat &&
     typeof c.wolf === 'boolean');
   if (!visible.length) return;
   const hit = visible.findLast(c => c.wolf && alive.includes(c.seat));

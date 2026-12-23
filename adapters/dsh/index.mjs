@@ -1,4 +1,5 @@
 import { LlmAdapter } from '@deepseek-ai/dsh-llm';
+import { loadPlayer } from './local-model.mjs';
 import { previousUserText } from './input.mjs';
 import { probeReply } from './probe.mjs';
 import { currentInput, isReadyProbe, playTask } from './player.mjs';
@@ -7,6 +8,8 @@ export const name = 'tianyi';
 export const inject = ['llm'];
 
 class LocalPlayer extends LlmAdapter {
+  #player = loadPlayer(process.env);
+
   providerInfo(id) { return { id, name: 'TianYi' }; }
 
   async listModels(provider) {
@@ -24,7 +27,7 @@ class LocalPlayer extends LlmAdapter {
         if (isReadyProbe(input)) text = 'OK';
         else {
           if (!/^\d+$/.test(process.env.TIANYI_AGENT_ID ?? '')) throw new Error('AGENT_REQUIRED');
-          const action = playTask({ directory: process.env.TIANYI_STATE_DIR, sessionId, signal,
+          const action = playTask({ player: this.#player, directory: process.env.TIANYI_STATE_DIR, sessionId, signal,
             text: input, agentId: process.env.TIANYI_AGENT_ID,
             previousText: input.startsWith('上次输出未通过校验') ? previousUserText(messages) : undefined });
           if (action) text = JSON.stringify(action);

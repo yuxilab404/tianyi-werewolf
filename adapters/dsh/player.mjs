@@ -4,7 +4,7 @@ import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { readCorrection, retryTask } from './retry.mjs';
-import { decide, versions } from '../../core/engine.mjs';
+import { rules } from './local-model.mjs';
 import { check, validateAction } from './contract.mjs';
 import { parseTask } from './task.mjs';
 import { postgame } from './postgame.mjs';
@@ -45,7 +45,7 @@ function isLate(previous, current) {
 }
 
 // 一次事务锁定同席的读取、决定和去重。调用者拿到 JSON 前必须已提交事务。
-function respond(db, session, input, agentId, now, signal, previousText) {
+function respond(db, session, input, agentId, now, signal, previousText, { decide, versions }) {
   const rows = db.prepare('SELECT kind, data FROM decisions WHERE session = ? ORDER BY id').all(session)
     .map(row => ({ kind: row.kind, ...JSON.parse(row.data) }));
   const brief = rows[0]?.brief;
@@ -127,7 +127,7 @@ function respond(db, session, input, agentId, now, signal, previousText) {
   return { action: record.action };
 }
 
-export function playTask({ directory, sessionId, text, agentId, now = Date.now, signal, previousText }) {
+export function playTask({ directory, sessionId, text, agentId, now = Date.now, signal, previousText, player = rules }) {
   check(typeof directory === 'string' && isAbsolute(directory), 'STATE_DIR_REQUIRED');
   check(typeof sessionId === 'string' && sessionId.length > 0, 'NO_SESSION');
   check(typeof text === 'string', 'NOT_TEXT');
@@ -138,7 +138,7 @@ export function playTask({ directory, sessionId, text, agentId, now = Date.now, 
     db.exec('PRAGMA busy_timeout=3000; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS decisions (' +
       'id INTEGER PRIMARY KEY, session TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, UNIQUE(session,kind));' +
       'BEGIN IMMEDIATE');
-    const result = respond(db, digest(sessionId), text.replaceAll('\r\n', '\n').trim(), agentId, now, signal, previousText);
+    const result = respond(db, digest(sessionId), text.replaceAll('\r\n', '\n').trim(), agentId, now, signal, previousText, player);
     db.exec('COMMIT');
     if (result?.error) throw result.error;
     return result?.action ?? null;
