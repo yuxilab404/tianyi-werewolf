@@ -42,9 +42,11 @@ test('追问和自辩不算投票承诺，已有承诺的目标被移除才解�
   const plan = planSpeech(view, day, table, [], null, {
     estimate(seat) { assert.equal(seat, 4); return { certain: { wolf: null } }; },
   });
-  assert.match(speak(plan), /4号.*投2号.*投了7号.*【行动计划】我投4号。.*【改票条件】.*【追问】/);
-  assert.equal(plan.committed, true);
-  assert.match(speak(follow(plan)), /4号已不在候选里.*我投3号/);
+  assert.match(speak(plan), /倾向投4号.*4号.*投2号.*投了7号.*【改票条件】/);
+  assert.equal(plan.committed, false);
+  const pledged = planSpeech({ ...view, role: 'SEER' }, day, table, [{ day: 1, seat: 4, wolf: true }]);
+  assert.equal(pledged.committed, true);
+  assert.match(speak(follow(pledged)), /4号已不在候选里.*我投3号/);
   const defense = planSpeech({ ...view, pk: true }, day, table, [], null, unused);
   assert.equal(defense.audience, 'voters');
   assert.doesNotMatch(speak(defense), /我投4号/);
@@ -52,7 +54,7 @@ test('追问和自辩不算投票承诺，已有承诺的目标被移除才解�
     estimate: () => ({ certain: { wolf: false }, wolf: 1 }),
   });
   assert.match(speak(probe), /还没定票/);
-  for (const pending of [probe, defense]) {
+  for (const pending of [plan, probe, defense]) {
     assert.equal(change(pending).wasProbe, true);
     assert.doesNotMatch(speak(follow(pending)), /重新评估|候选/);
   }
@@ -83,7 +85,7 @@ test('只查询与本票相关的发言者，预测与后果保持条件语气',
   assert.doesNotMatch(speak(without), /领先/);
 });
 
-test('预言家只主动披露获选的那次查验，投票理由和其他身份不复用结果', () => {
+test('预言家按夜披露确认的结果，重复、未来和其他身份的查验不作新增', () => {
   const state = { ...view, day: 2, role: 'SEER', privateInfo: unused };
   const good = { day: 1, seat: 6, wolf: false };
   const hit = { day: 2, seat: 4, wolf: true };
@@ -92,17 +94,18 @@ test('预言家只主动披露获选的那次查验，投票理由和其他身�
   const report = planSpeech(state, day, table, checks, null, unused);
   assert.deepEqual(report.report, hit);
   assert.doesNotMatch(JSON.stringify(report), /私密信息/);
-  assert.match(speak(report), /^【身份声明】我是预言家。我第2晚验4号是狼。.*我投4号/);
-  assert.doesNotMatch(speak(report), /6号|7号/);
+  assert.match(speak(report), /^【身份声明】我是预言家。【查验结果】我第1晚验6号是好人。我第2晚验4号是狼。.*我投4号/);
+  assert.doesNotMatch(speak(report), /7号/);
+  assert.deepEqual(planSpeech(state, day, table, [good, good]).reports, [good]);
   for (const plan of [
-    planSpeech(state, day, table, [good, good]),
     planSpeech(state, vote, table, unused),
     planSpeech(view, day, table, unused),
-  ]) assert.doesNotMatch(speak(plan), /预言家|查杀|金水|验|身份声明/);
+  ]) assert.doesNotMatch(speak(plan), /预言家|查杀|金水|验/);
   assert.throws(() => planSpeech(state, day, table, [hit, { ...hit, wolf: false }]), /冲突/);
   const last = planSpeech({ ...state, alive: alive.slice(1) }, { actionType: 'LAST_WORD', target: 4 }, table, [good]);
   assert.equal(last.audience, 'survivors');
-  assert.match(speak(last), /验6号是好人。.*建议.*4号/);
+  assert.match(speak(last), /验6号是好人。.*建议/);
+  assert.doesNotMatch(speak(last), /4号/);
   assert.doesNotMatch(speak(last), /我投|我会投|改票条件/);
 });
 

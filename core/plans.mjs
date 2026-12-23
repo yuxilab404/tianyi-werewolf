@@ -1,33 +1,17 @@
-import { selectReport } from './disclosure.mjs';
+import { disclosure } from './disclosure.mjs';
+import { roleFields } from './role-fields.mjs';
+import { confirmedChange, correctionText, reasonText, wolfStatus } from './commitments.mjs';
+import { boardSize } from './board.mjs';
+import { speechTokens } from './seat-text.mjs';
 
-function wolfStatus(estimate) {
-  if (estimate?.certain) return estimate.certain.wolf;
-  return estimate?.wolf === 0 ? false : estimate?.wolf === 1 ? true : null;
-}
-
-export function reviewPlan(view, target, ballotTargets, estimates) {
-  const before = view.prior?.findLast(p => p.day === view.day &&
-    ['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN'].includes(p.action.actionType));
-  const previous = before?.audit?.plan;
-  const from = before?.action.actionType === 'DAY_SPEAK' ? previous?.target : before?.action.actionData?.targetSeat;
-  if (!from || from === target) return null;
-  const wasProbe = Boolean(previous?.probe || previous?.defense || previous?.committed === false);
-  const priorWolf = before.audit?.wolfProbabilities?.[from];
-  let reason;
-  if (!ballotTargets.includes(from)) reason = 'candidate-removed';
-  else if (view.role !== 'WOLF' && wolfStatus(estimates[from]) === false) reason = 'known-good';
-  else if (view.role !== 'WOLF' && target && wolfStatus(estimates[target]) === true) reason = 'known-wolf';
-  else if (priorWolf != null && priorWolf !== estimates[from]?.wolf) reason = 'evidence-updated';
-  else reason = 'vote-shift';
-  return { from, to: target, reason, wasProbe };
-}
+export { reviewPlan } from './commitments.mjs';
 
 // 先决定这段话的接收者和任务，再选取该任务需要的证据。
 function purpose({ role, pk }, actionType) {
   switch (actionType) {
     case 'LAST_WORD': return { audience: 'survivors', goal: 'advise' };
     case 'DAY_VOTE':
-    case 'DAY_VOTE_ABSTAIN': return { audience: 'table', goal: 'explain-vote' };
+    case 'DAY_VOTE_ABSTAIN': return { audience: 'self', goal: 'explain-vote' };
     case 'DAY_SPEAK':
       if (pk) return { audience: 'voters', goal: 'defend' };
       return { audience: 'table', goal: role === 'SEER' ? 'review-check' : 'assess' };
@@ -57,6 +41,8 @@ function publicPoint(target, evidence, alive) {
   if (evidence.tentative?.[target]) return { kind: 'lean', other: evidence.tentative[target] };
   const ballot = evidence.ballots.findLast(b => b.actor === target && b.target);
   if (ballot) return { kind: 'ballot', day: ballot.day, to: ballot.target };
+  const stance = evidence.signals.findLast(s => s.target === target && ['suspect', 'vote'].includes(s.kind));
+  if (stance) return { kind: 'pressure', by: stance.actor, position: stance.kind, eventIndex: stance.eventIndex };
   if (alive.length <= 4) return { kind: 'endgame' };
   return { kind: 'question' };
 }
@@ -126,6 +112,8 @@ function publicBasis(point, target, self) {
       return `${target}号怀疑${name(point.other)}。`;
     case 'ballot':
       return `第${point.day}天${target}号投给了${name(point.to)}。`;
+    case 'pressure':
+      return `${point.by}号${point.position === 'vote' ? '说要投' : '怀疑'}${target}号，这只是他的表态。`;
     case 'endgame':
       return '存活人数已经不多，一票就可能改变结果。';
   }
@@ -141,57 +129,108 @@ function voteOutlook(target, { announced, tentative }, sources, { alive, selfSea
   return { actor, tied: result.leaders.length > 1 };
 }
 
-function publicFields(plan) {
-  const { self, report, target, probe, reconsider, defense, point, actionType, outlook } = plan;
-  const fields = {};
+// 优先回应对本席的直接查杀、怀疑和票向。称呼只用来确定听众，不猜测问题的含义。
+function responseTo(view, evidence) {
+  const { day, selfSeat } = view;
+  for (const kind of ['checkWolf', 'suspect', 'vote']) {
+    const issue = evidence.signals?.findLast(s => s.target === selfSeat && s.day === day && s.kind === kind);
+    if (issue) return { actor: issue.actor, kind, eventIndex: issue.eventIndex };
+  }
+  const lean = Object.keys(evidence.tentative ?? {}).map(Number)
+    .find(actor => actor !== selfSeat && evidence.tentative[actor] === selfSeat);
+  if (lean) return { actor: lean, kind: 'lean' };
+  for (let index = evidence.events.length - 1; index >= 0; index--) {
+    const e = evidence.events[index];
+    if (e.type !== 'speech' || e.day !== day || e.seat === selfSeat || !/[?？]/.test(e.text)) continue;
+    const [seat, suffix, separator] = speechTokens(e.text, boardSize(view.counts));
+    if (seat?.target === selfSeat && suffix?.c === '号' && separator?.c === ',') {
+      const ballot = evidence.ballots.findLast(b => b.actor === selfSeat);
+      return { actor: e.seat, kind: 'address', eventIndex: evidence.eventIndices[index], ...(ballot && { ballot }) };
+    }
+  }
+}
+
+function requiredFields(plan) {
+  if (plan.goal === 'explain-vote') return ['行动计划'];
+  const required = [];
+  if (plan.identity && plan.identity !== 'VILLAGER') required.push('身份声明');
+  if (plan.report) required.push('查验结果');
+  if (plan.potions) required.push('用药记录');
+  if (plan.guards) required.push('守护记录');
+  if (plan.committed || plan.defense || plan.actionType === 'LAST_WORD' && !required.length) {
+    required.push('行动计划');
+  } else if (!required.length) required.push('当前判断');
+  return required;
+}
+
+function ballotBasis(plan) {
+  const { target, self, point, outlook } = plan;
+  if (plan.actionType === 'DAY_VOTE_ABSTAIN') {
+    return plan.noTargets ? '本轮没有可投的候选人。' : '比较候选和弃票的出局风险后，我选择不投。';
+  }
+  if (target === self) return '在本轮允许的选项中，我选择自票。';
+  if (plan.checkedWolf) return `我的查验已确认${target}号是狼。`;
+  if (outlook) {
+    const state = outlook.tied ? '可能并列领先' : '可能领先';
+    return `若${outlook.actor}号按表态投${target}号，加上我的票，${target}号${state}。`;
+  }
+  if (plan.rivals?.includes(target)) return '对方的身份声明与我的身份冲突。';
+  if (point?.kind === 'question') {
+    if (plan.tied) return '候选同分，没有能区分这些席位的依据，按席位轮序选择。';
+    return '按当前身份估计和票型比较了出局风险，结果仍有不确定性。';
+  }
+  return publicBasis(point, target, self);
+}
+
+function opposedBy(plan, seat) {
+  return plan.rivals?.includes(seat) || plan.response?.kind === 'checkWolf' && plan.response.actor === seat ||
+    plan.contrary?.actor === seat;
+}
+
+function publicFields(plan, limit) {
+  const { self, target, probe, reconsider, defense, point, actionType, correction } = plan;
+  const fields = roleFields(plan, limit);
   const last = actionType === 'LAST_WORD';
-  const speaking = actionType === 'DAY_SPEAK';
-  if (report) {
-    fields.身份声明 = [`我是预言家。我第${report.day}晚验${report.seat}号是${report.wolf ? '狼' : '好人'}。`,
-      `预言家，${report.seat}号${report.wolf ? '查杀' : '金水'}。`];
-  }
-  if (point?.kind === 'opening') {
-    fields.当前判断 = ['我还没定票。', '待定', '过'];
-    fields.行动计划 = '我会对照大家的发言和实际投票。';
-    fields.追问 = '请说出你最怀疑的对象和理由。';
-    return { fields, required: ['当前判断'] };
-  }
-  if (reconsider) {
-    const earlier = reconsider.from === self ? '我' : `${reconsider.from}号`;
-    fields.当前判断 = reconsider.removed ? `${earlier}已不在候选里。` : `我重新评估了之前对${earlier}的判断。`;
-  }
-  if (actionType === 'DAY_VOTE_ABSTAIN') {
-    fields.行动计划 = ['这轮我弃票。', '弃票', '弃'];
-  } else if (actionType === 'DAY_VOTE' && target === self) {
-    fields.行动计划 = ['这票给我自己。', '自票'];
-  } else if (!target || target === self) {
-    if (last) fields.行动计划 = ['建议大家核对票型后再决定。', '请对票'];
-    else if (defense) fields.行动计划 = ['请先复查上一轮投我的理由。', '请复查'];
-    else if (!report) fields.当前判断 = ['我还没定票。', '待定', '过'];
+  if (correction) fields.改票说明 = correctionText(correction, self);
+  if (plan.goal === 'explain-vote') {
+    if (reconsider) fields.改票说明 = reasonText(reconsider, self);
+    fields.判断依据 = ballotBasis(plan);
+    fields.行动计划 = actionType === 'DAY_VOTE_ABSTAIN' ? ['这轮我弃票。', '弃票', '弃'] :
+      target === self ? ['这票给我自己。', '自票'] : [`我投${target}号。`, `投${target}`];
   } else {
-    const basis = publicBasis(point, target, self);
-    if (basis) fields.判断依据 = basis;
-    if (last) fields.行动计划 = [`我建议大家重点看${target}号。`, `看${target}号`];
-    else if (defense) fields.行动计划 = [`请把我留下，这轮我建议出${target}号。`, `建议出${target}`];
-    else if (probe) fields.当前判断 = [`我想先核对${target}号的判断，还没定票。`, '还没定票。', '待定', '过'];
-    else fields.行动计划 = [`我投${target}号。`, `投${target}`];
-    if (speaking && !defense && !report?.wolf) {
-      const when = plan.alreadySpoke ? '下轮有机会请回答。' : '';
-      if (point.kind === 'switch' && !probe) {
+    const basis = target && target !== self && publicBasis(point, target, self);
+    const focused = plan.checkedWolf || opposedBy(plan, target);
+    if (basis && !(plan.response?.actor === target && point.kind === plan.response.kind) &&
+        !(plan.rivals && point.kind === 'rival')) fields.判断依据 = basis;
+    if (last) {
+      fields.行动计划 = target && target !== self && (basis || focused)
+        ? [`我建议大家重点看${target}号。`, `看${target}号`]
+        : ['建议大家核对票型后再决定。', '请对票'];
+    } else if (defense) {
+      fields.行动计划 = target && target !== self
+        ? [`请把我留下，这轮我建议出${target}号。`, `建议出${target}`]
+        : ['请先复查上一轮投我的理由。', '请复查'];
+    } else if (!probe) {
+      fields.行动计划 = [`我投${target}号。`, `投${target}`];
+      if (plan.otherHit) fields.改票条件 = '若另一名查杀更有机会出局，我会重新考虑合票。';
+    } else if (plan.lean) {
+      fields.当前判断 = [`我倾向投${target}号，尚未定票。`, `倾向${target}号`, '待定', '过'];
+      if (point.kind === 'switch') {
         fields.改票条件 = '如果有新证据能解释改票，我会重新考虑。';
-        fields.追问 = `${when}${target}号，哪句话让你改了主意？`;
-      } else if (probe) {
-        fields.追问 = `${when}${target}号，你最怀疑谁，哪条证据最重要？`;
+        if (!plan.alreadySpoke) fields.追问 = `${target}号，哪条信息让你改票？`;
+      } else if (plan.rivals?.includes(target)) {
+        fields.改票条件 = '若对方退水，我会重新评估。';
+      } else if (point.kind === 'accused' || focused) {
+        fields.改票条件 = '若查验说法被撤回或出现反证，我会重新评估。';
       }
-    }
-    if (outlook) {
-      const state = outlook.tied ? '可能并列领先' : '可能领先';
-      fields.判断依据 = `若${outlook.actor}号按表态投${target}号，加上我的票，${target}号${state}。`;
+    } else {
+      fields.当前判断 = ['我还没定票。', '待定', '过'];
+      if (plan.tied && !basis) fields.判断依据 = '现有信息不足以区分并列候选。';
+      fields.行动计划 = '我会对照大家的发言和实际投票。';
+      if (point?.kind === 'opening' && !plan.reports) fields.追问 = '请说出你最怀疑的对象和理由。';
     }
   }
-  const required = report ? ['身份声明'] : [];
-  if (plan.committed || !report) required.push(probe ? '当前判断' : '行动计划');
-  return { fields, required };
+  return { fields, required: requiredFields(plan) };
 }
 
 export function planSpeech(view, chosen, evidence, checks = [], change, sources = {}) {
@@ -202,14 +241,27 @@ export function planSpeech(view, chosen, evidence, checks = [], change, sources 
   }
   const { day, selfSeat, alive, role } = view;
   const speaking = actionType === 'DAY_SPEAK';
+  const ballot = intent.goal === 'explain-vote';
   const plan = { actionType, target, ...intent, self: selfSeat, defense: intent.goal === 'defend' };
-  if (change && !change.wasProbe && change.to === target) {
-    plan.reconsider = { from: change.from, removed: change.reason === 'candidate-removed' };
+  if (ballot && change && !change.wasProbe && change.to === target) {
+    plan.reconsider = { from: change.from, reason: change.reason };
   }
-  const report = selectReport(view, plan, checks);
-  if (report) plan.report = report;
-
-  const opening = speaking && !plan.defense && !report &&
+  if (!ballot) {
+    const correction = confirmedChange(view, evidence);
+    if (correction) plan.correction = correction;
+  }
+  const response = responseTo(view, evidence);
+  if (response) plan.response = response;
+  Object.assign(plan, disclosure(view, plan, evidence, checks));
+  if (plan.reports) {
+    const conflict = evidence.signals?.findLast(s => ['checkWolf', 'checkGood'].includes(s.kind) &&
+      plan.reports.some(c => c.seat === s.target && c.wolf !== (s.kind === 'checkWolf')));
+    if (conflict) plan.contrary = conflict;
+  }
+  if (plan.reports?.some(c => c.seat === target && c.wolf) ||
+      ballot && role === 'SEER' && target && Array.isArray(checks) &&
+      checks.some(c => c.seat === target && c.wolf === true && c.day >= 1 && c.day <= day)) plan.checkedWolf = true;
+  const opening = speaking && !plan.defense && !plan.reports &&
     !evidence.events.some(e => ['speech', 'vote', 'reveal'].includes(e.type));
   if (opening) {
     plan.point = { kind: 'opening' };
@@ -219,19 +271,22 @@ export function planSpeech(view, chosen, evidence, checks = [], change, sources 
     if (speaking) {
       plan.alreadySpoke = evidence.events.some(e => e.type === 'speech' && e.day === day && e.seat === target);
     }
-    if (actionType === 'DAY_VOTE' && plan.point.kind === 'question') {
+    if (Number.isFinite(chosen.score) && plan.point.kind === 'question' && sources.tied?.()) plan.tied = true;
+    if (actionType === 'DAY_VOTE' && ['question', 'pressure'].includes(plan.point.kind)) {
       const outlook = voteOutlook(target, evidence, sources, view);
       if (outlook) plan.outlook = outlook;
     }
   }
+  if (actionType === 'DAY_VOTE_ABSTAIN') plan.noTargets = !view.options.some(o => o.targets.length);
   if (speaking && !plan.defense) {
-    const hit = report?.wolf && report.seat === target;
     const knownWolf = plan.point?.kind === 'revealed' && plan.point.wolf;
-    const concern = !report && ['switch', 'accused', 'rival'].includes(plan.point?.kind);
-    const contradicted = concern && role !== 'WOLF' && wolfStatus(sources.estimate?.(target)) === false;
-    plan.probe = !(hit || knownWolf || concern && !contradicted);
+    plan.probe = !(plan.checkedWolf || knownWolf);
+    const other = plan.reports?.find(c => c.wolf && c.seat !== target && alive.includes(c.seat));
+    if (plan.checkedWolf && other) plan.otherHit = other.seat;
+    const concern = ['switch', 'accused', 'rival'].includes(plan.point?.kind);
+    if (plan.probe && (opposedBy(plan, target) || concern) && !(role !== 'WOLF' &&
+        wolfStatus(sources.estimate?.(target)) === false)) plan.lean = true;
   }
-  plan.committed = actionType === 'DAY_VOTE' || actionType === 'DAY_VOTE_ABSTAIN' ||
-    speaking && !plan.defense && !plan.probe;
-  return { ...plan, ...publicFields(plan) };
+  plan.committed = speaking && !plan.defense && !plan.probe;
+  return { ...plan, ...publicFields(plan, view.limits?.speech) };
 }
