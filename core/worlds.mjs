@@ -145,7 +145,30 @@ function sides(world, alive) {
   return { wolves, villagers, gods, ongoing: wolves > 0 && villagers > 0 && gods > 0 };
 }
 
-export function weight(world, { claims, signals, ballots }, selfSeat) {
+// 只有本席预言家可以直接排除所有对跳者的身份声明。报验内容另按各自目标核实。
+function contraryReports({ role, selfSeat }, evidence, constraints) {
+  const found = new Map();
+  if (role !== 'SEER') return found;
+  const facts = new Map([[selfSeat, { source: 'self', wolf: false }]]);
+  for (const fact of constraints) {
+    if (fact.source === 'check' && !facts.has(fact.seat)) facts.set(fact.seat, fact);
+  }
+  const verified = evidence.confirmed ?? evidence;
+  for (const signal of evidence.signals) {
+    const { actor, target, kind, eventIndex } = signal;
+    const fact = facts.get(target);
+    if (!fact || actor === selfSeat || found.has(actor) || evidence.claims[actor] !== 'SEER' ||
+        verified.claims[actor] !== 'SEER' || !['checkWolf', 'checkGood'].includes(kind) ||
+        fact.wolf === (kind === 'checkWolf')) continue;
+    if (verified !== evidence && !verified.signals.some(v => v.actor === actor && v.target === target &&
+      v.kind === kind && v.eventIndex === eventIndex)) continue;
+    found.set(actor, { actor, target, kind, eventIndex, source: fact.source,
+      ...(fact.source === 'check' && { checkDay: fact.day }) });
+  }
+  return found;
+}
+
+export function weight(world, { claims, signals, ballots, contrary }, selfSeat) {
   let score = 0;
   for (const [s, role] of Object.entries(claims)) {
     if (role === 'VILLAGER' || Number(s) === selfSeat) continue;
@@ -156,8 +179,12 @@ export function weight(world, { claims, signals, ballots }, selfSeat) {
     const wolf = world[target] === 'WOLF';
     if (kind === 'checkWolf' || kind === 'checkGood') {
       const matches = wolf === (kind === 'checkWolf');
-      if (world[actor] === 'SEER') score += matches ? 1.8 : -2.5;
-      else if (world[actor] !== 'WOLF') score -= 0.55;
+      // 冒认者仍有可能是好人。每人仅一次以报验不实替换普通的非预言家报验扣分。
+      const conflict = contrary?.get(actor);
+      if (world[actor] === 'SEER' || world[actor] !== 'WOLF' && conflict &&
+          conflict.target === target && conflict.kind === kind) {
+        score += matches ? 1.8 : -2.5;
+      } else if (world[actor] !== 'WOLF') score -= 0.55;
       else if (!matches) score += 0.15;
     } else if (kind === 'trust') {
       if (wolf && world[actor] === 'WOLF') score += 0.2;
@@ -182,7 +209,8 @@ export function infer(view, evidence, checks, dayAction, weigh = weight) {
   // 硬约束回指原始视图。语义层去重后，events 中的位置可能与输入不同。
   const { worlds, constraints, excludedByPhase, phaseConflict } = enumerateWorlds(view, view.events, checks, dayAction);
   const { claims, signals, ballots } = evidence;
-  const context = weigh === weight ? evidence : structuredClone({ claims, signals, ballots });
+  const contrary = weigh === weight ? contraryReports(view, evidence, constraints) : null;
+  const context = contrary ? { claims, signals, ballots, contrary } : structuredClone({ claims, signals, ballots });
   let logarithmic;
   let largest = -Infinity;
   const weights = worlds.map(world => {
@@ -243,5 +271,6 @@ export function infer(view, evidence, checks, dayAction, weigh = weight) {
     }
     stats.certain = certain;
   }
-  return { estimates, worlds: worlds.length, constraints, excludedByPhase, phaseConflict };
+  return { estimates, worlds: worlds.length, constraints, excludedByPhase, phaseConflict,
+    ...(contrary?.size && { reportConflicts: [...contrary.values()] }) };
 }
