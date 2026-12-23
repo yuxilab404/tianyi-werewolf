@@ -79,6 +79,12 @@ class ConnectorTest(unittest.TestCase):
         original = typed(task(GAME), 'original')
         replay = typed(''.join(task(GAME, 'repeat', True).splitlines(keepends=True)[:-1]), 'again')
         self.assertIsNotNone(self.read(original + READY + replay))
+        prior = '启动检查完成\r\n' + READY + original
+        cutoff = len(prior.encode('utf-8'))
+        for position in (cutoff - 1, cutoff, cutoff + 1):
+            work = history('42', io.StringIO(prior + READY + replay), checked_bytes=position)
+            self.assertEqual(work is not None, position == cutoff)
+        self.assertIsNone(history('42', io.StringIO(prior), checked_bytes=cutoff))
         self.assertIsNone(self.read(original + READY + replay.replace('again', 'wrong', 1)))
         self.assertIsNone(self.read(original + READY + ''.join(replay.splitlines(keepends=True)[:-1])))
         self.assertIsNone(self.read(original.replace('type=reply ', 'type=unknown ')))
@@ -194,6 +200,28 @@ class IdleTest(unittest.TestCase):
         self.assertFalse(self.player.unregistered([0, 0, 0, 0]))
         self.write_log(READY)
         self.assertFalse(self.player.unregistered(anchor))
+
+    def test_old_reply_is_available_to_silent_replay_after_switch(self):
+        marker = self.player.marker()
+        with self.player.log.open('a', encoding='utf-8') as stream:
+            stream.write(READY + task(GAME, 'replayed', silent=True))
+        os.utime(self.player.log, (1, 1))
+        self.assertTrue(self.player.idle())
+        self.requests.clear()
+        self.assertTrue(self.player.idle(marker))
+        self.assertEqual(self.requests.count('arena/game/123'), 1)
+        self.game['endedAt'] = None
+        self.assertFalse(self.player.idle(marker))
+
+    def test_checkpoint_cannot_create_a_reply_or_hide_pending_work(self):
+        for prior in (READY, READY + task(PREP), READY + task(GAME.replace('123', '999')),
+                      READY + ''.join(task(GAME).splitlines(keepends=True)[:-1])):
+            self.write_log(prior)
+            marker = self.player.marker()
+            with self.player.log.open('a', encoding='utf-8') as stream:
+                stream.write(READY + task(GAME, 'new', silent=True))
+            os.utime(self.player.log, (1, 1))
+            self.assertFalse(self.player.idle(marker))
 
     def test_actual_registration_loss_and_mid_stop_delivery_defer_recovery(self):
         anchor = self.player.marker()

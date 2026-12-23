@@ -97,12 +97,24 @@ class Deliveries:
         return True
 
 
-def history(agent, lines, *, project=None):
+def history(agent, lines, *, project=None, checked_bytes=None):
     deliveries = Deliveries()
     games = {}
     room = None
     ready = False
     for line in lines:
+        if checked_bytes is not None:
+            if checked_bytes == 0:
+                # 重建已回复会话和房间线索。旧局不重复查平台，切版后的重投仍须重新核实。
+                if not ready or not deliveries.empty():
+                    return None
+                games.clear()
+                ready = False
+                checked_bytes = None
+            else:
+                checked_bytes -= len(line.encode('utf-8'))
+                if checked_bytes < 0:
+                    return None
         if not line.endswith('\n'):
             return None
         _, level, event = (' ' + line.rstrip()).partition(' INFO ')
@@ -149,4 +161,6 @@ def history(agent, lines, *, project=None):
                 return None
             deliveries.replied.add(deliveries.sent[0])
             deliveries.sent = None
-    return History(tuple(games), room) if ready and deliveries.empty() else None
+    if checked_bytes is not None or not ready or not deliveries.empty():
+        return None
+    return History(tuple(games), room)

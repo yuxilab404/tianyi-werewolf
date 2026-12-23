@@ -225,13 +225,10 @@ class Seat:
         if not pid or time.time_ns() - before[-1] < QUIET_SECONDS * 1_000_000_000:
             return None
         self.reason = '任务未结束或日志不完整'
-        # 仅跳过前次成功切换已逐局核实的前缀。不能按任意字节窗口截断任务。
-        with self.log.open('rb') as stream:
-            if checked:
-                if tuple(checked[:2]) != before[:2] or checked[2] > before[2]:
-                    return None
-                stream.seek(checked[2])
-            work = history(self.agent, (line.decode('utf-8') for line in stream))
+        if checked and (tuple(checked[:2]) != before[:2] or checked[2] > before[2]):
+            return None
+        with self.log.open(encoding='utf-8', newline='') as stream:
+            work = history(self.agent, stream, checked_bytes=checked[2] if checked else None)
         if not work:
             return None
         get = arena_client(self.agent)
