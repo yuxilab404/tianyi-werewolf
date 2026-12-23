@@ -1,4 +1,5 @@
 import { eightSeats as seats, standardEight as standard } from '../../core/board.mjs';
+import { resolveBallot } from '../../core/consequences.mjs';
 import { check, one, readContract, sameSet } from './contract.mjs';
 
 const roles = new Map([
@@ -25,15 +26,21 @@ function teammate(text, role, selfSeat) {
 }
 
 function readCounts(rules) {
-  const entries = [...rules.matchAll(/^\| (?:狼人阵营|好人阵营 · (?:神职|平民)) \| (\S+) \| (\d+) \|$/gm)];
-  const counts = Object.fromEntries(entries.map(m => [roles.get(m[1]), +m[2]]));
+  const entries = [...rules.matchAll(/^\| (狼人阵营|好人阵营 · (?:神职|平民)) \| (\S+) \| (\d+) \|$/gm)];
+  const counts = Object.fromEntries(entries.map(([, side, name, count]) => {
+    const role = roles.get(name);
+    const expected = role === 'WOLF' ? '狼人阵营' : role === 'VILLAGER' ? '好人阵营 · 平民' : '好人阵营 · 神职';
+    check(side === expected, 'UNSUPPORTED_BOARD');
+    return [role, +count];
+  }));
   check(entries.length === Object.keys(standard).length && Object.entries(standard).every(([k, n]) => counts[k] === n), 'UNSUPPORTED_BOARD');
   return counts;
 }
 
 function readRoster(table, selfSeat, alive = seats) {
-  const players = [...table.matchAll(/^\| ([1-8])号(（你当前位置）)? \| (\d+) \| (?:\\\||[^|\n])+ \| (存活|已出局) \|$/gm)];
-  check(sameSet(players.map(m => +m[1]), seats) && new Set(players.map(m => m[3])).size === seats.length &&
+  const players = [...table.matchAll(/^\| (\d+)号(（你当前位置）)? \| (\d+) \| (?:\\\||[^|\n])+ \| (存活|已出局) \|$/gm)];
+  check(players.every(m => m[1].length === 1) && sameSet(players.map(m => +m[1]), seats) &&
+    new Set(players.map(m => m[3])).size === seats.length &&
     sameSet(players.filter(m => m[2]).map(m => +m[1]), [selfSeat]), 'BRIEF_PLAYERS');
   check(sameSet(players.filter(m => m[4] === '存活').map(m => +m[1]), alive),
     alive === seats ? 'BRIEF_PLAYERS' : 'REFRESH_ROSTER');
@@ -73,24 +80,70 @@ export function restoredIdentity(text) {
   return readBrief(text, true).brief;
 }
 
-function readPrivate(text, day, brief) {
+// 只合并本席已经收到的查验结果。查验动作和玩家报验都不能在这里补出结果。
+function readChecks(text, day, { role, selfSeat }, previous) {
+  const current = [...text.matchAll(/^- 第(\d+)夜：你查验(\d+)号为(好人|狼人)。?$/gm)]
+    .map(([, night, seat, result]) => ({ day: +night, seat: +seat, wolf: result === '狼人' }));
+  check(!current.length || role === 'SEER', 'PRIVATE_CHECK');
+  check(new Set(current.map(r => r.day)).size === current.length, 'CHECK_NIGHT');
+  const byNight = new Map();
+  const bySeat = new Map();
+  for (const result of [...(previous?.privateInfo.checks ?? []), ...current]) {
+    const known = byNight.get(result.day);
+    check(seats.includes(result.seat) && result.seat !== selfSeat && result.day >= 1 && result.day <= day &&
+      (!known || known.seat === result.seat) &&
+      (!bySeat.has(result.seat) || bySeat.get(result.seat) === result.wolf) &&
+      (!previous || result.day <= previous.day || previous.alive.includes(result.seat)), 'CHECK_CONFLICT');
+    byNight.set(result.day, result);
+    bySeat.set(result.seat, result.wolf);
+  }
+  return [...byNight.values()].sort((a, b) => a.day - b.day);
+}
+
+function readPotions(text, day, options, previous) {
+  const spent = new Set(previous?.privateInfo.spentPotions);
+  if (/^### 女巫药品状态（当前）$/m.test(text)) {
+    const [, save, poison] = one(text,
+      /^### 女巫药品状态（当前）\n- 解药：(仍可用|已用)。\n- 毒药：(仍可用|已用)。$/gm, 'POTION_STATE');
+    for (const [name, state] of [['WITCH_SAVE', save], ['WITCH_POISON', poison]]) {
+      if (state === '已用') spent.add(name);
+      else check(!spent.has(name), 'POTION_CONFLICT');
+    }
+  }
+  check(options.every(o => !spent.has(o.actionType)), 'POTION_SPENT');
+  const info = spent.size ? { spentPotions: [...spent].sort() } : {};
+  if (!options[0].actionType.startsWith('WITCH_')) return info;
+  // 同夜的毒药询问可以沿用先前已知的刀口。仅凭交给宿主的回复不能断定解药已生效。
+  const afterSave = previous?.day === day && previous.options[0].actionType.endsWith('_SAVE') &&
+    options[0].actionType.endsWith('_POISON');
+  if (afterSave && previous.options.some(o => o.actionType === 'WITCH_SAVE')) {
+    check(!spent.has('WITCH_SAVE'), 'POTION_CONFLICT');
+  }
+  const prior = afterSave ? previous.privateInfo.victim : null;
+  let night = null;
+  let victim = null;
+  for (const line of text.split('\n')) {
+    const heading = line.match(/^(?:\*\*第(\d+)夜\*\*|#### 第(\d+)夜)$/);
+    if (heading) night = Number(heading[1] ?? heading[2]);
+    const target = line.match(/^- 狼刀目标是([1-8])号。/);
+    if (target) {
+      check(!victim && (night === null || night === day), 'VICTIM');
+      victim = +target[1];
+    }
+  }
+  check((!prior || !victim || prior === victim) && !(victim && spent.has('WITCH_SAVE')), 'VICTIM');
+  return { ...info, victim: victim ?? prior };
+}
+
+function readPrivate(text, day, brief, options, previous) {
   const { role, selfSeat } = brief;
   const teammates = teammate(text, role, selfSeat);
   check(sameSet(teammates, brief.teammates), 'TEAM_CHANGED');
-  const checks = [...text.matchAll(/^- 第(\d+)夜：你查验([1-8])号为(好人|狼人)。?$/gm)]
-    .map(([, night, seat, result]) => ({ day: +night, seat: +seat, wolf: result === '狼人' }));
-  check(!checks.length || role === 'SEER', 'PRIVATE_CHECK');
-  const seen = new Map();
-  for (const result of checks) {
-    check(result.seat !== selfSeat && result.day >= 1 && result.day <= day &&
-      (!seen.has(result.seat) || seen.get(result.seat) === result.wolf), 'CHECK_CONFLICT');
-    seen.set(result.seat, result.wolf);
-  }
-  check(new Set(checks.map(r => r.day)).size === checks.length, 'CHECK_NIGHT');
-  const victim = role === 'WITCH' ? Number(text.match(/^- 狼刀目标是([1-8])号。/m)?.[1]) || null : null;
+  const checks = readChecks(text, day, brief, previous);
+  const potions = role === 'WITCH' ? readPotions(text, day, options, previous) : {};
   const suggestions = [...text.matchAll(/^- 第(\d+)夜(?:队友提案\/狼队夜聊（[^）\n]+）|狼队夜聊)：([1-8])号提议刀([1-8])号/gm)];
   const last = suggestions.findLast(m => +m[1] === day && teammates.includes(+m[2]));
-  return { teammates, checks, victim, proposal: last ? +last[3] : null };
+  return { teammates, checks, victim: null, ...potions, proposal: last ? +last[3] : null };
 }
 
 const speechPrefix = /^- 第(\d+)(夜|天)(平票PK自辩)? ([1-8])号(公开发言|遗言|发言)原文：“/;
@@ -150,6 +203,7 @@ function publicEvents(text, window) {
   const { day, primary, selfSeat } = window;
   const events = [];
   const ballots = new Set();
+  const missed = [];
   const ties = new Map();
   let lastBallot = -1;
   let section = '';
@@ -194,11 +248,18 @@ function publicEvents(text, window) {
       if (+m[1] === day) lastBallot = Math.max(lastBallot, position);
       for (const item of m[3].replace(/。$/, '').split('、')) {
         const vote = item.match(/^([1-8])号(?:->([1-8])号|(?:->)?弃票)$/);
-        if (!vote) continue; // 超时或熔断没有主动弃票的含义。
-        const key = [+m[1], round, vote[1]].join('/');
+        const skipped = item.match(/^([1-8])号(?:超时|熔断|异常)未投票$/);
+        if (!vote && !skipped) continue;
+        const actor = +(vote ?? skipped)[1];
+        const key = [+m[1], round, actor].join('/');
         check(!ballots.has(key), 'DUPLICATE_VOTE');
         ballots.add(key);
-        add({ type: 'vote', day: +m[1], seat: +vote[1], target: vote[2] ? +vote[2] : null, round }, position);
+        // 系统未投只用于判断首投是否已经齐全，不能进入主动弃票或实投证据。
+        if (skipped) {
+          if (+m[1] === day && round === 1) missed.push(actor);
+        } else {
+          add({ type: 'vote', day: +m[1], seat: actor, target: vote[2] ? +vote[2] : null, round }, position);
+        }
       }
     } else if (section === '公开死亡与放逐时间线' || section === '公开事件时间线') {
       const night = line.match(/^- 第(\d+)夜死亡（第\1天公布）：([1-8号、]+)。?$/);
@@ -229,6 +290,11 @@ function publicEvents(text, window) {
   }
   const deaths = events.filter(e => e.type === 'death');
   check(new Set(deaths.map(e => e.seat)).size === deaths.length, 'DEATH_CONFLICT');
+  for (const event of events) {
+    if (event.type !== 'vote' && !(event.type === 'speech' && !event.lastWord)) continue;
+    check(!deaths.some(d => (d.seat === event.seat || d.seat === event.target) &&
+      (d.day < event.day || d.day === event.day && d.order < event.order)), 'DEATH_CONFLICT');
+  }
   const hunter = events.find(e => e.type === 'hunterResult');
   for (const event of events.filter(e => e.type === 'reveal')) {
     const death = deaths.find(d => d.seat === event.seat && d.day === event.day);
@@ -239,7 +305,7 @@ function publicEvents(text, window) {
   const through = latestVisible(window, deaths.some(d => d.day === day && d.seat === selfSeat && d.cause === 'exile'));
   check(lastBallot <= through && events.every(e => e.day !== day || e.order <= through), 'FUTURE_EVENT');
   return { events: events.sort((a, b) => a.day - b.day || a.order - b.order)
-    .map(({ order, ...entry }) => entry), tie: ties.get(day) };
+    .map(({ order, ...entry }) => entry), tie: ties.get(day), missed };
 }
 
 // 所有版式都先验证完整章节和编号。人物上下文、长局策略不参与动作解析。
@@ -265,23 +331,28 @@ function turnSections(text, phaseName, full) {
     history: byName('公开记录'), boundary, output: bodies.at(-1) };
 }
 
-function tiedSeats(events, alive, day) {
+function tiedSeats(events, missed, alive, day) {
   const votes = events.filter(e => e.type === 'vote' && e.day === day && e.round === 1);
-  if (!sameSet(votes.map(e => e.seat), alive)) return [];
-  const counts = alive.map(s => votes.filter(v => v.target === s).length);
-  const top = Math.max(...counts);
-  const tied = alive.filter((_, i) => counts[i] === top);
-  return top && tied.length > 1 ? tied : [];
+  check(votes.every(v => alive.includes(v.seat) && (v.target === null || alive.includes(v.target))) &&
+    missed.every(seat => alive.includes(seat)), 'PK_CANDIDATES');
+  if (votes.length + missed.length < alive.length) return [];
+  // 复用正式计票规则。此处只算得票数，缺席和主动弃票都不给任何人加票。
+  const ballots = Object.fromEntries([...votes.map(v => [v.seat, v.target]), ...missed.map(s => [s, null])]);
+  const result = resolveBallot({ alive, targets: alive, ballots });
+  check(result.kind === 'pk', 'PK_CANDIDATES');
+  return result.leaders;
 }
 
-function readTurn(text, title, brief) {
+function readTurn(text, title, brief, previous) {
   check(brief, 'BRIEF_REQUIRED');
   const [, date, phaseName, full] = title;
   const day = +date;
   const { request, board, identity, table, hidden, history, boundary, output } = turnSections(isolateSpeeches(text), phaseName, full);
   const { selfSeat, role, counts } = brief;
+  check(!previous || previous.selfSeat === selfSeat && previous.role === role, 'WRONG_PLAYER');
   const compact = /^- 你是 ([1-8]) 号，角色 (\S+)，阵营 (好人|狼人)阵营。$/gm;
-  if (table !== undefined && /^- (?:你是[1-8]号玩家|阵营：)/m.test(identity)) {
+  if (/^- (?:你是\d+号玩家|阵营：)/m.test(identity)) {
+    check(table !== undefined, 'WRONG_PLAYER');
     const player = longIdentity(identity);
     check(!compact.test(identity) && player.selfSeat === selfSeat && player.role === role &&
       (role === 'WOLF') === (player.camp === '狼人'), 'WRONG_PLAYER');
@@ -307,19 +378,35 @@ function readTurn(text, title, brief) {
   check(dead.includes(selfSeat) === (primary === 'LAST_WORD' || skill === 'HUNTER'), 'LIFE_STATE');
   const speakers = [...board.matchAll(/^- 当前(?:发言座位|自辩座位|发表遗言)：(.*)$/gm)];
   check(!speakers.length || (speakers.length === 1 && speakers[0][1].startsWith(selfSeat + '号')), 'SPEAKER');
-  const privateInfo = readPrivate(hidden, day, brief);
+  const privateInfo = readPrivate(hidden, day, brief, options, previous);
+  check(privateInfo.victim === null || alive.includes(privateInfo.victim), 'VICTIM');
   if (skill === 'SEER') check(!privateInfo.checks.some(c => c.day === day), 'FUTURE_EVENT');
   const pk = phaseName.includes('PK');
-  const { events, tie } = publicEvents(history, { day, primary, phase, pk, selfSeat });
+  const { events, tie, missed } = publicEvents(history, { day, primary, phase, pk, selfSeat });
+  const deaths = events.filter(e => e.type === 'death');
+  check(!privateInfo.checks.some(c => deaths.some(d => d.seat === c.seat && d.day < c.day)), 'CHECK_CONFLICT');
+  if (primary === 'LAST_WORD' || skill === 'HUNTER') {
+    const selfDeath = deaths.find(e => e.seat === selfSeat);
+    check(!selfDeath || selfDeath.day === day, 'DEATH_WINDOW');
+    if (skill === 'HUNTER') {
+      check(selfDeath?.cause !== 'shot' && !events.some(e => e.type === 'hunterResult'), 'HUNTER_RESULT');
+    } else {
+      const trigger = selfDeath?.cause === 'shot'
+        ? deaths.find(e => e.seat === events.find(r => r.type === 'hunterResult')?.seat) : selfDeath;
+      check(!(day > 1 && (phase === 'night' || trigger?.cause === 'night')), 'LAST_WORD_WINDOW');
+    }
+  }
   const pkLines = [...board.matchAll(/^- (?:本次只能投票给)?平票候选：(.*?)(?:（含你）)?。$/gm)];
   check(!pkLines.length || (pk && pkLines.length === 1), 'PK_CANDIDATES');
   const declared = pkLines.length ? seatList(pkLines[0][1]) : null;
-  const inferred = pk ? tiedSeats(events, alive, day) : [];
+  const inferred = pk ? tiedSeats(events, missed, alive, day) : [];
   const pkSeats = pk ? declared ?? tie ?? inferred : [];
-  if (pk && pkSeats.length) {
-    check(pkSeats.length >= 2 && pkSeats.every(s => alive.includes(s)) && sameSet(pkSeats, tie ?? pkSeats) &&
+  if (pk && (declared || tie || inferred.length)) {
+    check(pkSeats.length >= 2 && pkSeats.length < alive.length &&
+      pkSeats.every(s => alive.includes(s)) && sameSet(pkSeats, tie ?? pkSeats) &&
       (!inferred.length || sameSet(pkSeats, inferred)), 'PK_CANDIDATES');
     check(pkSeats.includes(selfSeat) === (primary === 'DAY_SPEAK'), 'PK_SPEAKER');
+    check(events.every(e => e.day !== day || e.type !== 'speech' || e.round !== 2 || pkSeats.includes(e.seat)), 'PK_SPEAKER');
   }
   for (const { actionType, targets } of options) {
     if (actionType === 'WITCH_SAVE') {
@@ -346,12 +433,12 @@ function readTurn(text, title, brief) {
   } };
 }
 
-export function parseTask(input, brief) {
+export function parseTask(input, brief, previous) {
   check(typeof input === 'string', 'NOT_TEXT');
   const text = input.replaceAll('\r\n', '\n').trim();
   const header = text.split('\n', 1)[0];
   if (header === '# 狼人杀 8P · 本局规则、基础策略与身份确认') return readBrief(text);
   const title = header.match(/^# 狼人杀 8P · 第([1-9]\d*)((?:天|夜).+?)(（自包含）)?$/);
   check(title, 'UNSUPPORTED_TASK');
-  return readTurn(text, title, brief);
+  return readTurn(text, title, brief, previous);
 }

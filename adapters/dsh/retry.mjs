@@ -28,7 +28,7 @@ export function readCorrection(text) {
   return { type: 'turn', current, restored };
 }
 
-export function retryTask(correction, last, brief, previousFingerprint) {
+export function retryTask(correction, last, brief, previousFingerprint, previousView) {
   check(last && brief && (!last.supersedes || correction.type === 'reference'), 'RETRY_WINDOW');
   if (correction.type === 'confirmation') {
     check(last.type === 'brief' && isDeepStrictEqual(correction.action, last.action), 'RETRY_CONFIRM');
@@ -40,7 +40,7 @@ export function retryTask(correction, last, brief, previousFingerprint) {
     return { type: 'turn', view: last.view, deadlineMs: last.deadlineMs };
   }
   check(!correction.restored || isDeepStrictEqual(correction.restored, brief), 'RETRY_IDENTITY');
-  const task = parseTask(correction.current, brief);
+  const task = parseTask(correction.current, brief, previousView);
   check(task.type === 'turn' && isDeepStrictEqual(task.view, last.view), 'RETRY_CHANGED');
   if (last.deadlineMs != null) task.deadlineMs = Math.min(task.deadlineMs ?? Infinity, last.deadlineMs);
   return task;

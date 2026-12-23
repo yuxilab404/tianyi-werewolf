@@ -40,6 +40,13 @@ test('两种长版身份与开局逐项核对，名单的存活状态须和当�
   }
 });
 
+test('身份阵营和角色配置都要与开局一致，短版也不能夹带另一份身份', () => {
+  assert.throws(() => parseTask(openingText.replace('| 狼人阵营 | 狼人', '| 好人阵营 · 神职 | 狼人')), /UNSUPPORTED_BOARD/);
+  assert.throws(() => parseTask(openingText.replace('| 8号 |', '| 9号 | 90109 | 多出的玩家 | 存活 |\n| 8号 |')), /BRIEF_PLAYERS/);
+  assert.throws(() => parse(turn(day).replace('## 三、本局你的身份',
+    '## 三、本局你的身份\n- 你是4号玩家，身份是女巫。\n- 阵营：好人阵营。')), /WRONG_PLAYER/);
+});
+
 test('PK 自辩按平台候选和当前自辩席校验，缺票时仍能读取明示候选', () => {
   const text = turn({ ...day, pk: true }).replace('## 二、当前局面',
     '## 二、当前局面\n- 平票候选：6号、3号（含你）。\n- 当前自辩座位：3号。');
@@ -113,4 +120,50 @@ test('平票二投结束后的技能和遗言仍保留完整的自辩及复投�
     assert.equal(audit.evidence.claims[4], 'SEER');
     assert.equal(audit.evidence.signals.find(s => s.kind === 'checkWolf').target, 6);
   }
+});
+
+test('PK 必须是部分存活者并列第一，完整票型和上台名单相符', () => {
+  const defense = { ...day, pk: true, round: 2 };
+  const withBallot = targets => turn({ ...defense, events: targets.map((target, i) =>
+    ({ day: 1, type: 'vote', seat: i + 1, target, round: 1 })) });
+  const declare = (text, names) => text.replace('## 二、当前局面', '## 二、当前局面\n- 平票候选：' + names + '。');
+  for (const ballot of [day.alive, day.alive.map(() => null), day.alive.map(() => 3)]) {
+    assert.throws(() => parse(declare(withBallot(ballot), '3号、6号')), /PK_CANDIDATES/);
+  }
+  assert.throws(() => parse(withBallot(day.alive)), /PK_CANDIDATES/);
+  assert.throws(() => parse(declare(turn(defense), day.alive.join('号、') + '号')), /PK_CANDIDATES/);
+  const tied = withBallot([3, 6, 6, 3, null, null, null, null]);
+  assert.deepEqual(parse(tied).pkSeats, [3, 6]);
+  assert.throws(() => parse(declare(tied, '3号、4号')), /PK_CANDIDATES/);
+  assert.throws(() => parse(declare(tied, '无')), /PK_CANDIDATES/);
+  const runoff = { ...defense, options: [{ actionType: 'DAY_VOTE', targets: [1, 6] }], limits: { voteReason: 120 } };
+  const wrongSpeech = { day: 1, type: 'speech', seat: 2, text: '我来自辩。', round: 2 };
+  assert.throws(() => parse(turn({ ...runoff, events: [wrongSpeech] })), /PK_SPEAKER/);
+  const missed = tied.replace('8号弃票', '8号超时未投票');
+  assert.deepEqual(parse(missed).pkSeats, [3, 6]);
+  assert.equal(parse(missed).events.filter(e => e.type === 'vote').length, 7);
+  assert.throws(() => parse(missed.replace('8号超时未投票', '8号异常未投票、8号->3号')), /DUPLICATE_VOTE/);
+});
+
+test('早已出局的座位不能参与日间投票、重新被验或在后续天数发言', () => {
+  const gone = { day: 1, type: 'death', seat: 7, cause: 'exile', phase: 'day' };
+  const view = { ...day, day: 3, alive: day.alive.filter(s => s !== 7), events: [gone] };
+  for (const event of [
+    { type: 'vote', day: 2, seat: 7, round: 1, target: 2 },
+    { type: 'vote', day: 2, seat: 2, round: 1, target: 7 },
+    { type: 'speech', day: 2, seat: 7, round: 1, text: '我投2号。' },
+  ]) assert.throws(() => parse(turn({ ...view, events: [gone, event] })), /DEATH_CONFLICT/);
+  const checked = day => ({ ...night.privateInfo, checks: [{ day, seat: 7, wolf: false }] });
+  assert.throws(() => parse(turn({ ...view, privateInfo: checked(2) })), /CHECK_CONFLICT/);
+  assert.deepEqual(parse(turn({ ...view, privateInfo: checked(1) })).privateInfo.checks, checked(1).checks);
+});
+
+test('本席私有信息只认合法座位和本局身份，过期任务的刀口与药品状态不能借用', () => {
+  const withCheck = line => turn(day).replace('## 四、本局私有信息', '## 四、本局私有信息\n' + line);
+  assert.throws(() => parse(withCheck('- 第1夜：你查验9号为狼人。')), /CHECK_CONFLICT/);
+  assert.throws(() => parseTask(turn(day), brief, { ...day, selfSeat: 8 }), /WRONG_PLAYER/);
+  assert.throws(() => parseTask(turn(day), brief, { ...day, role: 'WITCH' }), /WRONG_PLAYER/);
+  const view = { ...night, role: 'WITCH', day: 2, alive: day.alive.filter(s => s !== 7),
+    privateInfo: { ...night.privateInfo, victim: 7 }, options: [{ actionType: 'WITCH_SKIP_POISON', targets: [] }] };
+  assert.throws(() => parseTask(turn(view), parseTask(opening(view)).brief), /VICTIM/);
 });

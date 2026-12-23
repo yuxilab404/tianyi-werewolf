@@ -24,7 +24,7 @@
 | `phase, round, pk, pkSeats` | 昼夜、当前轮次、是否平票、已知平票候选。夜间协商按本席收到的协商次序编号 |
 | `counts` | 按上述身份名给出各身份总人数 |
 | `events` | 按时间排列的公开记录。每条有 type、day、seat。speech 有 text，vote 有 target（弃票为 null）和 round，reveal 有 role，death 记录出局原因，hunterResult 区分已开枪、主动放弃、超时、熔断和异常 |
-| `privateInfo` | 本席获知的狼同伴 teammates、查验 checks（day、seat、wolf）、当夜刀口 victim 和同伴提议 proposal。未获知的列表为空，座位为空值 |
+| `privateInfo` | 本席获知的狼同伴 teammates、查验 checks（day、seat、wolf）、当夜刀口 victim 和同伴提议 proposal。已知用过的药品由适配层以可选的 spentPotions 动作名列表核对。未获知的列表为空，座位为空值 |
 | `options` | 本轮候选数组。每项有 actionType 和合法 targets 座位数组。无目标动作用空数组。确认和终局由适配层单独处理 |
 | `limits` | 本轮 speech 和 voteReason 的最大字数。没有声明的字段不输出 |
 | `prior` | 同局本席已经交给宿主的动作摘要，每项有 day、action 和 audit。用于复核计划变化 |
@@ -50,6 +50,8 @@
 [ADR-0010](docs/adr/0010-off-peak-seating.md) 将可选的赛前调度放在 `scripts/linux/`。独立定时器只在授权时段读取本实例的连接状态和官方房间信息，以本席身份申请一个空位。[ADR-0016](docs/adr/0016-populated-rooms.md) 要求按实际玩家人数选择非空公开房。只有已授权、能证明属于本轮自动入座且独坐足够久的空闲席位可以转房。调度器从申请本席时标记的日志位置开始核对准备任务和回复，缺少证据或接到其他任务时保留原座。官方召唤另核认领人权限和刚入座的本席准备状态。调度器独立安装，和更新器共用排他锁，单独保存待核实房号与退避期限，不读取决策、战报和聊天内容。它不向插件提供任何输入，DSH 的网络隔离保持不变。
 
 ## 部署与失效
+
+[ADR-0017](docs/adr/0017-confirmed-turn-facts.md) 规定同局内如何补齐技能事实。适配器按上一回合的本席视图恢复平台明示的查验和已用药品。已知刀口仅在同夜的用药步骤间沿用。纠错从原窗口之前恢复，重放读取当时保存的视图。
 
 本席状态存放在 `TIANYI_STATE_DIR/decisions.sqlite`。`session` 是 DSH 会话编号的摘要。`kind` 区分开局、天数、昼夜、轮次与动作窗口，赛后区分任务及发言轮次。`data` 保存当时的动作、证据、算法记录和输入指纹。写入事务必须在交给宿主前提交。缺少开局、过期、身份冲突或契约不完整时拒绝生成。未声明截止时间时保持 `null`。
 
