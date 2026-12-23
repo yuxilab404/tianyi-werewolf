@@ -72,4 +72,4 @@ node scripts/compare.mjs "$PRIVATE/decisions.sqlite"
 6. 确认没有另一个连接器运行同一 profile。在系统服务目录安装示例，执行 `systemctl daemon-reload` 和 `systemctl enable --now tianyi-werewolf`。用 `systemctl show tianyi-werewolf -p ActiveState,MemoryCurrent,NRestarts` 检查服务。核对平台在线状态、准备结果和对局记录。
 7. 在专用状态目录核对 `dsh-status.log`、`decisions/decisions.sqlite` 和 `connector.log`。本地生成、回复发出与平台接受分开记录。平台显示的模型名称可能来自连接器默认值，实际加载情况以 DSH 请求记录和本地调用标记核对。真实记录只保留在私有环境。
 
-局间升级或回滚时，确认当前对局及赛后任务已结束，停止该实例，原子切换 `current` 到目标版本后启动并复查。保留历史决定与上一版目录。同一会话出现冲突或失去开局绑定时先查原消息与后续平台记录，避免盲目补交。
+已授权实例可安装[自动发布与更新器](../../scripts/release/README.md)。手动升级或回滚时，确认当前对局及赛后任务已结束，停止该实例，原子切换 `current` 到目标版本后启动并复查。保留历史决定与上一版目录。同一会话出现冲突或失去开局绑定时先查原消息与后续平台记录，避免盲目补交。

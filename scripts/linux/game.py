@@ -56,7 +56,8 @@ async def stop_process(proc):
 
 
 class GameProbe:
-    def __init__(self, reconnect=False):
+    def __init__(self, reconnect=False, prep_wait=0):
+        self.prep_wait = prep_wait
         self.started_at = time.monotonic()
         self.first_task_at = None
         self.completed_at = None
@@ -262,6 +263,9 @@ class GameProbe:
         _, idle = await self.receive(ws, 0, dict(prompt=PREP, kind='READY', deadlineMs=None))
         await self.wait_idle(ws, 0, idle)
         self.ready = True
+        # 只模拟准备完毕到正式开局间的等待。裁判尚未启动，不延长任何任务或重连时限。
+        if self.prep_wait:
+            await asyncio.sleep(self.prep_wait)
         role = ['--villager'] if 'TIANYI_PAIR_FILE' in env else []
         table = await asyncio.create_subprocess_exec(
             'node', 'scripts/table.mjs', *role, cwd=repository, env=env,
@@ -338,7 +342,7 @@ class GameProbe:
                       cold_ms=self.cold_ms, duration_ms=round((time.monotonic() - self.started_at) * 1000, 1),
                       timings=timings)
         if self.replay is not None:
-            report.update(registrations=self.registrations, dsh_launches=self.dsh_launches,
+            report.update(prep_wait_s=self.prep_wait, registrations=self.registrations, dsh_launches=self.dsh_launches,
                           referee_submissions=self.referee_submissions, replay=self.replay,
                           wire_sent=self.sent + self.replay['sent'],
                           wire_acks=self.acks + self.replay['acks'],
