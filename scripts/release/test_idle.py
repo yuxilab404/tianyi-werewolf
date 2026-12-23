@@ -266,6 +266,18 @@ class IdleTest(unittest.TestCase):
         del self.details[56]
         self.assertFalse(self.player.idle())
 
+    def test_changing_source_room_during_one_scan_is_not_proof(self):
+        self.released()
+
+        def get(path):
+            response = self.get(path)
+            if path == 'arena/room/12' and self.requests.count(path) == 1:
+                response.update(prestartPhase='READY', prestartVersion=8)
+            return response
+
+        self.client.return_value = get
+        self.assertFalse(self.player.idle())
+
     def test_release_rejects_conflicting_room_fields_and_invalid_times(self):
         self.released()
         for data in (self.profile, self.me):

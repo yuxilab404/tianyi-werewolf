@@ -157,8 +157,10 @@ class Lobby(Arena):
     def __init__(self, get):
         self.request = get
 
-    def released(self, agent, hint, last_game, rows, target, guard):
-        if not last_game or hint not in rows or not clear_guard(guard):
+    def released(self, agent, hint, last_game, rows, details):
+        if not last_game or hint not in rows or hint not in details:
+            return None
+        if any(count(rows[k]) != count(room) for k, room in details.items() if k in rows):
             return None
         pending = seating_target()
         if pending is None or (pending and pending not in rows):
@@ -190,10 +192,10 @@ class Lobby(Arena):
         checks = []
         for key in sorted({other, hint, pending} - {0}):
             proof = released_room(rows[key], self.detail(key), agent)
-            if not proof:
+            if not proof or (key in details and released_room(rows[key], details[key], agent) != proof):
                 return None
             checks.append(proof)
-        if other != target and not clear_guard(self.request(f'arena/room/{other}/entry-guard')):
+        if not clear_guard(self.request(f'arena/room/{other}/entry-guard')):
             return None
         return ('released', tuple(game[k] for k in keys), other, pending, tuple(checks))
 
@@ -209,7 +211,7 @@ class Lobby(Arena):
         if len(occupied) > 24:
             return None
         # 公开列表可能没有本席所在房。旧探测只提供查找线索，不能单独证明当前占用。
-        mine = None
+        mine, details = None, {}
         for key in sorted(occupied):
             try:
                 room = self.detail(key)
@@ -217,6 +219,7 @@ class Lobby(Arena):
                 if key == hint and key != named and key not in rows and error.code == 404:
                     continue
                 raise
+            details[key] = room
             if find_player(room, agent):
                 if mine or (named and key != named):
                     return None
@@ -253,9 +256,9 @@ class Lobby(Arena):
             # 已有座位时 entry-guard 也可能返回空房号，空房号本身不足以排除隐藏占用。
             if me.get('isInRoom') is False or guard.get('isInRoom') is False:
                 return ('unseated',)
-            if not no_occupancy(me):
+            if not no_occupancy(me) or not clear_guard(guard):
                 return None
-            return self.released(agent, hint, last_game, rows, target, guard)
+            return self.released(agent, hint, last_game, rows, details)
         return mine if waiting(self.detail(mine[0]), agent) == mine else None
 
 
