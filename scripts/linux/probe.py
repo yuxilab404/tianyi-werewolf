@@ -30,7 +30,7 @@ CASES = [
 ]
 
 
-def prepare(root, deps, game=False, semantic=False, pairs=False):
+def prepare(root, deps, game=False, semantic=False, pairs=False, bundle=None):
     require(platform.system() == 'Linux' and platform.machine() == 'x86_64', 'Linux x86_64 required')
     for name, version in [('@deepseek-ai/dsh', '0.3.0-rc.4'),
                           ('@deepseek-ai/dsh-llm', '0.3.0-rc.4'),
@@ -42,13 +42,24 @@ def prepare(root, deps, game=False, semantic=False, pairs=False):
     (modules / '@deepseek-ai').symlink_to(deps / '@deepseek-ai')
     pkg = modules / 'dsh-plugin-tianyi'
     pkg.mkdir()
-    output = subprocess.check_output(['node', 'scripts/pack.mjs', str(root)], cwd=REPOSITORY,
-                                     text=True, timeout=60)
-    lines = output.strip().splitlines()
-    require(lines, 'missing package file name')
-    tar = (root / lines[-1]).resolve()
-    require(tar.parent == root.resolve() and tar.is_file(), 'package file missing in staging directory')
-    subprocess.run(['tar', 'xzf', tar, '--strip-components=1', '-C', pkg], check=True, timeout=60)
+    guard_file = HERE / 'guard.py'
+    if bundle is not None:
+        # 与正式安装共用解包器，回环中的插件和断网保护都来自待发布的同一份字节。
+        sys.path.insert(0, str(REPOSITORY / 'scripts/release'))
+        from bundle import read_bundle, unpack
+        sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=REPOSITORY, text=True).strip()
+        release = root / 'release'
+        unpack(read_bundle(bundle.read_bytes(), sha), release)
+        shutil.copytree(release / 'plugin', pkg, dirs_exist_ok=True)
+        guard_file = release / 'scripts/linux/guard.py'
+    else:
+        output = subprocess.check_output(['node', 'scripts/pack.mjs', str(root)], cwd=REPOSITORY,
+                                         text=True, timeout=60)
+        lines = output.strip().splitlines()
+        require(lines, 'missing package file name')
+        tar = (root / lines[-1]).resolve()
+        require(tar.parent == root.resolve() and tar.is_file(), 'package file missing in staging directory')
+        subprocess.run(['tar', 'xzf', tar, '--strip-components=1', '-C', pkg], check=True, timeout=60)
     shutil.copy(pkg / ('acp.player.yml' if game else 'acp.patch.yml'), profile / 'cordis.patch.yml')
     (root / 'home').mkdir()
     (root / 'work').mkdir()
@@ -73,7 +84,7 @@ def prepare(root, deps, game=False, semantic=False, pairs=False):
             env[name] = os.environ[name]
     # Disable core dumps for the two intentional SIGSYS controls.
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    guard = [sys.executable, str(HERE / 'guard.py')]
+    guard = [sys.executable, str(guard_file)]
     for family in ['AF_INET', 'AF_INET6']:
         result = subprocess.run([*guard, sys.executable, '-c',
                                  f'import socket; socket.socket(socket.{family})'], cwd=root, env=env, timeout=10)
@@ -297,11 +308,13 @@ def semantic_summary(game, env):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('prefix', type=Path)
+    parser.add_argument('--bundle', type=Path, help='verify the staged deployment archive')
     parser.add_argument('--cycles', type=int, default=5, help='loopback repetitions')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--burst', action='store_true', help='send next task immediately after reply')
     modes.add_argument('--game', action='store_true', help='play one complete synthetic eight-seat game')
     parser.add_argument('--reconnect', action='store_true', help='disconnect and replay an accepted game task')
+    parser.add_argument('--prep-wait', type=int, default=0, help='seconds between preparation and opening')
     parser.add_argument('--semantic', action='store_true', help='use the explicitly configured local speech model')
     parser.add_argument('--pairs', action='store_true', help='check optional pair weights on a villager turn')
     args = parser.parse_args()
@@ -311,13 +324,15 @@ if __name__ == '__main__':
         parser.error('--semantic requires --game')
     if args.reconnect and not args.game:
         parser.error('--reconnect requires --game')
+    if not 0 <= args.prep_wait <= 60 or (args.prep_wait and not args.reconnect):
+        parser.error('--prep-wait requires --reconnect and 0..60 seconds')
     require(1 <= args.cycles <= 250, 'cycles must be between 1 and 250')
     deps = args.prefix.resolve() / 'node_modules'
     with tempfile.TemporaryDirectory(prefix='tianyi-') as tmp:
         root = Path(tmp)
-        game = GameProbe(reconnect=args.reconnect) if args.game else None
+        game = GameProbe(reconnect=args.reconnect, prep_wait=args.prep_wait) if args.game else None
         try:
-            env = prepare(root, deps, args.game, args.semantic, args.pairs)
+            env = prepare(root, deps, args.game, args.semantic, args.pairs, args.bundle)
             asyncio.run(run(root, deps, env, args.cycles, args.burst, game))
             if args.semantic:
                 semantic = semantic_summary(game, env)

@@ -1,2 +1,6 @@
 scripts/linux/dsh text eol=lf
 scripts/linux/*.service text eol=lf
+scripts/release/*.sh text eol=lf
+scripts/release/*.service text eol=lf
+scripts/release/*.timer text eol=lf
+scripts/release/*.conf text eol=lf

@@ -85,7 +85,7 @@ node training/pack-ensemble.mjs "$PRIVATE/sequence.json" "$PRIVATE/relations.jso
 
 打包命令中的三个分数分别控制直接采纳序列定票的最低分、较低定票需要的关系模型支持分、单独补充转述所需的关系分。示例值来自八人验证局。引文、条件、否认和冲突仍受[证据检查](../core/understanding.mjs)约束。打包会同时检查两份权重和训练人数，拒绝覆盖已有文件。固定整份文件摘要，再对独立测试局跑[发言评测](../evaluation/README.md)。
 
-默认导出 `seat-ensemble-v1`。要按[票向归属](../docs/adr/0009-vote-attribution.md)核对同一目标的本人表态和转述，在三个分数后加 `--separate-reports`，另存为 `seat-ensemble-v2`。
+默认导出 `seat-ensemble-v1`。要按[票向归属](../docs/adr/0011-vote-attribution.md)核对同一目标的本人表态和转述，在三个分数后加 `--separate-reports`，另存为 `seat-ensemble-v2`。
 
 ```bash
 node training/pack-ensemble.mjs "$PRIVATE/sequence.json" "$PRIVATE/relations.json" \

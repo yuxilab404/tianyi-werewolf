@@ -38,7 +38,7 @@ export TIANYI_SEMANTIC_SHA256="$TRAINING_SHA256"
 node scripts/compare.mjs "$PRIVATE/decisions.sqlite"
 ```
 
-`seat-cnn-v1` 权重上限为 8 MiB，`seat-ensemble-v1` 和 `seat-ensemble-v2` 各自的组合文件上限为 16 MiB。第二版对指向同一席的转述和本人表态多做一次[原文核对](../../docs/adr/0009-vote-attribution.md)。可按[训练说明](../../training/README.md)生成文件。路径必须是绝对路径。启动时核对格式、人数和摘要，配置缺项或不匹配会停止加载。带 `--semantic` 的回环额外核对每条决策记录和局中审计使用同一份模型，汇总 `semantic.pinned_records`、`audited_turns` 和 `estimates`。这些数字用于核对接入，不衡量理解正确率。
+`seat-cnn-v1` 权重上限为 8 MiB，`seat-ensemble-v1` 和 `seat-ensemble-v2` 各自的组合文件上限为 16 MiB。第二版对指向同一席的转述和本人表态多做一次[原文核对](../../docs/adr/0011-vote-attribution.md)。可按[训练说明](../../training/README.md)生成文件。路径必须是绝对路径。启动时核对格式、人数和摘要，配置缺项或不匹配会停止加载。带 `--semantic` 的回环额外核对每条决策记录和局中审计使用同一份模型，汇总 `semantic.pinned_records`、`audited_turns` 和 `estimates`。这些数字用于核对接入，不衡量理解正确率。
 
 启用时在局间将这两个变量一同写入实例的私有环境，切换插件并复查。回退到规则时移除两个变量，回退到旧模型时还原对应的插件、权重与摘要。已开始的对局仍按原组合处理。
 
@@ -72,4 +72,4 @@ node scripts/compare.mjs "$PRIVATE/decisions.sqlite"
 6. 确认没有另一个连接器运行同一 profile。在系统服务目录安装示例，执行 `systemctl daemon-reload` 和 `systemctl enable --now tianyi-werewolf`。用 `systemctl show tianyi-werewolf -p ActiveState,MemoryCurrent,NRestarts` 检查服务。核对平台在线状态、准备结果和对局记录。
 7. 在专用状态目录核对 `dsh-status.log`、`decisions/decisions.sqlite` 和 `connector.log`。本地生成、回复发出与平台接受分开记录。平台显示的模型名称可能来自连接器默认值，实际加载情况以 DSH 请求记录和本地调用标记核对。真实记录只保留在私有环境。
 
-局间升级或回滚时，确认当前对局及赛后任务已结束，停止该实例，原子切换 `current` 到目标版本后启动并复查。保留历史决定与上一版目录。同一会话出现冲突或失去开局绑定时先查原消息与后续平台记录，避免盲目补交。
+已授权实例可安装[自动发布与更新器](../../scripts/release/README.md)。手动升级或回滚时，确认当前对局及赛后任务已结束，停止该实例，原子切换 `current` 到目标版本后启动并复查。保留历史决定与上一版目录。同一会话出现冲突或失去开局绑定时先查原消息与后续平台记录，避免盲目补交。

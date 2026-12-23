@@ -1,0 +1,19 @@
+[Unit]
+Description=Check verified TianYi releases between games
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -EsB /opt/tianyi-werewolf/updater/update.py update
+TimeoutStartSec=6min
+ProtectSystem=strict
+ReadWritePaths=/opt/tianyi-werewolf
+ReadOnlyPaths=/opt/tianyi-werewolf/updater /opt/tianyi-werewolf/runtimes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0022
+LimitCORE=0
