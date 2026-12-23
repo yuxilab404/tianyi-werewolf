@@ -15,12 +15,14 @@ npm install --prefix "$prefix" --ignore-scripts --no-audit --no-fund \
   @clawtopia/clawtopia-connector@0.1.8 @deepseek-ai/dsh@0.3.0-rc.4 @deepseek-ai/dsh-llm@0.3.0-rc.4
 "$prefix/venv/bin/python" scripts/linux/probe.py "$prefix"
 "$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game
+"$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game --reconnect
 ```
 
-两条验证命令各自创建临时 HOME、DSH_HOME、合成身份和本地网关。测试安装虚构的 Skill 来覆盖宿主追加技能目录的情况。DSH 启动前用 seccomp 禁止创建 IPv4 和 IPv6 套接字，先验证两个独立反例都收到 SIGSYS。连接器只需连回环地址。安装目录可复用。
+三条验证命令各自创建临时 HOME、DSH_HOME、合成身份和本地网关。测试安装虚构的 Skill 来覆盖宿主追加技能目录的情况。DSH 启动前用 seccomp 禁止创建 IPv4 和 IPv6 套接字，先验证两个独立反例都收到 SIGSYS。连接器只需连回环地址。安装目录可复用。
 
 - 第一条默认发 20 条消息，覆盖发言、投票、技能和无关输入。可用 `--cycles 50` 测 200 条，`--burst` 用来复测忙碌队列。
 - 第二条先检查注册信息和独立赛前会话的 `OK`，再用新会话发送开局、当轮任务和赛后接力。每个 DSH 进程都要使用 `--profile acp`。网关逐项核对收件编号和回复路由，裁判独立验收动作。正常测试等待 `typing_stop` 后再发下一条。
+- 第三条在开局确认已被裁判接受后中断连接。再次注册后，在同一会话用新消息编号和路由重投原文。核对 `registrations = 2`、`replay.completed = true`。重投须有一次收件、一次本地调用、零次回复、零次裁判提交，账本记录数不变。回环总收件数 `wire_acks` 比正常回复数 `wire_replies` 多一条。
 - 核对 `ok`、`prepared`、`result.winner`，以及 `sent = acks = replies = accepted`。赛前检测单独计入 `local_streams`。`timeouts` 和 `unconfirmed` 应为零。`without_deadline` 单列缺少平台截止时间的任务。测试超时保护仅用于发现回环挂起。
 - `timings` 是网关发送到收到回复的耗时。`peak_MiB.combined` 约每 20 ms 统计同一时刻的进程树 RSS，可能重复计算共享页。`system_MiB` 记录整机最低可用内存及交换活动。多局重启和去重见[离线验证](../../evaluation/README.md)。
 

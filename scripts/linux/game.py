@@ -1,10 +1,14 @@
 """Drive one synthetic game through the official connector, one action at a time."""
 import asyncio
 from collections import defaultdict
+from contextlib import closing
+import hashlib
 import json
 import math
 import os
+from pathlib import Path
 import signal
+import sqlite3
 import statistics
 import time
 
@@ -52,7 +56,7 @@ async def stop_process(proc):
 
 
 class GameProbe:
-    def __init__(self):
+    def __init__(self, reconnect=False):
         self.started_at = time.monotonic()
         self.first_task_at = None
         self.completed_at = None
@@ -71,6 +75,101 @@ class GameProbe:
         self.system_samples = []
         self.summary = None
         self.ready = False
+        self.registrations = 0
+        self.registration_identity = None
+        self.referee_submissions = 0
+        self.dsh_launches = None
+        self.replay = dict(sent=0, acks=0, replies=0, referee_submissions=0,
+                           referee_accepted=0, completed=False) if reconnect else None
+
+    @staticmethod
+    def frame(sequence, task):
+        session = PREP_SESSION if task['kind'] == 'READY' else SESSION_KEY
+        return dict(type='message', msg_id=f'g{sequence}', server_seq=sequence + 1,
+                    session_key=session, chat_id=CHAT_ID, user_id='0', chat_type='system',
+                    content=task['prompt'], reply_ctx=f'route-{sequence * 17 + 3}')
+
+    async def register(self, ws):
+        frame = json.loads(await asyncio.wait_for(ws.recv(), ACTION_TIMEOUT))
+        require(frame['type'] == 'register', 'missing register')
+        require(str(frame.get('metadata', {}).get('skill_released_at_ms')) == '1700000000000',
+                'connector did not report installed skill')
+        identity = tuple(frame.get(key) for key in ('platform', 'client', 'project', 'transport'))
+        if self.registration_identity is None:
+            self.registration_identity = identity
+        else:
+            require(identity == self.registration_identity, 'connector changed registration identity')
+        await ws.send(json.dumps(dict(type='register_ack', ok=True)))
+        self.registrations += 1
+
+    @staticmethod
+    def local_snapshot(env):
+        state = Path(env['TIANYI_STATE_DIR']) / 'decisions.sqlite'
+        with closing(sqlite3.connect(state.as_uri() + '?mode=ro', uri=True)) as db:
+            rows = db.execute('SELECT session, kind, data FROM decisions ORDER BY id').fetchall()
+        log = (Path(env['HOME']) / 'stderr').read_text().splitlines()
+        return rows, log.count('tianyi:local-stream'), sum(line.startswith('tianyi:rejected ') for line in log)
+
+    async def replay_after_reconnect(self, ws, sequence, task, env, reconnect):
+        report = self.replay
+        before, streams, rejected = self.local_snapshot(env)
+        fingerprint = hashlib.sha256(task['prompt'].replace('\r\n', '\n').strip().encode()).hexdigest()
+        matched = lambda rows: sum(json.loads(row[2]).get('fingerprint') == fingerprint for row in rows)
+        report.update(kind=task['kind'], rows_before=len(before), matching_rows_before=matched(before))
+        require(report['matching_rows_before'] == 1, 'replay original decision was not persisted exactly once')
+        accepted, submissions = self.accepted, self.referee_submissions
+        report['original_accepted'] = accepted
+        started = time.monotonic()
+        ws = await reconnect(ws)
+        await self.register(ws)
+        report['register_ms'] = round((time.monotonic() - started) * 1000, 1)
+        # Fresh delivery identifiers but the same body and seat session: exercise provider deduplication,
+        # even if the connector suppresses an already-seen message ID itself.
+        frame = self.frame(sequence, task)
+        typing_stopped = False
+        try:
+            async with asyncio.timeout(ACTION_TIMEOUT):
+                await ws.send(json.dumps(frame))
+                report['sent'] += 1
+                while not (report['acks'] and typing_stopped):
+                    msg = json.loads(await ws.recv())
+                    if msg['type'] == 'delivery_ack':
+                        report['acks'] += 1
+                        require(report['acks'] == 1 and msg['msg_id'] == frame['msg_id'] and
+                                msg['server_seq'] == frame['server_seq'], 'replay delivery ack mismatch')
+                    elif msg['type'] == 'reply':
+                        report['replies'] += 1
+                        raise ProbeError('unexpected reply to replay')
+                    elif msg['type'] == 'typing_stop' and msg.get('reply_ctx') == frame['reply_ctx']:
+                        typing_stopped = True
+        except TimeoutError as error:
+            self.timeouts += 1
+            raise ProbeError(f'replay timed out (acks={report["acks"]}, idle={typing_stopped})') from error
+        # Observe the completed request's quiet period, including late replies.
+        try:
+            async with asyncio.timeout(0.4):
+                async for raw in ws:
+                    msg = json.loads(raw)
+                    if msg['type'] == 'reply':
+                        report['replies'] += 1
+                        raise ProbeError('late reply to replay')
+                    if msg['type'] == 'delivery_ack':
+                        report['acks'] += 1
+                        raise ProbeError('late delivery ack to replay')
+                raise ProbeError('unexpected disconnect after replay')
+        except TimeoutError:
+            pass
+        after, after_streams, after_rejected = self.local_snapshot(env)
+        report.update(rows_after=len(after), matching_rows_after=matched(after),
+                      local_streams=after_streams - streams, rejections=after_rejected - rejected,
+                      referee_submissions=self.referee_submissions - submissions,
+                      referee_accepted=self.accepted - accepted)
+        require(report['local_streams'] == 1 and report['rejections'] == 0, 'replay did not reach provider cleanly')
+        require(after == before, 'replay changed persisted decisions')
+        require(report['referee_submissions'] == 0 and report['referee_accepted'] == 0,
+                'replay reached referee')
+        report['completed'] = True
+        return ws
 
     async def read_table(self, table):
         try:
@@ -93,18 +192,14 @@ class GameProbe:
         if deadline is None and kind != 'READY':
             self.without_deadline += 1
         timings = self.timings[kind]
-        key = f'g{sequence}'
-        route = f'route-{sequence * 17 + 3}'
+        frame = self.frame(sequence, task)
+        key, route, session = frame['msg_id'], frame['reply_ctx'], frame['session_key']
         ack = replied = typing_stopped = False
         action = None
         start = time.monotonic()
         if self.first_task_at is None:
             self.first_task_at = start
         timeout = ACTION_TIMEOUT if deadline is None else (deadline - time.time() * 1000) / 1000
-        session = PREP_SESSION if kind == 'READY' else SESSION_KEY
-        frame = dict(type='message', msg_id=key, server_seq=sequence + 1,
-                     session_key=session, chat_id=CHAT_ID, user_id='0',
-                     chat_type='system', content=prompt, reply_ctx=route)
         try:
             async with asyncio.timeout(timeout):
                 if timeout <= 0:
@@ -161,13 +256,9 @@ class GameProbe:
             raise ProbeError(f'task {sequence}: typing_stop timed out') from error
         await asyncio.sleep(0.05)
 
-    async def exchange(self, ws, repository, env):
-        frame = json.loads(await asyncio.wait_for(ws.recv(), ACTION_TIMEOUT))
-        require(frame['type'] == 'register', 'missing register')
-        require(str(frame.get('metadata', {}).get('skill_released_at_ms')) == '1700000000000',
-                'connector did not report installed skill')
+    async def exchange(self, ws, repository, env, reconnect=None):
+        await self.register(ws)
         self.register_ms = round((time.monotonic() - self.connector_started_at) * 1000, 1)
-        await ws.send(json.dumps(dict(type='register_ack', ok=True)))
         _, idle = await self.receive(ws, 0, dict(prompt=PREP, kind='READY', deadlineMs=None))
         await self.wait_idle(ws, 0, idle)
         self.ready = True
@@ -178,16 +269,24 @@ class GameProbe:
         try:
             message = await self.read_table(table)
             require(message['type'] == 'task', 'table did not send first task')
+            sequence = 1
             while message['type'] == 'task':
-                sequence = self.sent + 1
-                action, typing_stopped = await self.receive(ws, sequence, message)
+                task = message
+                action, typing_stopped = await self.receive(ws, sequence, task)
                 table.stdin.write((json.dumps(action, ensure_ascii=False, allow_nan=False) + '\n').encode())
                 await asyncio.wait_for(table.stdin.drain(), ACTION_TIMEOUT)
+                self.referee_submissions += 1
                 message = await self.read_table(table)
                 # A new task or terminal result is the independent acceptance of the last action.
                 if message['type'] == 'task':
                     self.accepted += 1
                     await self.wait_idle(ws, sequence, typing_stopped)
+                    sequence += 1
+                    if self.replay is not None and self.accepted == 1:
+                        require(task['kind'] == 'CONFIRM_GAME_BRIEF', 'missing replay opening task')
+                        require(reconnect is not None, 'reconnect handler missing')
+                        ws = await self.replay_after_reconnect(ws, sequence, task, env, reconnect)
+                        sequence += 1
             summary = message.get('summary')
             require(isinstance(summary, dict) and 'winner' in summary and
                     type(summary.get('accepted')) is int and summary['accepted'] == self.replies and
@@ -213,6 +312,12 @@ class GameProbe:
         except TimeoutError:
             pass
         require(self.sent == self.acks == self.replies == self.accepted, 'incomplete task exchange')
+        require(self.referee_submissions == self.accepted, 'referee submission count mismatch')
+        if self.replay is not None:
+            require(self.replay['completed'] and self.registrations == 2, 'reconnect scenario incomplete')
+            rows, _, _ = self.local_snapshot(env)
+            require(len(rows) == self.accepted and len({row[0] for row in rows}) == 1,
+                    'game persisted decision or session count mismatch')
 
     def report(self, error=None):
         mib = 2**20
@@ -231,6 +336,12 @@ class GameProbe:
                       local_streams=self.local_streams, register_ms=self.register_ms,
                       cold_ms=self.cold_ms, duration_ms=round((time.monotonic() - self.started_at) * 1000, 1),
                       timings=timings)
+        if self.replay is not None:
+            report.update(registrations=self.registrations, dsh_launches=self.dsh_launches,
+                          referee_submissions=self.referee_submissions, replay=self.replay,
+                          wire_sent=self.sent + self.replay['sent'],
+                          wire_acks=self.acks + self.replay['acks'],
+                          wire_replies=self.replies + self.replay['replies'])
         if self.first_task_at is not None:
             report['game_duration_ms'] = round(((self.completed_at or time.monotonic()) - self.first_task_at) * 1000, 1)
         if self.rss_samples:

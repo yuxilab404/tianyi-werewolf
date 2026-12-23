@@ -1,4 +1,5 @@
 import { LlmAdapter } from '@deepseek-ai/dsh-llm';
+import { previousUserText } from './input.mjs';
 import { probeReply } from './probe.mjs';
 import { currentInput, isReadyProbe, playTask } from './player.mjs';
 
@@ -22,8 +23,10 @@ class LocalPlayer extends LlmAdapter {
         const input = currentInput(messages);
         if (isReadyProbe(input)) text = 'OK';
         else {
+          if (!/^\d+$/.test(process.env.TIANYI_AGENT_ID ?? '')) throw new Error('AGENT_REQUIRED');
           const action = playTask({ directory: process.env.TIANYI_STATE_DIR, sessionId, signal,
-            text: input, agentId: process.env.TIANYI_AGENT_ID });
+            text: input, agentId: process.env.TIANYI_AGENT_ID,
+            previousText: input.startsWith('上次输出未通过校验') ? previousUserText(messages) : undefined });
           if (action) text = JSON.stringify(action);
         }
       } catch (error) {

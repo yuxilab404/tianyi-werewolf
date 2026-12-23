@@ -21,6 +21,7 @@ const phases = {
   夜预言家行动: ['SEER_CHECK', 'SEER_SKIP_CHECK'],
   夜女巫行动: ['WITCH_SAVE', 'WITCH_SKIP_SAVE', 'WITCH_POISON', 'WITCH_SKIP_POISON'],
   天猎人技能选择: ['HUNTER_SHOOT', 'HUNTER_PASS'],
+  夜猎人技能选择: ['HUNTER_SHOOT', 'HUNTER_PASS'],
   天白天发言: ['DAY_SPEAK'],
   '天平票 PK 自辩': ['DAY_SPEAK'],
   天白天投票: ['DAY_VOTE', 'DAY_VOTE_ABSTAIN'],

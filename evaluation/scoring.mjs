@@ -1,18 +1,43 @@
 import { decide } from '../core/engine.mjs';
+import { isDeepStrictEqual } from 'node:util';
+
+// 同一会话的数据库备份或重复输入可能包含相同账本记录。
+// kind 相同但记录不一致时拒绝合并，避免任意选取一个历史版本。
+export function uniqueRecords(records) {
+  const seen = new Map();
+  return records.filter(record => {
+    if (record.kind == null) return true;
+    if (!seen.has(record.kind)) {
+      seen.set(record.kind, record);
+      return true;
+    }
+    if (!isDeepStrictEqual(seen.get(record.kind), record)) throw new Error('CONFLICTING_RECORD');
+    return false;
+  });
+}
 
 // 每次只复算一个历史决策点。后续局面仍来自原局，prior 也保留
 // 原局已经做出的决定，适合在同一条件下比较不同算法。
 export function replayPoints(records, decideFn = decide) {
   const points = [];
   const prior = [];
-  for (const record of records) {
-    if (record.type !== 'turn') continue;
+  for (const record of uniqueRecords(records)) {
+    const rejected = record.type === 'rejection' && record.rejectedType === 'turn';
+    if (record.type !== 'turn' && !rejected) continue;
     const { kind, action, audit } = record;
-    const view = structuredClone({ ...record.view, prior });
+    if (record.supersedes != null) {
+      // 平台明确拒绝后才会重答当前窗口。原决策点保留，后续只沿用更正后的动作。
+      if (!prior.length || prior.at(-1).kind !== record.supersedes || kind === record.supersedes) {
+        throw new Error('INVALID_CORRECTION');
+      }
+      prior.pop();
+    }
+    if (rejected) continue;
+    const view = structuredClone({ ...record.view, prior: prior.map(entry => entry.decision) });
     const original = structuredClone({ action, audit });
     const replay = structuredClone(decideFn(structuredClone(view)));
     points.push({ kind, view, original, replay });
-    prior.push({ day: view.day, action: original.action, audit: original.audit });
+    prior.push({ kind, decision: { day: view.day, action: original.action, audit: original.audit } });
   }
   return points;
 }
@@ -53,6 +78,7 @@ function unknownAlignments(view) {
     if (c.day <= view.day && typeof c.wolf === 'boolean') known.set(c.seat, c.wolf);
   }
   for (const e of view.events) {
+    if (e.type === 'hunterResult' && e.day <= view.day) known.set(e.seat, false);
     if (e.type === 'reveal' && e.day <= view.day && roles.includes(e.role)) known.set(e.seat, e.role === 'WOLF');
   }
   const wolves = [...known.values()].filter(Boolean).length;

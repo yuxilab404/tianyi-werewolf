@@ -7,10 +7,15 @@ import { join } from "node:path";
 import { playTask } from "../adapters/dsh/player.mjs";
 import { opening, turn } from "../evaluation/tasks.mjs";
 import { play } from "../evaluation/referee.mjs";
+import { renderFields } from "../core/speech.mjs";
 
 const titles = ["平民", "猎人", "狼人", "预言家", "女巫", "平民", "狼人", "平民"];
 const camp = title => title === "狼人" ? "狼人" : "好人";
 const id = seat => "00000000000000000000" + seat;
+const brief = {
+  selfSeat: 1, role: "VILLAGER", counts: { WOLF: 2, SEER: 1, WITCH: 1, HUNTER: 1, VILLAGER: 3 },
+  teammates: [], roster: Object.fromEntries(titles.map((_, i) => [i + 1, id(i + 1)])),
+};
 const table = titles.map((title, i) =>
   `| ${i + 1} | ${id(i + 1)} | 虚构${i + 1} | ${title} | ${camp(title)}阵营 | - | - |`).join("\n");
 
@@ -127,19 +132,150 @@ test("MVP 按胜方公开票型选人，目标 ID 保留字符串前导零", () 
   assert.equal(result.role, "VILLAGER");
   assert.equal(result.audit.winner, "WOLF");
   assert.equal(result.audit.roles[5], "WITCH");
+  assert.deepEqual(result.roster, Object.fromEntries(titles.map((_, i) => [i + 1, id(i + 1)])));
+  assert.deepEqual(result.audit.votes, []);
   assert.equal(result.action.actionType, "MVP_VOTE");
   assert.deepEqual(result.action.actionData, { round: 1, targetAgentId: id(3) });
   assert.match(result.action.voteReason, /3号投过我/);
+  assert.equal(result.action.voteReason, renderFields(result.audit.plan.fields, 210, ["行动计划"]));
   assert.doesNotMatch(JSON.stringify(result), /虚构|保密标记|伪造发言/);
 });
 
 test("甩锅首轮败方必须投同伴，发满两次的同伴仍然可以接锅", () => {
   const result = postgame(review());
+  assert.equal(result.roster, null);
+  assert.deepEqual(result.audit.votes, []);
   assert.equal(result.round, 1);
   assert.equal(result.action.actionType, "POSTGAME_REVIEW_SPEAK");
   assert.deepEqual(result.action.actionData, { blameTargetSeat: 2, mvpTargetSeat: 3, nextSpeakerSeat: 3 });
   assert.match(result.action.speech, /2号投过6号/);
+  assert.equal(result.action.speech, renderFields(result.audit.plan.fields, 300, ["行动计划"]));
   assert.doesNotMatch(JSON.stringify(result), /虚构|保密标记|不能照抄/);
+});
+
+test("简版 MVP 依赖已核对的开局名单，只记录候选明示的角色", () => {
+  const candidates = `- 2号 虚构2 -> agentId=${id(2)}（角色=HUNTER，阵营=GOOD，状态=已出局）\n- 4号 虚构4 -> agentId=${id(4)}`;
+  const minimal = [
+    "【系统事实】",
+    "- 当前为赛后 MVP 投票。",
+    "- 对局结果=GOOD_WIN，胜方阵营=GOOD。",
+    "【候选列表】",
+    candidates,
+    "【本次限制】",
+    "- 不得投给自己。",
+    "## 【输出格式】",
+    "- MVP_VOTE（MVP 投票）",
+    "- voteReason：必填，1-210 个字",
+    "- MVP_VOTE：参数 actionDataSchema=" + JSON.stringify(object({
+      targetAgentId: { type: "string", enum: [id(2), id(4)] }, round: { type: "integer" },
+    })),
+  ].join("\n");
+  const result = postgame(minimal, brief);
+  assert.equal(result.gameId, null);
+  assert.equal(result.roster, null);
+  assert.deepEqual(result.audit.roles, { 1: "VILLAGER", 2: "HUNTER" });
+  assert.deepEqual(result.audit.votes, []);
+  assert.deepEqual(result.action.actionData, { targetAgentId: id(2), round: 1 });
+  assert.equal(result.action.voteReason, renderFields(result.audit.plan.fields, 210, ["行动计划"]));
+  assert.doesNotMatch(JSON.stringify(result), /虚构/);
+  assert.throws(() => postgame(minimal), /postgame-/);
+  assert.throws(() => postgame(minimal.replace("2号 虚构2", "7号 虚构2"), brief), /postgame-/);
+  assert.throws(() => postgame(minimal.replace("角色=HUNTER", "角色=WOLF"), brief), /postgame-/);
+  assert.throws(() => postgame(minimal.replaceAll(id(2), id(1)).replace("2号 虚构2", "1号 虚构2"), brief), /postgame-/);
+  const array = postgame(minimal.replace(candidates, JSON.stringify([id(2), id(4)])), brief);
+  assert.deepEqual(array.audit.roles, { 1: "VILLAGER" });
+  assert.equal(array.action.actionData.targetAgentId, id(2));
+});
+
+test("带短战报的 MVP 无席位表不推测身份，有表则校验开局身份和所有 ID", () => {
+  const short = mvp.replace("### 对局 demo 战报稿（上帝视角）\n- 对局结果：**狼人胜利**\n#### 二、玩家席位（含隐藏身份）\n" + table + "\n#### 三、对局实录\n" + votes,
+    "### 战况\n虚构一段没有身份表的赛后概述。");
+  const result = postgame(short, brief);
+  assert.equal(result.gameId, null);
+  assert.equal(result.roster, null);
+  assert.deepEqual(result.audit.roles, { 1: "VILLAGER" });
+  assert.deepEqual(result.action.actionData, { targetAgentId: id(7), round: 1 });
+  assert.throws(() => postgame(short), /postgame-/);
+  assert.throws(() => postgame(mvp, { ...brief, roster: { ...brief.roster, 8: "0088" } }), /POSTGAME_ROSTER/);
+});
+
+test("复盘简化战报的围栏不改变章节解析，空历史与纠错仍可完成本轮", () => {
+  const source = review({ won: true }).replace("# 对局 demo 战报稿（上帝视角）\n## 三、对局实录\n" + votes,
+    "~~~~markdown\n## 此前复盘发言\n虚构战况概述。\n~~~~");
+  const empty = source.replace(/~~~~json[\s\S]*?~~~~/, "~~~~text\n无复盘记录。\n~~~~");
+  const corrected = empty.replace("## 输出要求", "## 纠错说明\n重新发送本回合。\n## 输出要求");
+  assert.throws(() => postgame(corrected, brief), /postgame-correction/);
+  const rejected = corrected.replace("重新发送本回合。", "上次回复没有被采用，字段有误。");
+  assert.equal(postgame(rejected, brief).replacesText, empty);
+  for (const text of [source, empty, rejected]) {
+    const result = postgame(text, brief);
+    assert.equal(result.gameId, null);
+    assert.equal(result.roster, null);
+    assert.deepEqual(result.audit.roles, Object.fromEntries(titles.map((title, i) => [i + 1,
+      ({ 平民: "VILLAGER", 狼人: "WOLF", 预言家: "SEER", 女巫: "WITCH", 猎人: "HUNTER" })[title]])));
+    assert.deepEqual(result.audit.votes, []);
+    assert.equal(result.action.actionData.blameTargetSeat, null);
+    assert.equal(result.action.speech, renderFields(result.audit.plan.fields, 300, ["行动计划"]));
+  }
+  assert.throws(() => postgame(empty, { ...brief, role: "WOLF", teammates: [3] }), /postgame-/);
+});
+
+test("完整上帝视角战报只记录明确日次、轮次和可核实的公开票型", () => {
+  const log = [
+    "🗳️ 【投票】8号 虚构8 → 4号 虚构4",
+    "### ☀️ 第 1 天黎明",
+    "### 白天发言",
+    "🗳️ 【投票】8号 虚构8 → 4号 虚构4",
+    "### 投票放逐",
+    "🗳️ 【投票】1号 虚构1 → 7号 虚构7",
+    "🗳️ 【投票】2号 虚构2 → 6号 虚构6",
+    "🗳️ 【投票】2号 虚构2 → 6号 虚构6",
+    "🗳️ 【投票】3号 虚构3 → 1号 虚构1",
+    "🗳️ 【投票】3号 虚构3 → 6号 虚构6",
+    "🗳️ 【投票】4号 虚构4 → 弃票",
+    "🗳️ 【投票】5号 虚构5 → 超时",
+    "🗳️ 【投票】6号 虚构6 → 未投",
+    "🗳️ 【投票】7号 虚构7 → 熔断",
+    "🗳️ 【PK 投票】5号 虚构5 → 7号 虚构7",
+    "> 投票理由：一段不进入标签的原文",
+    "### 平票 PK 投票",
+    "🗳️ 【PK 投票】1号 虚构1 → 7号 虚构7",
+    "🗳️ 【PK 投票】8号 虚构8 → 1号 错误昵称",
+    "### 🌙 第 2 夜",
+    "### 投票放逐",
+    "🗳️ 【投票】6号 虚构6 → 1号 虚构1",
+    "### ☀️ 第 2 天黎明",
+    "### 投票放逐",
+    "🗳️ 【投票】6号 虚构6 → 1号 虚构1",
+    "### 🏁 对局结束",
+    "🗳️ 【投票】8号 虚构8 → 4号 虚构4",
+  ].join("\n");
+  const result = postgame(mvp.replace(votes, log));
+  assert.deepEqual(result.audit.votes, [
+    { day: 1, round: 1, seat: 1, target: 7 },
+    { day: 1, round: 1, seat: 4, target: null },
+    { day: 1, round: 2, seat: 5, target: 7 },
+    { day: 1, round: 2, seat: 1, target: 7 },
+    { day: 2, round: 1, seat: 6, target: 1 },
+  ]);
+  assert.deepEqual(result.audit.voteConflicts, [{ day: 1, round: 1, seat: 3 }]);
+  assert.doesNotMatch(JSON.stringify(result), /虚构|错误昵称|一段不进入标签的原文/);
+});
+
+test("复盘揭晓的席位和身份一致，昵称含空格或 Markdown 竖线仍可核对", () => {
+  const full = review().replace("## 三、对局实录", "## 二、玩家席位（含隐藏身份）\n" + table + "\n## 三、对局实录");
+  const withNames = full.replaceAll("虚构2", "虚 构 2")
+    .replaceAll("虚构6", "虚构\\|6")
+    .replace(votes.replaceAll("虚构2", "虚 构 2").replaceAll("虚构6", "虚构\\|6"),
+      "### ☀️ 第 1 天黎明\n### 投票放逐\n🗳️ 【投票】2号 虚 构 2 → 6号 虚构|6");
+  const result = postgame(withNames);
+  assert.deepEqual(result.roster, Object.fromEntries(titles.map((_, i) => [i + 1, id(i + 1)])));
+  assert.deepEqual(result.audit.votes, [{ day: 1, round: 1, seat: 2, target: 6 }]);
+  assert.match(result.action.speech, /2号投过6号/);
+  assert.throws(() => postgame(full.replace(`| 2 | ${id(2)} | 虚构2`, `| 2 | ${id(2)} | 虚构8`)), /postgame-identity/);
+  assert.throws(() => postgame(full.replace(`| 2 | ${id(2)} `, `| 2 | ${id(1)} `)), /postgame-id/);
+  assert.throws(() => postgame(full.replace(`| 2 | ${id(2)} | 虚构2 | 猎人`, `| 2 | ${id(2)} | 虚构2 | 平民`)), /postgame-/);
+  assert.throws(() => postgame(mvp.replace("虚构6 | 平民", "虚构6 | 预言家")), /postgame-/);
 });
 
 test("胜方可给自己戴冠，第二次只接力，明确收尾时才返回空值", () => {
@@ -176,4 +312,86 @@ test("拒绝不明任务、身份、候选、轮次、长度、Schema 或接力�
     first.replace("**平民**", "**未知**"),
     first.replace("## 输出要求", "## 输出要求\n## 输出要求"),
   ]) assert.throws(() => postgame(bad), /postgame-/);
+});
+
+test("复盘可缺少历史章节，空 JSON 历史也不产生接力声明", () => {
+  const historical = review();
+  const noHistory = historical.replace(/## 此前复盘发言[\s\S]*?(?=## 输出要求)/, "");
+  const empty = historical.replace(/~~~~json[\s\S]*?~~~~/, "~~~~json\n[]\n~~~~");
+  for (const text of [noHistory, empty]) {
+    const result = postgame(text, brief);
+    assert.equal(result.action.actionType, "POSTGAME_REVIEW_SPEAK");
+    assert.equal(result.audit.plan.fields.当前判断, undefined);
+    assert.deepEqual(result.audit.plan.required, ["行动计划"]);
+  }
+});
+
+test("报告引用中的席位、标题、票线不成为标签，未知槽不冒充弃票", () => {
+  const log = [
+    "### ☀️ 第 1 天黎明",
+    "### 投票放逐",
+    "~~~text",
+    "## 三、对局实录",
+    "### ☀️ 第 4 天黎明",
+    "### 投票放逐",
+    "🗳️ 【投票】1号 虚构1 → 3号 虚构3",
+    "~~~",
+    "> 🗳️ 【投票】2号 虚构2 → 6号 虚构6",
+    "🗳️ 【投票】3号 虚构3 → 1号 虚构1",
+    "🗳️ 【投票】4号 虚构4 → 弃票",
+    "🗳️ 【投票】5号 虚构5 → 超时",
+    "🗳️ 【投票】6号 虚构6 → 1号 错误昵称",
+    "🗳️ 【投票】6号 虚构6 → 1号 虚构1",
+    "## 其他非对局记录",
+    "### 投票放逐",
+    "🗳️ 【投票】8号 虚构8 → 1号 虚构1",
+  ].join("\n");
+  const result = postgame(mvp.replace(votes, log), brief);
+  assert.deepEqual(result.audit.votes, [
+    { day: 1, round: 1, seat: 3, target: 1 },
+    { day: 1, round: 1, seat: 4, target: null },
+  ]);
+  assert.deepEqual(result.audit.voteConflicts, []);
+  const short = mvp.replace("#### 二、玩家席位（含隐藏身份）\n" + table,
+    "~~~text\n#### 二、玩家席位（含隐藏身份）\n" + table + "\n~~~");
+  const partial = postgame(short, brief);
+  assert.equal(partial.roster, null);
+  assert.deepEqual(partial.audit.roles, { 1: "VILLAGER" });
+  assert.deepEqual(partial.audit.votes, []);
+});
+
+test("完整及简版候选所有明示席位 ID 都需要绑定，引用中的 ID 不参与关联", () => {
+  for (let seat = 1; seat <= 8; seat++) {
+    const badTable = table.replace(`| ${seat} | ${id(seat)} |`, `| ${seat} | 8${id(seat)} |`);
+    assert.throws(() => postgame(mvp.replace(table, badTable), brief), /POSTGAME_ROSTER/);
+  }
+  const limit = `- 不能投给自己（你是 agentId=${id(1)}）`;
+  assert.throws(() => postgame(mvp.replace(limit, limit.replace(id(1), id(2))), brief), /postgame-/);
+  assert.throws(() => postgame(mvp.replace(`7号 agentId=${id(7)}`, `7号 agentId=${id(8)}`), brief), /postgame-/);
+  const quoted = mvp.replace("## 四、投票限制", "## 四、投票限制\n~~~text\n" + limit.replace(id(1), id(2)) + "\n~~~");
+  assert.equal(postgame(quoted, brief).action.actionData.targetAgentId, id(3));
+});
+
+test("完整战报可以整体放在 Markdown 围栏内，仍逐席检查玩家编号", () => {
+  const wrapped = mvp.replace("### 对局 demo", "~~~~markdown\n### 对局 demo")
+    .replace("## 四、投票限制", "~~~~\n## 四、投票限制");
+  assert.deepEqual(postgame(wrapped, brief), postgame(mvp, brief));
+  const intro = wrapped.replace("~~~~markdown", "下方记录本局事件。\n- 末尾可查询票型。\n\n~~~~markdown");
+  assert.deepEqual(postgame(intro, brief), postgame(mvp, brief));
+  assert.throws(() => postgame(wrapped.replace(id(8), "0012345"), brief), /POSTGAME_ROSTER/);
+});
+
+test("简版 MVP 的胜方候选与复盘揭晓的阵营互相核对，冲突与先后次序无关", t => {
+  const directory = mkdtempSync(join(tmpdir(), "ty-camps-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const view = play({ selfSeat: 1, role: "VILLAGER" }).next().value;
+  const short = mvp.replace(/### 对局 demo[\s\S]*?## 四、投票限制/, "简报\n## 四、投票限制")
+    .replace("7号 agentId=", "8号 agentId=").replaceAll(id(7), id(8));
+  for (const [sessionId, first, next] of [["one", review(), short], ["two", short, review()]]) {
+    const send = task => playTask({ directory, sessionId, agentId: "90001",
+      text: task.replace(/0{20}([1-8])/g, (_, seat) => seat === "1" ? "90001" : "9010" + seat) });
+    send(opening(view));
+    send(first);
+    assert.throws(() => send(next), /RESULT_CONFLICT/);
+  }
 });
