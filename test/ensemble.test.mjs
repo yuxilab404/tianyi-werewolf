@@ -81,7 +81,7 @@ test('同一定位规则识别十至十二号、空格和兼容字符，训练�
   assert.throws(() => createSequence(fixture())(row), /INVALID_SPEECH/);
 });
 
-test('引文和支持不足的定票只记审计，关系模型不能单独替本人表态', () => {
+test('引文只记审计，支持不足的定票降为倾向，关系模型不能单独替本人表态', () => {
   const vote = { kind: 'vote', target: 4, anchor: [2, 3], score: .95 };
   const run = (text, other = []) => {
     const row = { seat: 1, text };
@@ -91,7 +91,8 @@ test('引文和支持不足的定票只记审计，关系模型不能单独替�
     return [detail.statements[0].estimate.withheld, stats.metrics.vote.tp];
   };
   assert.deepEqual(run('“投4号”', [vote]), ['quotation', 0]);
-  assert.deepEqual(run('我投4号。'), ['insufficientSupport', 0]);
+  assert.deepEqual(run('我投4号。'), [undefined, 0]);
+  assert.deepEqual(combine([vote], [], { seat: 1, text: '我投4号。' }, limits).map(m => [m.kind, m.demoted]), [['lean', true]]);
   assert.deepEqual(run('我投4号。', [vote]), [undefined, 1]);
   assert.deepEqual(combine([], [vote], speech, limits), []);
   assert.equal(combine([], [{ ...vote, kind: 'reported' }], speech, limits)[0].source, 'relations');

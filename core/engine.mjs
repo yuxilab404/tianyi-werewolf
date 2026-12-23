@@ -9,7 +9,7 @@ import { express } from './speech.mjs';
 
 const daytime = new Set(['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN']);
 
-export const versions = Object.freeze({ algorithmVersion: 'local-rules-4', strategyVersion: strategy.version });
+export const versions = Object.freeze({ algorithmVersion: 'local-rules-5', strategyVersion: strategy.version });
 
 // 替换函数仅用于受控的本地对照。任务解析、合法性、可见性和提交仍由同一条路径负责。
 export function createDecider({ algorithmVersion, strategyVersion, semanticVersion, classify, predict = forecastVotes, weigh = weight,
@@ -102,9 +102,8 @@ function evaluate(input, methods) {
     estimate: seat => snapshot(estimates[seat]), prediction: seat => votePredictions[seat],
     consequences: () => snapshot(selected),
   };
-  // 推测可参与加权和预测。公开举证只能使用可核实的记录，避免据模型命中指称某人跳身份或改票。
-  const publicTable = methods.classify ? { ...table, claims: {}, signals: [], statements: [],
-    announced: {}, tentative: {} } : table;
+  // 推测可参与加权和预测。公开举证只用规则与模型都认可的说法，不能仅据模型命中指称某人跳身份或改票。
+  const publicTable = table.confirmed ?? table;
   const plan = methods.plan(...snapshot([view, selected, publicTable, checks, change]), queries);
   if (customPlan && (plan?.actionType !== actionType || plan.target !== target)) {
     throw new Error('发言规划与已选动作不符');
@@ -116,11 +115,14 @@ function evaluate(input, methods) {
     if (limit != null) action[field] = express({ fields: plan.fields, required: plan.required }, limit);
   }
   const { ballots, signals, claims, statements, announced, tentative, cast } = table;
+  const { confirmed } = table;
   const audit = {
     version: 2, algorithmVersion: methods.algorithmVersion, strategyVersion: methods.strategyVersion,
     ...(methods.semanticVersion && { semanticVersion: methods.semanticVersion }),
     worlds, constraints, excludedByPhase, phaseConflict, votePredictions, voteReasons,
-    evidence: { ballots, signals, statements, claims, announced, tentative, cast },
+    evidence: { ballots, signals, statements, claims, announced, tentative, cast,
+      ...(confirmed && { confirmed: { ballots: confirmed.ballots, signals: confirmed.signals, claims: confirmed.claims,
+        announced: confirmed.announced, tentative: confirmed.tentative } }) },
     alternatives, selected: { actionType, target }, plan, change,
     wolfProbabilities: Object.fromEntries(Object.entries(estimates).map(([s, v]) => [s, v.wolf])),
     roleCertainty: Object.fromEntries(Object.entries(estimates).map(([s, v]) => [s, v.certain])),

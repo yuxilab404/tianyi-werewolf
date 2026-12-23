@@ -2,14 +2,32 @@ import { createSequence } from './sequence.mjs';
 import { createRelations } from './relations.mjs';
 
 const quotes = new Map([['“', '”'], ['‘', '’'], ['「', '」'], ['『', '』'], ['"', '"'], ["'", "'"]]);
-function inQuote(text, end) {
-  const stack = [];
-  for (let i = 0; i < end; i++) {
+const apostrophe = (text, i) => text[i] === "'" && /[A-Za-z0-9]/.test(text[i - 1] ?? '') && /[A-Za-z]/.test(text[i + 1] ?? '');
+
+// 返回引文内容的区间。漏写后引号时只算到本句末，不能让后文全部变成引述。
+function quotations(text) {
+  const spans = [];
+  const open = [];
+  for (let i = 0; i < text.length; i++) {
     const c = text[i];
-    if (c === stack.at(-1)) stack.pop();
-    else if (quotes.has(c)) stack.push(quotes.get(c));
+    if (apostrophe(text, i)) continue;
+    const depth = open.findLastIndex(q => q.end === c);
+    if (depth >= 0) {
+      spans.push([open[depth].start, i]);
+      open.length = depth;
+    } else if (quotes.has(c)) open.push({ end: quotes.get(c), start: i + 1 });
   }
-  return stack.length > 0;
+  for (const { start } of open) {
+    const stop = text.slice(start).search(/[。！!？?；;\n]/);
+    spans.push([start, stop < 0 ? text.length : start + stop]);
+  }
+  return spans;
+}
+
+// 只给席号加引号是强调，例如：我的票投“4号”。
+function inQuote(text, [start, end]) {
+  return quotations(text).some(([from, to]) => from <= start && start < to &&
+    !/^\s*(?:号(?:玩家)?)?\s*$/.test(text.slice(from, start) + text.slice(end, to)));
 }
 
 const key = m => m.kind + '/' + m.target;
@@ -19,6 +37,7 @@ const key = m => m.kind + '/' + m.target;
 export function combine(sequence, relations, speech, limits) {
   const supports = new Map(relations.map(m => [key(m), m]));
   const reported = new Set();
+  const weak = [];
   const out = [];
   for (const m of sequence) {
     const evidence = supports.get(key(m));
@@ -28,14 +47,20 @@ export function combine(sequence, relations, speech, limits) {
       reported.add(m.target);
       if (evidence?.owners) hit.owners = evidence.owners;
     } else if (m.kind === 'vote' || m.kind === 'lean') {
-      if (inQuote(speech.text, m.anchor[0])) hit.withheld = 'quotation';
+      if (inQuote(speech.text, m.anchor)) hit.withheld = 'quotation';
       // 关系模型可以否决这一候选。它本身不能撤销此前的票意。
       else if (supports.has('denied/' + m.target)) hit.withheld = 'denied';
       else if (supports.has('conditional/' + m.target)) hit.withheld = 'conditional';
       else if (m.kind === 'vote' && m.score < limits.sequenceVote &&
-          !(evidence && evidence.score >= limits.relationVote)) hit.withheld = 'insufficientSupport';
+          !(evidence && evidence.score >= limits.relationVote)) weak.push(hit);
     }
     out.push(hit);
+  }
+  // 已过序列模型阈值但支持不足的唯一票意降为倾向。已有明确方向或彼此不同时只留审计。
+  const settled = out.some(m => (m.kind === 'vote' || m.kind === 'lean') && !m.withheld && !weak.includes(m));
+  for (const hit of weak) {
+    if (settled || weak.some(m => m.target !== hit.target)) hit.withheld = 'insufficientSupport';
+    else Object.assign(hit, { kind: 'lean', demoted: true });
   }
   for (const m of relations) {
     if (m.kind === 'reported' && !reported.has(m.target) && m.score >= limits.relationReport) {

@@ -60,10 +60,13 @@ def batches(rows, vocab, board_size):
                 seats[i, :n] = torch.tensor(row.targets)
             y = torch.tensor([r.labels for r in part], dtype=torch.float32)
             mask = torch.tensor([r.mask for r in part], dtype=torch.float32)
-            # 辅助任务只在定票与倾向均有监督时计算。混合口径的旧票向不更新定票头。
+            # 辅助任务判断本人想投谁，不分定票和倾向。两者都有监督时取并集，否则用混合口径的旧标注。
+            # 旧标注只更新辅助头和共享层，不更新定票头与倾向头。
             a, b = regions["vote"], regions["lean"]
-            weak = torch.maximum(y[:, a], y[:, b])
-            known = mask[:, a] * mask[:, b]
+            mixed = torch.tensor([r.mixed for r in part], dtype=torch.float32)
+            weak = torch.maximum(torch.maximum(y[:, a], y[:, b]), mixed)
+            known = torch.maximum(mask[:, a] * mask[:, b],
+                                  torch.tensor([r.mixed_mask for r in part], dtype=torch.float32))
             yield ids, seats, torch.cat([y, weak], 1), torch.cat([mask, known], 1)
 
 
@@ -125,7 +128,7 @@ def export(net, vocab, limits):
                 head=base.encode(net.head.weight), headBias=base.encode(net.head.bias))
 
 
-def fit(train, validation, board_size, *, epochs, seed, min_positives, stats):
+def fit(train, validation, board_size, *, epochs, seed, min_positives, stats, device="cpu"):
     require(type(board_size) is int and board_size in (8, 12), "只支持 8 或 12 席")
     require(type(seed) is int and 0 <= seed < 2**63, "种子无效")
     require(all(type(x) is int and x > 0 for x in (epochs, min_positives)), "轮次和最低正例数应为正整数")
@@ -133,7 +136,7 @@ def fit(train, validation, board_size, *, epochs, seed, min_positives, stats):
     torch.manual_seed(seed)
     rng = random.Random(seed)
     vocab = vocabulary(train)
-    net = SequenceNet(vocab, board_size)
+    net = SequenceNet(vocab, board_size).to(device)
     training = list(batches(train, vocab, board_size))
     valid = list(batches(validation, vocab, board_size))
     seen = base.support(training, board_size)
@@ -141,12 +144,14 @@ def fit(train, validation, board_size, *, epochs, seed, min_positives, stats):
     enabled = {k for k in base.FIELDS if min(seen[k], held[k]) >= min_positives}
     require(enabled, "没有同时满足训练与验证正例数要求的类别")
     stats.update(trainer="semantic-bilstm-1", boardSize=board_size, seed=seed, epochs=epochs,
-                 minPositives=min_positives, trainPositives=seen, validationPositives=held)
+                 minPositives=min_positives, trainPositives=seen, validationPositives=held, device=device,
+                 mixedVotePositives=[int(sum(any(r.mixed) for r in rows)) for rows in (train, validation)])
     optimizer = torch.optim.AdamW(net.parameters(), lr=.006, weight_decay=.02)
     scheduler = torch.optim.lr_scheduler.MultiStepLR(optimizer, [6, 9, 11], gamma=.5)
 
     def expand(roles, targets):
-        return torch.tensor([*roles, *(p for p in targets for _ in range(board_size))], dtype=torch.float32)
+        return torch.tensor([*roles, *(p for p in targets for _ in range(board_size))],
+                            dtype=torch.float32, device=device)
 
     positive = expand([2, 3, 3, 4, 5], [3, 3, 3, 5, 2, 2, 3, 4, 5, 3, 5, 4, 2])
     importance = expand([1] * 5, [1, 1, 1, 1, .85, .85, 1.6, 1.5, 1.5, 1.25, 1.5, 1, .5])
@@ -154,7 +159,8 @@ def fit(train, validation, board_size, *, epochs, seed, min_positives, stats):
     for epoch in range(1, epochs + 1):
         net.train()
         rng.shuffle(training)
-        for ids, seats, labels, mask in training:
+        for batch in training:
+            ids, seats, labels, mask = (t.to(device) for t in batch)
             optimizer.zero_grad(set_to_none=True)
             losses = F.binary_cross_entropy_with_logits(net(ids, seats), labels, pos_weight=positive,
                                                         reduction="none")
@@ -183,12 +189,14 @@ def main():
     parser.add_argument("--seed", type=int, default=426)
     parser.add_argument("--epochs", type=int, default=12)
     parser.add_argument("--min-positives", type=int, default=10)
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu", help="cuda 只加速训练，不保证逐位复现")
     args = parser.parse_args()
     require(not args.output.exists(), "请指定新的输出文件")
+    require(args.device == "cpu" or torch.cuda.is_available(), "没有可用的 CUDA 显卡")
     stats = {}
     train, validation = base.load_splits(args.train, args.validation, args.board_size, args.core, stats=stats)
     frozen = fit(train, validation, args.board_size, epochs=args.epochs, seed=args.seed,
-                 min_positives=args.min_positives, stats=stats)
+                 min_positives=args.min_positives, stats=stats, device=args.device)
     payload = json.dumps(export(*frozen), allow_nan=False, ensure_ascii=False, separators=(",", ":")).encode()
     with args.output.open("xb") as stream:
         stream.write(payload)

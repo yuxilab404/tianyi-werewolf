@@ -66,6 +66,15 @@ def check_board(trainer, core, folder, size):
     check.assertEqual(stats["trainPositives"]["vote"], 12)
     check.assertEqual(stats["trainPositives"]["lean"], 12)
     check.assertNotIn("乙", vocab[0])
+    # 旧口径票意进入最后一列辅助监督，定票和倾向仍然没有监督。遗言两边都不计。
+    regions = dict(base.regions(size))
+    for text, last, weak in (("我投2号", False, 1), ("我投2号", True, 0)):
+        item = dict(text=text, seat=1, lastWord=last, labels={"vote": [2]})
+        sample = base.example(item, base.validate_item(item, size), base.tokenize([text], size, core)[0]["tokens"], size)
+        _, _, y, mask = next(trainer.batches([sample], vocab, size))
+        check.assertEqual((y[0, -size:].sum().item(), mask[0, -size:].sum().item()), (weak, weak))
+        for key in ("vote", "lean"):
+            check.assertFalse(mask[0, regions[key]].any().item())
     check.assertEqual(list(vocab[1].values()), list(range(2, 2 + len(vocab[1]))))
     model = trainer.export(*frozen)
     check.assertEqual(model["boardSize"], size)

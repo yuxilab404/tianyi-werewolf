@@ -1,5 +1,5 @@
 import { interpret } from '../core/language.mjs';
-import { observations } from '../core/understanding.mjs';
+import { interpretEstimates } from '../core/understanding.mjs';
 import { isSeatNumber } from '../core/board.mjs';
 
 const fields = ['claim', 'good', 'wolf', 'save', 'poison', 'suspect', 'trust',
@@ -41,6 +41,18 @@ export function ruleLabels(speech, size) {
   }
   if (claims[speech.seat]) current.set('role', { kind: claims[speech.seat], target: 0 });
   return [...current.values()];
+}
+
+// 与运行端共用冲突、降级和规则补充。未决候选只保留在审计中，不计分。
+function modelLabels(speech, size, classify) {
+  const { statements, claims } = interpretEstimates([{ ...speech, type: 'speech', day: 1, round: 1 }], classify, size);
+  const labels = claims[speech.seat] ? [{ kind: claims[speech.seat], target: 0 }] : [];
+  for (const { kind, target, estimate, scope } of statements) {
+    if (kind === 'claim' || estimate?.conflict || estimate?.withheld) continue;
+    if (estimate) labels.push({ kind: estimate.label, target, owners: (estimate.owners ?? []).map(s => [s, target]) });
+    else if (kind === 'withdraw' && scope === 'vote' && target) labels.push({ kind, target });
+  }
+  return labels;
 }
 
 function metric() {
@@ -102,12 +114,7 @@ export function scoreSpeech(items, size, classify = ruleLabels) {
     }
     // 只向分类器交付当时公开的三个字段，标签与局号始终在评分端。
     const speech = { seat, text, lastWord };
-    const output = classify === ruleLabels ? classify(speech, size) : classify(speech);
-    // 模型输出使用同一层冲突判断，未决的互斥候选只保留在审计中。
-    const selected = classify === ruleLabels ? output :
-      observations(output, speech, size).filter(m => !m.conflict && !m.withheld).map(m => ({
-        kind: m.kind, target: m.target, owners: [...m.actors].map(s => [s, m.target]),
-      }));
+    const selected = classify === ruleLabels ? classify(speech, size) : modelLabels(speech, size, classify);
     for (const { kind, target, owner, owners = [] } of selected) {
       if (roles.includes(kind)) {
         if (kind !== 'WOLF' || item.includesWolf) guess.claim.add(kind);
