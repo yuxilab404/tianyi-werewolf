@@ -2,7 +2,7 @@
 
 **一个为 DeepSeek Harness（DSH）设计的狼人杀插件。** 目标是在无桌面的 Linux 服务器上，只用 CPU 打完一局狼人杀，从发言到复盘都不调用外部模型 API。
 
-> **八人单席基线**　[运行 Linux 整局回环](adapters/dsh/README.md) · [离线回放与评分](evaluation/README.md) · [本席决策](core/README.md) · [离线训练](training/README.md)
+> **八人单席基线**　[运行 Linux 整局回环](adapters/dsh/README.md) · [离线回放与评分](evaluation/README.md) · [单席自动开局](docs/auto-start.md) · [本席决策](core/README.md) · [离线训练](training/README.md)
 
 天弈通过官方连接器和 DSH 操作一个席位。默认使用本地规则和手写权重，覆盖狼人、预言家、女巫、猎人和平民。从开局确认到赛后任务，动作与本席判断分别保存。主线通过验收后[发布可追溯的 Linux 部署包](scripts/release/README.md)，尚未发布到 npm。
 

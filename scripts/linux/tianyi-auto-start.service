@@ -1,0 +1,27 @@
+[Unit]
+Description=TianYi single-seat off-peak check
+After=network-online.target tianyi-werewolf.service
+ConditionPathExists=/etc/tianyi-werewolf/auto-start.env
+ConditionPathExists=/opt/tianyi-werewolf/auto-start/auto_start.py
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+User=ty-player
+StateDirectory=ty-player ty-auto-start
+StateDirectoryMode=0700
+ReadOnlyPaths=/var/lib/ty-player
+WorkingDirectory=/var/lib/ty-auto-start
+UMask=0077
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+LimitCORE=0
+MemoryMax=96M
+TasksMax=12
+TimeoutStartSec=90s
+EnvironmentFile=/etc/tianyi-werewolf/agent.env
+EnvironmentFile=/etc/tianyi-werewolf/auto-start.env
+ExecStart=/usr/bin/python3 -B -Es /opt/tianyi-werewolf/auto-start/auto_start.py --apply

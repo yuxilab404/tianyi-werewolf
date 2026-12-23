@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -294,4 +295,12 @@ class SwitchTest(unittest.TestCase):
         lock.symlink_to('current/plugin/adapters/dsh/index.mjs')
         with self.assertRaises(OSError):
             update.run_locked(self.root, 'update')
+        self.latest.assert_not_called()
+
+    def test_actual_seating_entry_uses_same_exclusive_lock(self):
+        with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1] / 'linux'), *sys.path]):
+            from auto_start import locked, UPDATE_LOCK
+        self.assertEqual(UPDATE_LOCK, update.BASE / 'update.lock')
+        with locked(self.root, self.root / 'update.lock'):
+            self.assertIn('持锁', update.run_locked(self.root, 'update'))
         self.latest.assert_not_called()

@@ -1,0 +1,11 @@
+[Unit]
+Description=Check TianYi seat availability every two minutes
+
+[Timer]
+OnActiveSec=60s
+OnUnitInactiveSec=120s
+AccuracySec=1s
+Unit=tianyi-auto-start.service
+
+[Install]
+WantedBy=timers.target
