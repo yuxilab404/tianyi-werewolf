@@ -265,3 +265,65 @@ test('平票自辩的短查验给建议预留空间，不把建议当成承诺',
   assert.match(action.speech, /预言家.*6号查杀.*7号金水.*建议出6/);
   assert.doesNotMatch(action.speech, /我投/);
 });
+
+test('点名问查验只回答本席已知结果，问身份不会把藏神逼成明牌', t => {
+  const v = state('SEER', { checks: [good], events: [talk(2, '3号，你昨晚验了谁？')] });
+  const action = seat(t, v)(turn(v));
+  assert.match(action.speech, /【查验结果】回应2号。我第1晚验4号是好人/);
+  assert.doesNotMatch(action.speech, /投票记录|首投|复投/);
+  const table = readTable(state('VILLAGER', { selfSeat: 1, events: [talk(3, action.speech)] }));
+  assert.equal(table.claims[3], 'SEER');
+  assert.deepEqual(table.signals.map(s => [s.kind, s.target]), [['checkGood', 4]]);
+
+  const events = [talk(2, '３号，你是什么身份？')];
+  for (const role of ['WITCH', 'HUNTER', 'WOLF']) {
+    const { action, audit } = decide(state(role, { events, privateInfo: {
+      checks: [], teammates: role === 'WOLF' ? [6] : [], potions: [{ day: 1, seat: 5, kind: 'save' }],
+    } }));
+    assert.equal(audit.plan.identity, undefined);
+    assert.match(action.speech, /回应2号.*暂不公开具体身份/);
+    assert.doesNotMatch(action.speech, /投票记录|女巫|猎人|狼人|救|6号/);
+  }
+  const villager = decide(state('VILLAGER', { events })).action.speech;
+  assert.match(villager, /【身份声明】回应2号。我是平民/);
+  assert.equal(readTable(state('SEER', { selfSeat: 1, events: [talk(3, villager)] })).claims[3], 'VILLAGER');
+});
+
+test('点名问本轮票向不翻上轮实投，询问历史票时不借更早记录代答昨天', () => {
+  const ask = (text, checks = [], day = 2) => decide(state('SEER', { day, checks,
+    events: [cast(3, 5), talk(2, text, day)] })).action.speech;
+  const current = ask('3号，你这轮打算投谁？', [good, hit]);
+  assert.match(current, /【行动计划】回应2号。我投6号/);
+  assert.doesNotMatch(current, /我投了5号|投票记录/);
+  assert.equal(readTable(state('VILLAGER', { day: 2, selfSeat: 1,
+    events: [talk(3, current, 2)] })).announced[3], 6);
+  assert.match(ask('3号你准备投谁？'), /回应2号。我还没定票/);
+  assert.match(ask('3号，你打算改票吗？'), /回应2号。我还没定票/);
+  assert.match(ask('3号，你投给了谁？'), /第1天首投我投了5号/);
+  assert.match(ask('3号，你昨天投了谁？'), /第1天首投我投了5号/);
+  const missing = ask('3号，你昨天投了谁？', [], 3);
+  assert.match(missing, /没有可核对.*投票记录/);
+  assert.doesNotMatch(missing, /我投了5号/);
+  assert.match(ask('3号，你今天首投投了谁？'), /没有可核对.*投票记录/);
+  for (const text of ['3号，你怎么看7号？', '3号，我听过了。4号，你上轮投给谁？',
+    '3号，4号昨天投了谁？', '3号，你觉得7号是什么身份？', '3号，你知道他验了谁？',
+    '3号，你听到“5号，你上轮投给谁？”了吗？']) {
+    assert.doesNotMatch(ask(text), /回应2号|投票记录|我投了5号/);
+  }
+});
+
+test('已投给谁和打算投谁指向不同窗口，不确定时不替问题补时态', () => {
+  const ask = question => decide(state('SEER', { day: 2, checks: [good, hit],
+    events: [cast(3, 5), talk(2, '3号，' + question + '？', 2)] })).action.speech;
+  for (const q of ['你已经投给谁了', '你把票投给谁了', '你投谁了', '你上轮弃票了吗']) {
+    const text = ask(q);
+    assert.match(text, /回应2号，第1天首投我投了5号/);
+    assert.match(text, /【行动计划】我投6号/);
+  }
+  for (const q of ['你准备投谁', '你这轮投给谁', '你已经决定投谁了吗']) {
+    const text = ask(q);
+    assert.match(text, /【行动计划】回应2号。我投6号/);
+    assert.doesNotMatch(text, /投了5号/);
+  }
+  assert.doesNotMatch(ask('你的投票依据是什么'), /回应2号|投了5号/);
+});
