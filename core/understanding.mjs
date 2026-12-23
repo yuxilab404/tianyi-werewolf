@@ -221,6 +221,8 @@ const checked = new Set(['vote', 'checkGood', 'checkWolf', 'suspect', 'trust']);
 export function corroborate(rules, estimated) {
   const same = s => [s.eventIndex, s.kind, s.target].join('-');
   const agreed = new Set();
+  // 模型只认倾向时，不能印证规则读出的确定承诺。
+  const committed = new Set();
   const byEvent = new Map();
   const at = index => {
     if (!byEvent.has(index)) byEvent.set(index, { kept: [], unsettled: null });
@@ -229,7 +231,10 @@ export function corroborate(rules, estimated) {
   for (const s of estimated.statements) {
     if (!s.estimate) continue;
     const { conflict, withheld, conditional } = s.estimate;
-    if (s.mode === 'uncertain' && !conflict && !withheld && !conditional) agreed.add(same(s));
+    if (s.mode === 'uncertain' && !conflict && !withheld && !conditional) {
+      agreed.add(same(s));
+      if (s.estimate.label === 'vote') committed.add(same(s));
+    }
     else if (s.kind === 'vote' && s.mode !== 'reported' && withheld !== 'duplicate') at(s.eventIndex).unsettled = s;
   }
   for (const s of estimated.statements) {
@@ -238,7 +243,8 @@ export function corroborate(rules, estimated) {
   for (const s of rules.statements) {
     const entry = at(s.eventIndex);
     const firm = checked.has(s.kind) && s.actor === s.speaker && (s.mode === 'direct' || s.tentative);
-    if (!firm || agreed.has(same(s))) entry.kept.push(s);
+    const support = s.kind === 'vote' && !s.tentative ? committed : agreed;
+    if (!firm || support.has(same(s))) entry.kept.push(s);
     else if (s.kind === 'vote') entry.unsettled = s;
   }
   const statements = [...byEvent].sort(([a], [b]) => a - b).flatMap(([eventIndex, { kept, unsettled }]) => {

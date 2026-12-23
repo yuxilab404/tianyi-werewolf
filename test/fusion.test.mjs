@@ -171,3 +171,15 @@ test('附条件的票意只作倾向，规则读成定票时也不能用来公�
   // 只有条件、没有本人票意时，不凭空多出一条倾向。
   assert.deepEqual(read([talk(3, text)], { [text]: [hit(text, 'conditional', 4)] }).tentative, {});
 });
+
+test('支持不足而降级的票意不能印证规则读出的定票，公开发言不据此指称改票', () => {
+  const text = '我投4号。', soft = '我倾向投4号。';
+  const run = (words, hits) => read([talk(3, words), ballot(3, 5)],
+    { [words]: combine(hits, [], { seat: 3, text: words }, limits) }, { day: 2 }).confirmed;
+  assert.equal(run(text, [hit(text, 'vote', 4)]).ballots[0].promised, 4);
+  assert.equal(run(text, [hit(text, 'vote', 4, { score: .7 })]).ballots[0].promised, null);
+  assert.equal(run(text, [hit(text, 'lean', 4)]).ballots[0].promised, null);
+  // 规则也只读出倾向时，模型的定票或倾向都可以印证，但仍不算承诺。
+  const same = kind => read([talk(3, soft)], { [soft]: [hit(soft, kind, 4)] }).confirmed;
+  for (const kind of ['vote', 'lean']) assert.deepEqual([same(kind).announced, same(kind).tentative], [{}, { 3: 4 }]);
+});
