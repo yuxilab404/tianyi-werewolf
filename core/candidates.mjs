@@ -2,7 +2,7 @@ import { analyzeBallot, directWins } from './consequences.mjs';
 
 // 调整策略参数时同步更换版本，以便按行动时版本复核。
 export const strategy = Object.freeze({
-  version: 'eight-seat-v1',
+  version: 'eight-seat-v2',
   voteImpact: 0.35, support: 0.045, information: 0.035,
   consensus: 6, certainFinish: 10, poison: 0.58, shoot: 0.46,
 });
