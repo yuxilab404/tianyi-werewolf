@@ -48,15 +48,10 @@ class PackageTest(unittest.TestCase):
             for part in ('core', 'adapters/dsh', 'scripts/linux'):
                 shutil.copytree(source / part, root / part)
             shutil.copy(source / 'scripts/pack.mjs', root / 'scripts')
-            launchers = {'arena.py', 'auto_start.py', 'tianyi-auto-start.service', 'tianyi-auto-start.timer'}
-            for file in launchers:
-                (root / 'scripts/linux' / file).write_text('synthetic launcher')
+            for file in ('arena.py', 'auto_start.py', 'tianyi-auto-start.service', 'tianyi-auto-start.timer'):
+                (root / 'scripts/linux' / file).write_text('separate-launcher')
             first = bundle.build(root, SHA)
-            self.assertTrue({'scripts/linux/' + file for file in launchers} <= bundle.read_bundle(first, SHA).keys())
-            (root / 'scripts/linux/arena.py').unlink()
-            with self.assertRaises(ValueError):
-                bundle.build(root, SHA)
-            (root / 'scripts/linux/arena.py').write_text('synthetic launcher')
+            self.assertNotIn(b'separate-launcher', first)
             for path in ('core/weights.json', 'adapters/dsh/.env', 'scripts/linux/private.py', 'decisions.sqlite'):
                 (root / path).write_text('private-test-value')
             self.assertEqual(first, bundle.build(root, SHA))
@@ -288,12 +283,10 @@ class SwitchTest(unittest.TestCase):
         self.assertEqual(self.player.events, [])
         self.assertEqual(self.worker.current(), 'baseline')
 
-    def test_launcher_lock_excludes_upgrade(self):
-        lock = self.root / 'auto.lock'
-        lock.touch()
-        with patch.object(update, 'AUTO_LOCK', lock, create=True), lock.open('rb') as stream:
-            fcntl.flock(stream, fcntl.LOCK_EX)
-            with patch.object(update, 'Seat', return_value=self.player):
-                self.assertIn('持锁', update.run_locked(self.root, 'update'))
-            self.latest.assert_not_called()
-            self.assertEqual(self.player.events, [])
+    def test_never_replace_or_follow_a_lock_link(self):
+        lock = self.root / 'update.lock'
+        lock.unlink()
+        lock.symlink_to('current/plugin/adapters/dsh/index.mjs')
+        with self.assertRaises(OSError):
+            update.run_locked(self.root, 'update')
+        self.latest.assert_not_called()

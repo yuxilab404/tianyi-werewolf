@@ -1,6 +1,5 @@
 """单席安装器。只有已由管理员安装的这份脚本可以切换 current 和控制服务。"""
 import argparse
-from contextlib import ExitStack
 import fcntl
 import json
 import os
@@ -14,8 +13,6 @@ from github_release import latest, verified_release
 from seat import Seat
 
 BASE = Path('/opt/tianyi-werewolf')
-AUTO_LOCK = Path('/var/lib/ty-auto-start/lock')
-AUTO_CONFIG = Path('/etc/tianyi-werewolf/auto-start.env')
 
 
 def sync_dir(path):
@@ -151,21 +148,14 @@ class Updater:
 
 
 def run_locked(root, mode):
-    with ExitStack() as stack:
-        # 入座任务由动态用户创建自己的锁，管理员只读打开，绝不替换或更改属主。
-        locks = [root / 'update.lock']
-        if AUTO_LOCK.exists():
-            locks.append(AUTO_LOCK)
-        elif AUTO_CONFIG.exists() and (root / 'current/scripts/linux/auto_start.py').is_file():
-            return '等待自动开局任务初始化互斥锁'
-        for path in locks:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            stack.callback(os.close, fd)
-            require(stat.S_ISREG(os.fstat(fd).st_mode), '互斥锁类型不符')
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return '其他操作持锁，跳过'
+    # 管理员预建、入房任务共用同一个 inode。只读打开，绝不替换或跟随链接。
+    fd = os.open(root / 'update.lock', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as lock:
+        require(stat.S_ISREG(os.fstat(fd).st_mode), '互斥锁类型不符')
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return '其他操作持锁，跳过'
         return Updater(root, Seat()).run(mode)
 
 
