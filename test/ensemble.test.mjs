@@ -10,7 +10,7 @@ import { createSequence } from '../core/sequence.mjs';
 import { createRelations, relationFeatures } from '../core/relations.mjs';
 import { createEnsemble, combine } from '../core/ensemble.mjs';
 import { interpretEstimates } from '../core/understanding.mjs';
-import { loadClassifier } from '../adapters/dsh/local-model.mjs';
+import { loadClassifier, remember } from '../adapters/dsh/local-model.mjs';
 import { scoreSpeech } from '../evaluation/speech.mjs';
 import { readTable } from '../core/evidence.mjs';
 import { standardEight } from '../core/board.mjs';
@@ -37,6 +37,18 @@ function fixture(boardSize = 8) {
     forward: layer, backward: layer, projection: zeros(96 * 128),
     projectionBias: zeros(96), head: zeros(fields.length * 96), headBias: zeros(fields.length),
   };
+}
+
+// 双层小网络，尺寸由权重声明。
+function layered({ hidden = 4, project = 3, layers = 2 } = {}) {
+  const g = 4 * hidden;
+  const common = { hidden: zeros(g * hidden), bias: zeros(g) };
+  const first = { word: zeros(g * 5), left: zeros(g * 2), right: zeros(g * 2), ...common };
+  const next = { input: zeros(g * 2 * hidden), ...common };
+  return { ...fixture(), format: 'seat-bilstm-v2', sizes: { token: 5, pair: 2, hidden, project, layers },
+    tokenWeights: zeros(4 * 5), pairWeights: zeros(3 * 2), forward: first, backward: first,
+    upper: [{ forward: next, backward: next }], projection: zeros(project * 2 * hidden),
+    projectionBias: zeros(project), head: zeros(fields.length * project) };
 }
 
 function relationFixture(size) {
@@ -145,7 +157,7 @@ test('已排除的引文和弱候选不否决随后本人明确的另一票', ()
   }
 });
 
-test('关系模型对同一票的否认或条件阻止采纳，不能因此撤销之前的倾向', () => {
+test('关系模型的否认阻止采纳，条件只留作倾向，都不能撤销之前的倾向', () => {
   const row = { ...speech, text: '我不投4号。' };
   for (const [index, kind] of [[4, 'denied'], [3, 'conditional']]) {
     const data = ensemble(8);
@@ -155,8 +167,10 @@ test('关系模型对同一票的否认或条件阻止采纳，不能因此撤�
     const read = events => readTable({ events, day: 1, round: 1, selfSeat: 6, counts: standardEight },
       e => e.text === row.text ? classifier(e) : [{ kind: 'vote', target: 4, score: .99, anchor: [2, 3] }]);
     const table = read([row]);
-    assert.deepEqual(table.tentative, {});
-    assert.equal(table.statements[0].estimate.withheld, kind);
+    assert.deepEqual(table.announced, {});
+    assert.deepEqual(table.tentative, kind === 'denied' ? {} : { 1: 4 });
+    const { label, withheld, conditional } = table.statements[0].estimate;
+    assert.deepEqual([label, withheld, conditional], kind === 'denied' ? ['vote', 'denied', undefined] : ['lean', undefined, true]);
     assert.deepEqual(read([{ ...row, text: '我投4号。' }, row]).tentative, { 1: 4 });
   }
 });
@@ -204,4 +218,35 @@ test('离线打包器和运行端使用同一校验与摘要，禁止覆盖和�
   const loaded = loadClassifier({ TIANYI_SEMANTIC_FILE: out, TIANYI_SEMANTIC_SHA256: info.sha256 }, 12);
   assert.equal(loaded.classify.boardSize, 12);
   assert.equal(loaded.semanticVersion, 'seat-ensemble-v1:' + info.sha256);
+});
+
+test('v2 权重按声明的尺寸加载，尺寸缺项、越界或与权重不符时拒绝', () => {
+  assert.equal(createSequence(layered())(speech).length, createSequence(fixture())(speech).length);
+  const model = layered();
+  for (const sizes of [undefined, { ...model.sizes, hidden: 5 }, { ...model.sizes, hidden: 257 }, { ...model.sizes, layers: 1 },
+    { ...model.sizes, layers: 3 }, { ...model.sizes, project: 0 }, { ...model.sizes, token: 5.5 }, { ...model.sizes, extra: 1 },
+    { token: 5, pair: 2, hidden: 4, project: 3 }]) {
+    assert.throws(() => createSequence({ ...model, sizes }), /INVALID_SEMANTIC_MODEL/);
+  }
+  for (const upper of [undefined, [], [null], [{ forward: model.upper[0].forward }]]) {
+    assert.throws(() => createSequence({ ...model, upper }), /INVALID_SEMANTIC_MODEL/);
+  }
+  assert.throws(() => createSequence({ ...model, format: 'seat-bilstm-v1' }), /INVALID_SEMANTIC_MODEL/);
+});
+
+test('跨回合只重读新发言，改动返回值不影响缓存，超出上限淘汰最久未用的一条', () => {
+  const read = [];
+  const classify = remember(Object.assign(s => { read.push(s.text); return [{ kind: 'vote', target: s.seat }]; }, { boardSize: 8 }), 2);
+  const say = (text, seat = 1, lastWord) => classify({ seat, text, lastWord });
+  say('甲')[0].target = 7;
+  assert.deepEqual(say('甲'), [{ kind: 'vote', target: 1 }]);
+  assert.deepEqual(read, ['甲']);
+  assert.deepEqual(say('甲', 2), [{ kind: 'vote', target: 2 }]);
+  say('甲');
+  say('甲', 1, true);
+  assert.deepEqual(read, ['甲', '甲', '甲']);
+  say('甲');
+  say('甲', 2);
+  assert.equal(read.length, 4);
+  assert.equal(classify.boardSize, 8);
 });

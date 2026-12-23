@@ -1,6 +1,6 @@
 # ADR-0008 合并规则与模型的判断，公开举证要求两路一致
 
-状态：已采纳 · 2026-12-23。修订 [ADR-0005](./0005-local-understanding.md) 的转述冲突口径，修订 [ADR-0006](./0006-ensemble.md) 的低分定票处理。
+状态：已采纳，条件票口径由 [ADR-0010](./0010-conditional-lean.md) 修订 · 2026-12-23。修订 [ADR-0005](./0005-local-understanding.md) 的转述冲突口径，修订 [ADR-0006](./0006-ensemble.md) 的低分定票处理。
 
 ## 背景
 

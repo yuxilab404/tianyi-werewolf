@@ -51,7 +51,8 @@ test('跟票时转述和本人表态分别成立，同一次提及或来源不�
   assert.deepEqual(tentative(hit(text, 'vote', 4), report()), {});
   assert.deepEqual(tentative(own(), report({ source: 'relations' })), {});
   assert.deepEqual(tentative(own({ kind: 'lean', demoted: true }), report()), {});
-  for (const kind of ['conditional', 'denied', 'withdraw']) assert.deepEqual(tentative(own(), hit(text, kind, 4)), {});
+  for (const kind of ['denied', 'withdraw']) assert.deepEqual(tentative(own(), hit(text, kind, 4)), {});
+  assert.deepEqual(tentative(own(), hit(text, 'conditional', 4)), { 3: 4 });
 });
 
 test('支持不足的唯一定票作倾向，已有方向或候选不一致时只留审计', () => {
@@ -142,4 +143,16 @@ test('评分沿用运行端的降级、合并和规则补充', () => {
   assert.deepEqual([metrics.vote.tp, metrics.lean.fp], [1, 0]);
   const wolf = { seat: 3, text: '我是狼人。', annotated: ['claim'], includesWolf: true, labels: { claim: 'WOLF' } };
   assert.equal(scoreSpeech([wolf], 8, () => []).metrics.claim.tp, 1);
+});
+
+test('附条件的票意只作倾向，规则读成定票时也不能用来公开举证', () => {
+  const text = '我投4号。';
+  const run = (...extra) => read([talk(3, text)], { [text]: [hit(text, 'vote', 4), ...extra] });
+  assert.deepEqual(run().confirmed.announced, { 3: 4 });
+  const table = run(hit(text, 'conditional', 4));
+  assert.deepEqual([table.announced, table.tentative], [{}, { 3: 4 }]);
+  assert.deepEqual([table.confirmed.announced, table.confirmed.tentative], [{}, {}]);
+  assert.deepEqual(table.statements.find(s => s.estimate.label === 'lean').estimate.conditional, true);
+  // 只有条件、没有本人票意时，不凭空多出一条倾向。
+  assert.deepEqual(read([talk(3, text)], { [text]: [hit(text, 'conditional', 4)] }).tentative, {});
 });

@@ -49,13 +49,16 @@ export function observations(matches, { seat, text, lastWord }, size, acts = [])
   verify(Array.isArray(matches) && isSeatNumber(seat, size) && typeof text === 'string');
   const distinct = new Map();
   const limited = new Map();
+  const uncertain = new Set();
   for (const m of matches) {
     verify(m && typeof m.kind === 'string');
     const { kind, target, anchor, score, source, demoted, relationScore } = m;
+    verify(m.conditional === undefined || m.conditional === true && intents.has(kind));
+    if (m.conditional || kind === 'conditional') uncertain.add(target);
     let { withheld } = m;
     verify(source === undefined || source === 'sequence' || source === 'relations');
     verify(withheld === undefined || intents.has(kind) &&
-      (withheld === 'quotation' || withheld === 'insufficientSupport' || withheld === 'conditional' || withheld === 'denied'));
+      (withheld === 'quotation' || withheld === 'insufficientSupport' || withheld === 'denied'));
     verify(demoted === undefined || demoted === true && kind === 'lean');
     verify(relationScore === undefined || Number.isFinite(relationScore) && relationScore >= 0 && relationScore <= 1);
     const vote = modifiers.has(kind) || intents.has(kind);
@@ -65,7 +68,7 @@ export function observations(matches, { seat, text, lastWord }, size, acts = [])
       (claim ? target === 0 : isSeatNumber(target, size) && (vote || Object.hasOwn(types, kind))));
     const actors = attributed(m, seat, size);
     if (lastWord && vote || target === seat && (kind === 'suspect' || kind === 'trust')) continue;
-    if (modifiers.has(kind)) {
+    if (modifiers.has(kind) && kind !== 'conditional') {
       // 序列模型给出转述所在的那次提及。关系模型只给最像票意的提及，不能证明两处分开。
       const separate = kind === 'reported' && source !== 'relations';
       if (!limited.has(target)) limited.set(target, []);
@@ -85,6 +88,12 @@ export function observations(matches, { seat, text, lastWord }, size, acts = [])
     const lean = vote.kind === 'vote' && distinct.get('lean-' + vote.target);
     if (!lean || vote.withheld || lean.withheld) continue;
     (vote.score > lean.score ? lean : vote).withheld = 'duplicate';
+  }
+  // 附条件的票意说明想投谁，但不是承诺。只作倾向，公开举证时不算两路一致。
+  for (const m of distinct.values()) {
+    if (!intents.has(m.kind) || m.withheld || !uncertain.has(m.target)) continue;
+    m.conditional = true;
+    if (m.kind === 'vote') Object.assign(m, { kind: 'lean', demoted: true });
   }
   const groups = new Map();
   for (const m of distinct.values()) if (!m.withheld) groups.set(m.slot, (groups.get(m.slot) ?? 0) + 1);
@@ -147,6 +156,7 @@ export function interpretEstimates(events, classify, size, rules = interpret(eve
       if (item.relationScore !== undefined) result.estimate.relationScore = item.relationScore;
       if (item.withheld) result.estimate.withheld = item.withheld;
       if (item.demoted) result.estimate.demoted = true;
+      if (item.conditional) result.estimate.conditional = true;
       if (kind === 'claim') {
         result.role = label;
         if (conflict) delete claims[seat];
@@ -182,8 +192,8 @@ export function corroborate(rules, estimated) {
   };
   for (const s of estimated.statements) {
     if (!s.estimate) continue;
-    const { conflict, withheld } = s.estimate;
-    if (s.mode === 'uncertain' && !conflict && !withheld) agreed.add(same(s));
+    const { conflict, withheld, conditional } = s.estimate;
+    if (s.mode === 'uncertain' && !conflict && !withheld && !conditional) agreed.add(same(s));
     else if (s.kind === 'vote' && s.mode !== 'reported' && withheld !== 'duplicate') at(s.eventIndex).unsettled = s;
   }
   for (const s of estimated.statements) {

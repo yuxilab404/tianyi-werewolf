@@ -42,7 +42,7 @@ test('估计与版本必须成对，拒绝越界、损坏和错误归属', () =>
   ]) assert.throws(() => table(wrong), /INVALID_SEMANTIC_RESULT/);
 });
 
-test('同一事件保留唯一来源或多方候选，转述和条件票不更新本人承诺', () => {
+test('同一事件保留唯一来源或多方候选，转述和条件票不更新本人承诺，条件票只作倾向', () => {
   const report = hit('reported', 4, { owner: 6 });
   const first = table(report, report, hit('vote'));
   assert.equal(first.statements.length, 2);
@@ -57,7 +57,7 @@ test('同一事件保留唯一来源或多方候选，转述和条件票不更�
   for (const label of ['conditional', 'reported', 'denied', 'withdraw']) {
     const result = table(hit('vote'), hit(label));
     assert.deepEqual(result.announced, {});
-    assert.deepEqual(result.tentative, {});
+    assert.deepEqual(result.tentative, label === 'conditional' ? { 3: 4 } : {});
   }
 });
 

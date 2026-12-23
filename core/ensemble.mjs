@@ -50,8 +50,8 @@ export function combine(sequence, relations, speech, limits) {
       if (inQuote(speech.text, m.anchor)) hit.withheld = 'quotation';
       // 关系模型可以否决这一候选。它本身不能撤销此前的票意。
       else if (supports.has('denied/' + m.target)) hit.withheld = 'denied';
-      else if (supports.has('conditional/' + m.target)) hit.withheld = 'conditional';
-      else if (m.kind === 'vote' && m.score < limits.sequenceVote &&
+      else if (supports.has('conditional/' + m.target)) hit.conditional = true;
+      if (!hit.withheld && !hit.conditional && m.kind === 'vote' && m.score < limits.sequenceVote &&
           !(evidence && evidence.score >= limits.relationVote)) weak.push(hit);
     }
     out.push(hit);

@@ -28,7 +28,7 @@
 
 `boardSize(counts)` 按开局身份数量计算总席数。规则和分类器支持完整十至十二号的定位。当前行动策略、残局和等权投票结算只用于八人标准局。换板型前分别确认角色构成、技能时序、平票规则、投票权、发言和赛后动作契约。
 
-[组合模型](ensemble.mjs)把[序列判断](sequence.mjs)和[来源关系](relations.mjs)合在同一个分类器中。`estimate.source` 指明主判断来自哪一路，`relationScore` 记录同目标、同类别的另一份分数。引文、关系模型识别的条件或否认会留下 `estimate.withheld`。这些候选只用于审计，不与后续有效票意争占位置。支持不足的唯一定票降为倾向，标 `estimate.demoted`。详见 [ADR-0006](../docs/adr/0006-ensemble.md)。
+[组合模型](ensemble.mjs)把[序列判断](sequence.mjs)和[来源关系](relations.mjs)合在同一个分类器中。`estimate.source` 指明主判断来自哪一路，`relationScore` 记录同目标、同类别的另一份分数。引文和关系模型识别的否认会留下 `estimate.withheld`。这些候选只用于审计，不与后续有效票意争占位置。支持不足的唯一定票降为倾向，标 `estimate.demoted`。附条件的票意只作倾向，标 `estimate.conditional`，不能用来公开举证，见 [ADR-0010](../docs/adr/0010-conditional-lean.md)。融合方式详见 [ADR-0006](../docs/adr/0006-ensemble.md)。
 
 ## 八人普通首投
 

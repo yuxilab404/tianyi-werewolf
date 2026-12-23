@@ -1,4 +1,4 @@
-"""按单一板型训练双向 LSTM，导出仅含模型参数的 seat-bilstm-v1。"""
+"""按单一板型训练双向 LSTM，导出仅含模型参数的 seat-bilstm-v1 或 v2。"""
 
 import argparse
 from collections import Counter, defaultdict
@@ -19,6 +19,9 @@ from train_semantic import require
 
 FIELDS = [*base.FIELDS, "weak_vote"]
 SPECIAL = {2: "<me>", 3: "<seat>"}
+# v1 的固定尺寸。其他尺寸按 v2 导出，上限与运行端一致。
+ORIGINAL = dict(token=40, pair=16, hidden=64, project=96, layers=1)
+LIMITS = dict(token=128, pair=64, hidden=256, project=256, layers=2)
 
 
 def symbols(row):
@@ -71,14 +74,19 @@ def batches(rows, vocab, board_size):
 
 
 class SequenceNet(nn.Module):
-    def __init__(self, vocab, board_size):
+    def __init__(self, vocab, board_size, sizes=None):
         super().__init__()
+        self.sizes = {**ORIGINAL, **(sizes or {})}
+        require(self.sizes.keys() == LIMITS.keys() and all(
+            type(n) is int and 0 < n <= LIMITS[k] for k, n in self.sizes.items()), "网络尺寸无效")
+        token, pair, hidden, project, layers = (self.sizes[k] for k in LIMITS)
         self.board_size = board_size
-        self.token = nn.Embedding(len(vocab[0]) + 2, 40, padding_idx=0)
-        self.pair = nn.Embedding(len(vocab[1]) + 2, 16, padding_idx=0)
-        self.rnn = nn.LSTM(72, 64, bidirectional=True, batch_first=True)
-        self.project = nn.Linear(128, 96)
-        self.head = nn.Linear(96, len(FIELDS))
+        self.token = nn.Embedding(len(vocab[0]) + 2, token, padding_idx=0)
+        self.pair = nn.Embedding(len(vocab[1]) + 2, pair, padding_idx=0)
+        self.rnn = nn.LSTM(token + 2 * pair, hidden, num_layers=layers, bidirectional=True, batch_first=True,
+                           dropout=.15 if layers > 1 else 0)
+        self.project = nn.Linear(2 * hidden, project)
+        self.head = nn.Linear(project, len(FIELDS))
         nn.init.constant_(self.head.bias, -2.)
 
     def logits(self, ids):
@@ -110,25 +118,34 @@ def export(net, vocab, limits):
     require(len(tokens) + 2 == net.token.num_embeddings and len(pairs) + 2 == net.pair.num_embeddings,
             "权重与词表形状不一致")
 
-    def direction(suffix):
-        params = net.rnn.state_dict()
-        weights = params["weight_ih_l0" + suffix]
-        bias = params["bias_ih_l0" + suffix] + params["bias_hh_l0" + suffix]
-        return dict(word=base.encode(weights[:, :40]), left=base.encode(weights[:, 40:56]),
-                    right=base.encode(weights[:, 56:]), hidden=base.encode(params["weight_hh_l0" + suffix]),
-                    bias=base.encode(bias))
+    params = net.rnn.state_dict()
+    token, pair = net.sizes["token"], net.sizes["pair"]
+
+    def direction(layer, suffix):
+        name = f"l{layer}{suffix}"
+        weights = params["weight_ih_" + name]
+        common = dict(hidden=base.encode(params["weight_hh_" + name]),
+                      bias=base.encode(params["bias_ih_" + name] + params["bias_hh_" + name]))
+        if layer:
+            return dict(input=base.encode(weights), **common)
+        return dict(word=base.encode(weights[:, :token]), left=base.encode(weights[:, token:token+pair]),
+                    right=base.encode(weights[:, token+pair:]), **common)
 
     # 运行端使用 sigmoid 强度。辅助通道不输出候选。
     thresholds = [None if c is None else 1 / (1 + math.exp(-c)) for c in limits]
-    return dict(format="seat-bilstm-v1", boardSize=net.board_size, fields=FIELDS,
+    version = dict(format="seat-bilstm-v1")
+    if net.sizes != ORIGINAL:
+        version = dict(format="seat-bilstm-v2", sizes=net.sizes, upper=[
+            dict(forward=direction(n, ""), backward=direction(n, "_reverse")) for n in range(1, net.sizes["layers"])])
+    return dict(**version, boardSize=net.board_size, fields=FIELDS,
                 threshold=[*thresholds, None], tokens=list(tokens), bigrams=list(pairs),
                 tokenWeights=base.encode(net.token.weight), pairWeights=base.encode(net.pair.weight),
-                forward=direction(""), backward=direction("_reverse"),
+                forward=direction(0, ""), backward=direction(0, "_reverse"),
                 projection=base.encode(net.project.weight), projectionBias=base.encode(net.project.bias),
                 head=base.encode(net.head.weight), headBias=base.encode(net.head.bias))
 
 
-def fit(train, validation, board_size, *, epochs, seed, min_positives, stats, device="cpu"):
+def fit(train, validation, board_size, *, epochs, seed, min_positives, stats, device="cpu", sizes=None):
     require(type(board_size) is int and board_size in (8, 12), "只支持 8 或 12 席")
     require(type(seed) is int and 0 <= seed < 2**63, "种子无效")
     require(all(type(x) is int and x > 0 for x in (epochs, min_positives)), "轮次和最低正例数应为正整数")
@@ -136,14 +153,14 @@ def fit(train, validation, board_size, *, epochs, seed, min_positives, stats, de
     torch.manual_seed(seed)
     rng = random.Random(seed)
     vocab = vocabulary(train)
-    net = SequenceNet(vocab, board_size).to(device)
+    net = SequenceNet(vocab, board_size, sizes).to(device)
     training = list(batches(train, vocab, board_size))
     valid = list(batches(validation, vocab, board_size))
     seen = base.support(training, board_size)
     held = base.support(valid, board_size)
     enabled = {k for k in base.FIELDS if min(seen[k], held[k]) >= min_positives}
     require(enabled, "没有同时满足训练与验证正例数要求的类别")
-    stats.update(trainer="semantic-bilstm-1", boardSize=board_size, seed=seed, epochs=epochs,
+    stats.update(trainer="semantic-bilstm-1", boardSize=board_size, sizes=net.sizes, seed=seed, epochs=epochs,
                  minPositives=min_positives, trainPositives=seen, validationPositives=held, device=device,
                  mixedVotePositives=[int(sum(any(r.mixed) for r in rows)) for rows in (train, validation)])
     optimizer = torch.optim.AdamW(net.parameters(), lr=.006, weight_decay=.02)
@@ -190,13 +207,16 @@ def main():
     parser.add_argument("--epochs", type=int, default=12)
     parser.add_argument("--min-positives", type=int, default=10)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu", help="cuda 只加速训练，不保证逐位复现")
+    for key in ("hidden", "project", "layers"):
+        parser.add_argument("--" + key, type=int, default=ORIGINAL[key])
     args = parser.parse_args()
     require(not args.output.exists(), "请指定新的输出文件")
     require(args.device == "cpu" or torch.cuda.is_available(), "没有可用的 CUDA 显卡")
     stats = {}
     train, validation = base.load_splits(args.train, args.validation, args.board_size, args.core, stats=stats)
     frozen = fit(train, validation, args.board_size, epochs=args.epochs, seed=args.seed,
-                 min_positives=args.min_positives, stats=stats, device=args.device)
+                 min_positives=args.min_positives, stats=stats, device=args.device,
+                 sizes={k: getattr(args, k) for k in ("hidden", "project", "layers")})
     payload = json.dumps(export(*frozen), allow_nan=False, ensure_ascii=False, separators=(",", ":")).encode()
     with args.output.open("xb") as stream:
         stream.write(payload)

@@ -40,7 +40,7 @@ def phrases(size, prefix):
     return rows
 
 
-def check_board(trainer, core, folder, size):
+def check_board(trainer, core, folder, size, sizes):
     base = trainer.base
     train_path, valid_path, output = (folder / f"{key}.json" for key in ("train", "validation", "model"))
 
@@ -61,7 +61,8 @@ def check_board(trainer, core, folder, size):
     write(valid_path, 3, [first[0], *second])
     train, validation = load()
     check.assertEqual(stats["validation"]["duplicates"], 1)
-    frozen = trainer.fit(train, validation, size, epochs=2, seed=426, min_positives=2, stats=stats)
+    frozen = trainer.fit(train, validation, size, epochs=2, seed=426, min_positives=2, stats=stats,
+                         sizes=sizes)
     net, vocab, limits = frozen
     check.assertEqual(stats["trainPositives"]["vote"], 12)
     check.assertEqual(stats["trainPositives"]["lean"], 12)
@@ -78,6 +79,7 @@ def check_board(trainer, core, folder, size):
     check.assertEqual(list(vocab[1].values()), list(range(2, 2 + len(vocab[1]))))
     model = trainer.export(*frozen)
     check.assertEqual(model["boardSize"], size)
+    check.assertEqual(model["format"], "seat-bilstm-v2" if sizes else "seat-bilstm-v1")
     check.assertIsNone(model["threshold"][-1])
     check.assertTrue(all(t is None or 0 < t < 1 for t in model["threshold"]))
     check.assertTrue(all(t is None for k, t in zip(trainer.FIELDS, model["threshold"], strict=True)
@@ -88,7 +90,8 @@ def check_board(trainer, core, folder, size):
     # 第二次从 CLI 运行，检查训练种子、导出数值和文件校验摘要。
     command = [sys.executable, "-B", str(Path(trainer.__file__).resolve()), "--core", str(core),
                "--train", str(train_path), "--validation", str(valid_path), "--output", str(output),
-               "--board-size", str(size), "--epochs", "2", "--seed", "426", "--min-positives", "2"]
+               "--board-size", str(size), "--epochs", "2", "--seed", "426", "--min-positives", "2",
+               *(str(v) for k, n in sizes.items() for v in ("--" + k, n))]
     env = dict(os.environ, PYTHONPATH=str(Path(base.__file__).resolve().parent))
     result = subprocess.run(command, env=env, capture_output=True, check=True)
     data = output.read_bytes()
@@ -142,7 +145,7 @@ def check_board(trainer, core, folder, size):
     expect = [10, 11, 12, 12, 8] if size == 12 else [8]
     check.assertEqual([c["target"] for c in responses[0]["chars"] if c["target"]], expect)
     check.assertGreater(candidates, 0)
-    return dict(boardSize=size, positions=count, candidates=candidates, channels=len(trainer.FIELDS), maxAbs=max(peaks),
+    return dict(boardSize=size, format=model["format"], positions=count, candidates=candidates, channels=len(trainer.FIELDS), maxAbs=max(peaks),
                 bestEpoch=stats["bestEpoch"], repeatable=True)
 
 
@@ -157,8 +160,10 @@ def main():
     import train_sequence as trainer
     core = (args.core or root / "core").resolve()
     for size in ([args.board_size] if args.board_size else [8, 12]):
-        with tempfile.TemporaryDirectory() as temp:
-            print(json.dumps(check_board(trainer, core, Path(temp), size)))
+        # 第二组尺寸不是八的倍数，同时覆盖双层网络和内层乘加的余数部分。
+        for sizes in ({}, dict(hidden=20, project=13, layers=2)):
+            with tempfile.TemporaryDirectory() as temp:
+                print(json.dumps(check_board(trainer, core, Path(temp), size, sizes)))
 
 
 if __name__ == "__main__":

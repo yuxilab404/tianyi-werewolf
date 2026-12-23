@@ -79,7 +79,7 @@ node training/pack-ensemble.mjs "$PRIVATE/sequence.json" "$PRIVATE/relations.jso
   "$PRIVATE/weights.json" .95 .8 .6
 ```
 
-序列训练默认用 CPU，相同种子可逐位复现。装有 CUDA 版 PyTorch 时可加 `--device cuda` 加速，结果不保证逐位相同，导出格式不变。`mixedVotePositives` 报告训练和验证集中有混合票意的段数。辅助任务不输出候选。
+序列训练默认用 CPU，相同种子可逐位复现。装有 CUDA 版 PyTorch 时可加 `--device cuda` 加速，结果不保证逐位相同，导出格式不变。`--hidden`、`--project`、`--layers` 可改变网络尺寸，非默认尺寸导出 [v2 格式](../docs/adr/0009-sequence-sizes.md)。`mixedVotePositives` 报告训练和验证集中有混合票意的段数。辅助任务不输出候选。
 
 新增包来自 PyPI。关系模型用 [LightGBM](https://pypi.org/project/lightgbm/)（MIT）拟合树，用 [scikit-learn](https://pypi.org/project/scikit-learn/)（BSD-3-Clause）训练逻辑回归。[SciPy](https://pypi.org/project/scipy/)（BSD-3-Clause 及随包组件的许可）存放稀疏矩阵。[threadpoolctl](https://pypi.org/project/threadpoolctl/) 和 [joblib](https://pypi.org/project/joblib/)（均为 BSD-3-Clause）用于限制并发和支持训练环境。额外的安装、特征提取和训练仅在离线环境进行。运行端使用 Node 读取数值文件。
 
