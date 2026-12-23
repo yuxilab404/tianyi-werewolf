@@ -9,7 +9,7 @@ import { express } from './speech.mjs';
 
 const daytime = new Set(['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN']);
 
-export const versions = Object.freeze({ algorithmVersion: 'local-rules-9', strategyVersion: strategy.version });
+export const versions = Object.freeze({ algorithmVersion: 'local-rules-10', strategyVersion: strategy.version });
 
 // 替换函数仅用于受控的本地对照。任务解析、合法性、可见性和提交仍由同一条路径负责。
 export function createDecider({ algorithmVersion, strategyVersion, semanticVersion, classify, predict = forecastVotes, weigh = weight,
@@ -35,6 +35,7 @@ function visibleView(input, events) {
     options, limits, privateInfo, prior = [] } = input;
   const checks = role === 'SEER' ? privateInfo.checks.filter(c => maySeeCheck(input, c)) : [];
   return { role, selfSeat, day, phase, round, pk, pkSeats, lastWordNight, counts, alive, events,
+    ...(input.publicHunter === true && { publicHunter: true }),
     options, limits, prior: prior.filter(p => p.day <= day),
     privateInfo: {
       checks, teammates: role === 'WOLF' ? privateInfo.teammates : [],

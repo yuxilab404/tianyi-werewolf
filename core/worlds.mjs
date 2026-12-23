@@ -78,6 +78,7 @@ function constraintsFor(view, events, checks) {
     if (dead.length < 2) continue;
     const earlier = [...deaths.keys()].filter(s => deaths.get(s).day < night);
     constraints.push({ source: 'nightDeaths', day: night, seats: dead, earlier, publicShot,
+      ...(view.publicHunter === true && { publicHunter: true }),
       eventIndices: [...dead, ...earlier].map(s => deaths.get(s).eventIndex) });
   }
   return constraints;
@@ -87,8 +88,8 @@ function possibleDeaths(world, nights) {
   // 无公开窗口证据时兼容夜间私下开枪。唯一猎人只可能在自己出局当夜补一枪。
   // 剩下的额外死亡每人需要一瓶毒，且女巫在那夜开始前必须还活着。
   let poison = 1;
-  for (const { seats, earlier, publicShot } of nights) {
-    const canShoot = !publicShot && seats.some(s => world[s] === 'HUNTER');
+  for (const { seats, earlier, publicShot, publicHunter } of nights) {
+    const canShoot = !publicHunter && !publicShot && seats.some(s => world[s] === 'HUNTER');
     const required = seats.length - 1 - Number(canShoot);
     if (required > poison || required > 0 && earlier.some(s => world[s] === 'WITCH')) return false;
     poison -= required;
@@ -119,15 +120,18 @@ export function enumerateWorlds(view, events, checks, dayAction) {
   }
   assign(1);
   if (!worlds.length) throw new Error('身份配置与可见信息冲突');
-  // 普通白天窗口要求狼、民、神都还有人。若无组合满足则单独报告阶段冲突。
-  if (dayAction) {
+  // 夜间技能看到的是统一结算前的名单。公开询问猎人或遗言时已经判过胜负。
+  const action = view.options?.[0]?.actionType;
+  const skillWindow = view.phase === 'night' && /^(WOLF|WITCH|SEER)_|^LAST_WORD$/.test(action) ||
+    view.phase === 'day' && /^(HUNTER_|LAST_WORD$)/.test(action);
+  if (dayAction || skillWindow) {
     const active = worlds.filter(world => sides(world, view.alive).ongoing);
-    constraints.push({ source: 'dayAction', applied: active.length > 0 });
+    constraints.push({ source: dayAction ? 'dayAction' : 'skillWindow', applied: active.length > 0 });
     if (active.length) {
       return { worlds: active, constraints, excludedByPhase: worlds.length - active.length, phaseConflict: false };
     }
   }
-  return { worlds, constraints, excludedByPhase: 0, phaseConflict: Boolean(dayAction) };
+  return { worlds, constraints, excludedByPhase: 0, phaseConflict: Boolean(dayAction || skillWindow) };
 }
 
 function sides(world, alive) {
@@ -192,20 +196,35 @@ export function infer(view, evidence, checks, dayAction, weigh = weight) {
   });
 
   // 先按最大值缩放，避免总权重溢出。另记未加权的支持组合数，用于证明确定性。
-  const support = [null, ...seats.map(totals)];
-  const estimates = Object.fromEntries(seats.map(s => [s, totals()]));
+  // 女巫收到毒药询问且当夜刀口可见，先按狼刀结算。刀口不影响身份枚举本身。
+  const victim = view.role === 'WITCH' && view.phase === 'night' &&
+    view.options?.some(o => o.actionType === 'WITCH_POISON') ? view.privateInfo.victim : null;
+  const afterKnife = victim && view.alive.includes(victim) ? view.alive.filter(s => s !== victim) : null;
+  const initial = () => afterKnife ? { ...totals(), poisonEffective: 0, poisonWolf: 0 } : totals();
+  const support = [null, ...seats.map(initial)];
+  const estimates = Object.fromEntries(seats.map(s => [s, initial()]));
   let mass = 0;
   for (const [i, world] of worlds.entries()) {
     const w = logarithmic ? Math.exp(weights[i] - largest) : weights[i] / largest;
     mass += w;
-    const { wolves, villagers, gods, ongoing } = sides(world, view.alive);
+    const live = afterKnife ?? view.alive;
+    const { wolves, villagers, gods, ongoing } = sides(world, live);
     for (const s of seats) {
       const r = world[s];
       const key = r.toLowerCase();
       estimates[s][key] += w;
       support[s][key]++;
-      // 仅计算从未终局到单席出局触发胜负条件的分支。技能是否生效仍由行动推演判断。
-      if (!ongoing || !view.alive.includes(s)) continue;
+      // 狼刀已屠边、已杀掉最后一狼或同刀同毒的分支，不能再给毒药计收益。
+      if (!ongoing || !live.includes(s)) continue;
+      if (afterKnife) {
+        if (s === view.selfSeat) continue;
+        estimates[s].poisonEffective += w;
+        support[s].poisonEffective++;
+        if (r === 'WOLF') {
+          estimates[s].poisonWolf += w;
+          support[s].poisonWolf++;
+        }
+      }
       const group = r === 'WOLF' ? wolves : r === 'VILLAGER' ? villagers : gods;
       if (group !== 1) continue;
       const finish = r === 'WOLF' ? 'goodFinish' : 'wolfFinish';

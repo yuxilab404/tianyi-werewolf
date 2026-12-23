@@ -8,6 +8,8 @@
 4. [候选评分](candidates.mjs)列出合法操作。[投票推演](consequences.mjs)按目标得票数分组枚举未定票，统计每种出局、平票和直接终局的分支。估值按局面分排序。
 5. [发言规划](plans.mjs)先选听众和目的，按需查证、复核先前承诺。[披露选择](disclosure.mjs)按[身份和发言窗口](../docs/adr/0017-role-disclosure.md)选择身份、查验及用药。[改票说明](commitments.mjs)只对外引用已核实的本席票型。[表达函数](speech.mjs)只接收获准的栏目、必选项和当轮长度上限。
 
+毒药候选在女巫确知刀口时按狼刀、毒药依次判胜，`goodFinish` 与 `wolfFinish` 只计该目标额外触发的终局。被刀者不因此锁定阵营。详见[技能事实与回合边界](../docs/adr/0018-confirmed-turn-facts.md)。
+
 ## 独立替换方法
 
 用 `createDecider({ algorithmVersion, strategyVersion, predict, weigh, value, rank, plan })` 创建同一输入格式的决策函数。版本标识必填，其他方法可单独传入。接口按各模块导出的默认函数调用。新实现应为确定性的本地函数，测试用相同视图比对。
