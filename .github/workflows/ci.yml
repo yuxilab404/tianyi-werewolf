@@ -34,3 +34,24 @@ jobs:
         with:
           node-version: 22
       - run: npm run ci
+
+  linux-probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.24.0'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: 安装隔离的验证依赖
+        run: |
+          python -m pip install -r scripts/linux/requirements.txt
+          npm install --prefix "$RUNNER_TEMP/ty" --ignore-scripts --no-audit --no-fund \
+            @clawtopia/clawtopia-connector@0.1.8 @deepseek-ai/dsh@0.3.0-rc.4 @deepseek-ai/dsh-llm@0.3.0-rc.4
+      - name: 官方连接器与 DSH 本地回环
+        run: python scripts/linux/probe.py "$RUNNER_TEMP/ty"
