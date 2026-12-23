@@ -140,9 +140,13 @@ function addressedQuestion(text, view, ballots) {
   if (!verb[1]) return { topic: verb[2] ? 'checks' : 'identity' };
   const day = /昨天|昨日/.test(question) ? view.day - 1 : /今天|今日/.test(question) ? view.day : null;
   const round = question.includes('首投') ? 1 : question.includes('复投') ? 2 : null;
-  const past = /昨天|昨日|上(?:一)?轮|上次|投(?:给)?了|投过|弃了|刚才/.test(question);
-  if (!past && (!round && !question.includes('改票') || /打算|会|准备|计划/.test(question))) {
-    return { topic: 'plan' };
+  // “投给谁了”与“已经决定投谁了”只有前者表示已投。缺少时态时仍按原计划发言。
+  const earlier = /昨天|昨日|上(?:一)?轮|上次|刚才|之前/.test(question);
+  const intent = /打算|会|准备|计划|决定|倾向|想投|要投/.test(question);
+  const cast = /已(?:经)?(?:投|弃票|改票)|实投|投过|(?:投|票)[^,;]*了|弃了/.test(question);
+  if (!earlier && (intent || !cast && !round && !question.includes('改票'))) {
+    if (intent || /今天|今日|本轮|这轮|下轮|现在/.test(question)) return { topic: 'plan' };
+    return;
   }
   const ballot = ballots.findLast(b => b.actor === view.selfSeat && (day === null || b.day === day)
     && (!round || b.round === round));

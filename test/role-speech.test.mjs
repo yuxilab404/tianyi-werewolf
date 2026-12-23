@@ -311,3 +311,19 @@ test('点名问本轮票向不翻上轮实投，询问历史票时不借更早�
     assert.doesNotMatch(ask(text), /回应2号|投票记录|我投了5号/);
   }
 });
+
+test('已投给谁和打算投谁指向不同窗口，不确定时不替问题补时态', () => {
+  const ask = question => decide(state('SEER', { day: 2, checks: [good, hit],
+    events: [cast(3, 5), talk(2, '3号，' + question + '？', 2)] })).action.speech;
+  for (const q of ['你已经投给谁了', '你把票投给谁了', '你投谁了', '你上轮弃票了吗']) {
+    const text = ask(q);
+    assert.match(text, /回应2号，第1天首投我投了5号/);
+    assert.match(text, /【行动计划】我投6号/);
+  }
+  for (const q of ['你准备投谁', '你这轮投给谁', '你已经决定投谁了吗']) {
+    const text = ask(q);
+    assert.match(text, /【行动计划】回应2号。我投6号/);
+    assert.doesNotMatch(text, /投了5号/);
+  }
+  assert.doesNotMatch(ask('你的投票依据是什么'), /回应2号|投了5号/);
+});
