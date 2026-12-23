@@ -1,0 +1,2 @@
+scripts/linux/dsh text eol=lf
+scripts/linux/*.service text eol=lf

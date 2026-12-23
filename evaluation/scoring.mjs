@@ -1,0 +1,116 @@
+import { decide } from '../core/engine.mjs';
+
+// 每次只复算一个历史决策点。后续局面仍来自原局，prior 也保留
+// 原局已经做出的决定，适合在同一条件下比较不同算法。
+export function replayPoints(records, decideFn = decide) {
+  const points = [];
+  const prior = [];
+  for (const record of records) {
+    if (record.type !== 'turn') continue;
+    const { kind, action, audit } = record;
+    const view = structuredClone({ ...record.view, prior });
+    const original = structuredClone({ action, audit });
+    const replay = structuredClone(decideFn(structuredClone(view)));
+    points.push({ kind, view, original, replay });
+    prior.push({ day: view.day, action: original.action, audit: original.audit });
+  }
+  return points;
+}
+
+const seats = [1, 2, 3, 4, 5, 6, 7, 8];
+const roles = ['WOLF', 'SEER', 'WITCH', 'HUNTER', 'VILLAGER'];
+const dayActions = ['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN'];
+const ballotKey = ({ day, round, seat }) => `${day}/${round}/${seat}`;
+const voteTarget = target => target === null || seats.includes(target);
+
+function indexVotes(votes) {
+  const index = new Map();
+  for (const vote of votes) {
+    if (!voteTarget(vote.target)) continue;
+    const key = ballotKey(vote);
+    if (index.has(key) && index.get(key) !== vote.target) throw new Error(`冲突的实际投票 ${key}`);
+    index.set(key, vote.target);
+  }
+  return index;
+}
+
+function futureVoters(view) {
+  if (view.phase !== 'day' || !view.options.some(o => dayActions.includes(o.actionType))) return [];
+  const cast = new Set(view.events.filter(e => e.type === 'vote' &&
+    e.day === view.day && e.round === view.round).map(e => e.seat));
+  // PK 自辩任务可能尚未列出全部候选；此时 eligible 是潜在投票者的上限，
+  // 仍仅对已核实的实际投票计分。
+  const pkSeats = view.pkSeats?.length ? view.pkSeats : view.options.find(o => o.actionType === 'DAY_VOTE')?.targets;
+  return view.alive.filter(s => s !== view.selfSeat && !cast.has(s) && !(view.pk && pkSeats?.includes(s)));
+}
+
+// 本席、公开身份、私验、狼同伴及由身份数量直接确定的阵营均已知，
+// 不将这些座位的二元身份估计计为预测能力。
+function unknownAlignments(view) {
+  const known = new Map([[view.selfSeat, view.role === 'WOLF']]);
+  for (const s of view.privateInfo.teammates) known.set(s, true);
+  for (const c of view.privateInfo.checks) {
+    if (c.day <= view.day && typeof c.wolf === 'boolean') known.set(c.seat, c.wolf);
+  }
+  for (const e of view.events) {
+    if (e.type === 'reveal' && e.day <= view.day && roles.includes(e.role)) known.set(e.seat, e.role === 'WOLF');
+  }
+  const wolves = [...known.values()].filter(Boolean).length;
+  if (wolves === view.counts.WOLF || known.size - wolves === seats.length - view.counts.WOLF) return [];
+  return seats.filter(s => !known.has(s));
+}
+
+function sampleCounts() {
+  return { eligible: 0, verified: 0, scored: 0, hits: 0 };
+}
+
+function ratio(numerator, denominator) {
+  return denominator ? numerator / denominator : null;
+}
+
+function summarize(counts) {
+  const { eligible, verified, scored, hits } = counts;
+  return { ...counts, coverage: ratio(scored, verified), accuracy: ratio(hits, scored),
+    labelCoverage: ratio(verified, eligible) };
+}
+
+// labels.roles 提供已核实的公开身份，labels.votes 提供完整或部分实际票型。
+// 分母以决策点×座位计；缺失真值和缺失预测分别反映在覆盖率中。
+export function scorePoints(points, labels = {}) {
+  const votes = indexVotes(labels.votes ?? []);
+  const voteCounts = sampleCounts();
+  const roleCounts = sampleCounts();
+  let squaredError = 0;
+  let confidentMissedWolves = 0;
+  for (const { view, replay } of points) {
+    const predictions = replay.audit?.votePredictions ?? {};
+    for (const seat of futureVoters(view)) {
+      voteCounts.eligible++;
+      const key = ballotKey({ day: view.day, round: view.round, seat });
+      if (!votes.has(key)) continue;
+      voteCounts.verified++;
+      if (!Object.hasOwn(predictions, seat) || !voteTarget(predictions[seat])) continue;
+      voteCounts.scored++;
+      if (predictions[seat] === votes.get(key)) voteCounts.hits++;
+    }
+
+    const probabilities = replay.audit?.wolfProbabilities ?? {};
+    for (const seat of unknownAlignments(view)) {
+      roleCounts.eligible++;
+      const role = labels.roles?.[seat];
+      if (!roles.includes(role)) continue;
+      roleCounts.verified++;
+      const probability = probabilities[seat];
+      if (!Number.isFinite(probability) || probability < 0 || probability > 1) continue;
+      const wolf = role === 'WOLF';
+      roleCounts.scored++;
+      squaredError += (probability - Number(wolf)) ** 2;
+      if ((probability >= 0.5) === wolf) roleCounts.hits++;
+      if (wolf && probability <= 0.2) confidentMissedWolves++;
+    }
+  }
+  return {
+    votes: summarize(voteCounts),
+    roles: { ...summarize(roleCounts), brier: ratio(squaredError, roleCounts.scored), confidentMissedWolves },
+  };
+}

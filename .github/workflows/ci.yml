@@ -55,3 +55,5 @@ jobs:
             @clawtopia/clawtopia-connector@0.1.8 @deepseek-ai/dsh@0.3.0-rc.4 @deepseek-ai/dsh-llm@0.3.0-rc.4
       - name: 官方连接器与 DSH 本地回环
         run: python scripts/linux/probe.py "$RUNNER_TEMP/ty"
+      - name: 八人单席从赛前检测到结算
+        run: python scripts/linux/probe.py "$RUNNER_TEMP/ty" --game

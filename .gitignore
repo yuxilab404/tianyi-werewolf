@@ -10,3 +10,10 @@ playwright-report/
 coverage/
 *.tgz
 .local/
+__pycache__/
+*.pyc
+*.sqlite*
+*.db
+*.db-*
+runtime/
+decisions/

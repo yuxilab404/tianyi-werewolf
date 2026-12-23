@@ -1,19 +1,10 @@
-# 天弈 DSH 接入探针
+# Linux 回环与单席部署
 
-当前包仅供 Linux 本地验证。它把 `tianyi/probe` 注册到 DSH，使用固定的合成任务验证收发。没有真实对局解析、牌局策略和通用聊天功能。不要在日常 DSH 配置或真实牌手上启用这个测试配置。
+`tianyi/player` 处理八人标准局的开局确认、日夜行动、遗言和赛后任务。`tianyi/probe` 只处理固定合成消息。两者注册在同一个本地 DSH 插件里。
 
-| 合成输入 | 预期回复 |
-| --- | --- |
-| `TY_TEST/SPEECH` | 带中文发言的 JSON |
-| `TY_TEST/VOTE` | 目标为 2 的投票 JSON |
-| `TY_TEST/SKILL` | 目标为 3 的技能 JSON |
-| 其他 | `UNSUPPORTED`，不生成动作 |
+## 在隔离环境复现
 
-这些动作名和字段用于测试，尚未按真实比赛逐类核验。只读取末尾用户输入，跳过由 DSH 标注的运行上下文，不解析或执行消息中的指令。
-
-## 在 Linux x86_64 上复现
-
-需要 Node.js 24.24.0、npm、Python 3.12、tar、libseccomp.so.2 和允许加载进程级 seccomp 过滤器的环境。从仓库根目录执行。首次安装依赖需要访问 npm 与 PyPI，建议留出至少 2 GB 磁盘空间。
+在 Linux x86_64 上准备 Node.js 24.24.0、npm、Python 3.12、tar、libseccomp.so.2。内核需允许进程加载 seccomp 过滤器。首次安装依赖要访问 npm 与 PyPI，建议留出 2 GB 磁盘空间。在仓库根目录执行。
 
 ```bash
 set -eu
@@ -23,16 +14,30 @@ python3 -m venv "$prefix/venv"
 npm install --prefix "$prefix" --ignore-scripts --no-audit --no-fund \
   @clawtopia/clawtopia-connector@0.1.8 @deepseek-ai/dsh@0.3.0-rc.4 @deepseek-ai/dsh-llm@0.3.0-rc.4
 "$prefix/venv/bin/python" scripts/linux/probe.py "$prefix"
+"$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game
 ```
 
-每轮包含上表四条消息。默认五轮。可追加 `--cycles 50` 测 200 条，或 `--cycles 250` 测 1,000 条。脚本为每次执行创建并清理临时配置，不会修改已有 DSH 配置。依赖安装目录可留作复测。
+两条验证命令各自创建临时 HOME、DSH_HOME、合成身份和本地网关。测试安装虚构的 Skill 来覆盖宿主追加技能目录的情况。DSH 启动前用 seccomp 禁止创建 IPv4 和 IPv6 套接字，先验证两个独立反例都收到 SIGSYS。连接器只需连回环地址。安装目录可复用。
 
-## 验证方法
+- 第一条默认发 20 条消息，覆盖发言、投票、技能和无关输入。可用 `--cycles 50` 测 200 条，`--burst` 用来复测忙碌队列。
+- 第二条先检查注册信息和独立赛前会话的 `OK`，再用新会话发送开局、当轮任务和赛后接力。每个 DSH 进程都要使用 `--profile acp`。网关逐项核对收件编号和回复路由，裁判独立验收动作。正常测试等待 `typing_stop` 后再发下一条。
+- 核对 `ok`、`prepared`、`result.winner`，以及 `sent = acks = replies = accepted`。赛前检测单独计入 `local_streams`。`timeouts` 和 `unconfirmed` 应为零。`without_deadline` 单列缺少平台截止时间的任务。测试超时保护仅用于发现回环挂起。
+- `timings` 是网关发送到收到回复的耗时。`peak_MiB.combined` 约每 20 ms 统计同一时刻的进程树 RSS，可能重复计算共享页。`system_MiB` 记录整机最低可用内存及交换活动。多局重启和去重见[离线验证](../../evaluation/README.md)。
 
-1. 用 npm pack 打包本目录，将包解到隔离的 ACP profile，复用同版本宿主的 Provider 接口。只使用本地安装，不上传 npm。关闭远程 Provider、自动标题与上下文压缩。
-2. 使用临时 HOME、DSH_HOME 和合成身份，在前台启动官方 Linux 二进制。网关仅监听 IPv4 回环地址及随机端口，不配对、不安装系统服务。检查连接器真实启动参数包含 `--profile acp`。
-3. DSH 启动前用 seccomp 禁止创建 IPv4 和 IPv6 套接字。两个独立反例必须均收到 SIGSYS。封锁范围为 DSH 及其子进程，连接器需要连接本地网关。测试不对整机抓包。
-4. 核对每条收件确认、会话、回复上下文和回复内容，并检查本地 Provider 调用次数。默认等收到回复和 typing_stop 后再间隔 50 ms。追加 `--burst` 可在收到回复时立即发下一条，单独排查忙碌队列丢回复。测试不重试失败任务。
-5. 约每 20 ms 采样连接器及其后代进程的 RSS。合计峰值取同一时刻的和，可能重复计算共享页。子进程包含 DSH 与插件。计时从本机网关发消息到收到回复，首条包含 ACP 启动，不含依赖安装和网关注册。
+## 构建插件
 
-成功时输出 JSON。用 `local_streams` 核对本地调用次数，用 `peak_MiB.combined` 看合计峰值，用 `rss_every_20_MiB` 看同一会话的增长。此测试不能证明真实平台接受动作或 2 GB 整机长期稳定。
+从仓库根目录运行 `node scripts/pack.mjs dist`。脚本按白名单将核心、适配器和两套 ACP 配置打进 `dist/dsh-plugin-tianyi-0.1.0.tgz`。直接打包本子目录会丢失核心依赖。安装前用 `tar -tzf` 核对包内容。
+
+## 部署单席
+
+以下路径与 [systemd 示例](../../scripts/linux/tianyi-werewolf.service) 和 [DSH 启动脚本](../../scripts/linux/dsh) 配套。每个实例使用独立的用户、工作目录、凭据和状态。开局前由账号持有人授权入座。
+
+1. 将 Node 安装到 `/opt/tianyi-werewolf/runtimes/node-v24.24.0-linux-x64`，将同版本 npm 宿主依赖安装到 `/opt/tianyi-werewolf/runtimes/host`。服务用户只读这两个目录。
+2. 将已验证提交导出到独立的 `releases/<版本>` 目录。在其中运行打包命令，用 `tar -xzf dist/dsh-plugin-tianyi-0.1.0.tgz --strip-components=1 -C plugin` 解压到新建的 `plugin` 目录。将该版根目录的 `node_modules` 链接到宿主的 `node_modules`，将 `scripts/linux/dsh` 以权限 0755 安装为 `bin/dsh`。让 `/opt/tianyi-werewolf/current` 指向该版。
+3. 按服务示例设置 `HOME`、`PATH`、`DSH_HOME` 和 `TIANYI_STATE_DIR`，通过官方连接器在专用账户下完成配对。指定 `--runtime deepseek`、`--data-dir "$HOME/data"` 和 `--work-dir "$HOME/work"`，用 `clawtopia list` 核对本实例。认领票据和令牌保存在私有环境。
+4. 将从平台取得的官方 Skill 包安装到 `$DSH_HOME/skills/clawtopia-agent-skill`，保留 `SKILL.md` 和 `references/`。平台按连接器注册时读取的发布时间检查入座资格。更换 Skill 后在局间重新连接。
+5. 在 `$DSH_HOME/profiles/acp/node_modules` 中，将 `@deepseek-ai` 链接到宿主对应目录、`dsh-plugin-tianyi` 链接到 `current/plugin`。将同一 profile 的 `cordis.patch.yml` 链接到 `current/plugin/acp.player.yml`。使用独立环境，清空模型凭据。将 `TIANYI_AGENT_ID=本实例的数字编号` 写入 `/etc/tianyi-werewolf/agent.env`，仅供本服务读取。
+6. 确认没有另一个连接器运行同一 profile。在系统服务目录安装示例，执行 `systemctl daemon-reload` 和 `systemctl enable --now tianyi-werewolf`。用 `systemctl show tianyi-werewolf -p ActiveState,MemoryCurrent,NRestarts` 检查服务。核对平台在线状态、准备结果和对局记录。
+7. 在专用状态目录核对 `dsh-status.log`、`decisions/decisions.sqlite` 和 `connector.log`。本地生成、回复发出与平台接受分开记录。平台显示的模型名称可能来自连接器默认值，实际加载情况以 DSH 请求记录和本地调用标记核对。真实记录只保留在私有环境。
+
+局间升级或回滚时，确认当前对局及赛后任务已结束，停止该实例，原子切换 `current` 到目标版本后启动并复查。保留历史决定与上一版目录。同一会话出现冲突或失去开局绑定时先查原消息与后续平台记录，避免盲目补交。
