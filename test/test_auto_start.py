@@ -1,6 +1,7 @@
 """仅合成房间。截获 HTTPS 连接，禁止真实网络与模型请求。"""
 from datetime import datetime
 import json
+import fcntl
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -55,6 +56,7 @@ class MockGateway:
         self.summon_result = dict(summonedCount=2)
         self.on_connect = lambda: None
         self.header = None
+        self.headers = {}
         self.filter = lambda path, data: (200, dict(code=200, data=data))
         self.pages = None
 
@@ -95,13 +97,14 @@ class MockGateway:
                 who = headers["Authorization"].split(" ")[1]
                 body = json.loads(payload) if payload else None
                 server.requests.append((method, path, who, body))
+                self.path = path
                 self.status, self.envelope = server.filter(path, server.route(path[5:], who))
 
             def getresponse(self):
                 return self
 
             def getheader(self, key):
-                return server.header if key == "Retry-After" else None
+                return server.headers.get(self.path, server.header) if key == "Retry-After" else None
 
             def read(self, limit):
                 return json.dumps(self.envelope).encode()[:limit]
@@ -273,11 +276,29 @@ class Scheduling(unittest.TestCase):
                 self.assertEqual(self.run_tick()["event"], event)
                 self.assertEqual(len(g.writes), int(phase == "summon"))
 
+    def test_successful_summon_persists_longer_of_header_and_body(self):
+        for body, header in [(600, "3600"), (3600, "600")]:
+            self.state, self.g.seated = State(), False
+            self.g.summon_result = dict(summonedCount=2, cooldownSeconds=body)
+            self.g.headers["/api/arena/room/11/summon-agents"] = header
+            self.assertEqual(self.run_tick()["event"], "summoned")
+            self.assertEqual(self.saved[-1]["owner_after"], self.g.clock + 3600)
+            self.assertEqual(self.saved[-1]["next_at"], self.g.clock + 3600)
+            self.g.clock += 3599
+            self.g.seated = False
+            self.assertEqual(self.run_tick()["event"], "cooldown")
+
+    def test_successful_take_seat_with_retry_after_accepts_no_followup_writes(self):
+        self.g.headers["/api/arena/room/11/take-seat"] = "1800"
+        self.run_tick()
+        self.assertEqual(len(self.g.writes), 1)
+        self.assertGreaterEqual(self.saved[-1]["next_at"], self.g.clock + 1800)
+
     def test_no_response_and_server_cooldown(self):
         self.g.summon_result = dict(summonedCount=0, retryAfterSeconds=880)
         self.assertEqual(self.run_tick()["event"], "no-response")
         self.assertEqual(self.state.owner_after, self.g.clock + 880)
-        self.g.clock += 600
+        self.g.clock += 900
         self.assertEqual(self.run_tick()["event"], "occupied")
         self.assertEqual(len(self.g.writes), 2)
 
@@ -286,7 +307,7 @@ class Scheduling(unittest.TestCase):
             self.state = State()
             self.g.seated = False
             self.g.requests = []
-            self.g.header = "900"
+            self.g.headers["/api/arena/room/11/summon-agents"] = "900"
             self.g.filter = lambda p, data: ((code, dict(code=90007, data={"retryAfterSeconds": 600}))
                                             if p.endswith("summon-agents") else (200, dict(code=200, data=data)))
             self.assertEqual(self.run_tick()["code"], code)
@@ -399,15 +420,17 @@ class Scheduling(unittest.TestCase):
 
         with TemporaryDirectory() as root:
             folder = Path(root)
+            lock_path = folder / "update.lock"
+            lock_path.touch()
             with self.assertRaises(Stop):
-                with locked(folder) as (state, commit):
+                with locked(folder, lock_path) as (state, commit):
                     def save():
                         commit()
                         crash()
 
                     run_once(SELF, Arena("agent"), None, state, save, lambda: True, apply=True,
                              now=lambda: self.g.clock)
-            with locked(folder) as (recovered, _):
+            with locked(folder, lock_path) as (recovered, _):
                 self.assertEqual(recovered.pending, 11)
                 self.assertGreater(recovered.next_at, self.g.clock)
                 self.assertFalse(self.g.writes)
@@ -430,20 +453,39 @@ class Scheduling(unittest.TestCase):
 
 
 class Runtime(unittest.TestCase):
+    def test_updater_and_launcher_share_the_same_exclusive_lock(self):
+        with TemporaryDirectory() as root:
+            base = Path(root)
+            state = base / "state"
+            state.mkdir()
+            path = base / "update.lock"
+            path.touch(mode=0o644)
+            with path.open("rb") as updater:
+                fcntl.flock(updater, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaises(Wait):
+                    with locked(state, path):
+                        self.fail("updater active")
+                fcntl.flock(updater, fcntl.LOCK_UN)
+                with locked(state, path):
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(updater, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
     def test_exclusive_lock_persistent_and_corrupt_state(self):
         with TemporaryDirectory() as root:
             folder = Path(root)
-            with locked(folder) as (state, save):
+            lock_path = folder / "update.lock"
+            lock_path.touch()
+            with locked(folder, lock_path) as (state, save):
                 state.pending = 11
                 save()
                 with self.assertRaises(Wait):
-                    with locked(folder):
+                    with locked(folder, lock_path):
                         self.fail("duplicate run")
-            with locked(folder) as (state, _):
+            with locked(folder, lock_path) as (state, _):
                 self.assertEqual(state.pending, 11)
             (folder / "state.json").write_text("{}")
             with self.assertRaises(Wait):
-                with locked(folder):
+                with locked(folder, lock_path):
                     self.fail("lost state")
 
     def test_single_profile_context_and_no_redirect(self):

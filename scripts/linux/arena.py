@@ -57,6 +57,7 @@ def delay(data, header=None):
 class Arena:
     def __init__(self, token):
         self.token = token
+        self.cooldown = 0
 
     def request(self, path, body=None, *, before_send=None):
         # 固定 HTTPS 来源，不跟随重定向，不自动重试写请求。
@@ -76,10 +77,15 @@ class Arena:
                 envelope = None
             code = envelope.get("code") if isinstance(envelope, dict) else None
             data = envelope.get("data") if isinstance(envelope, dict) else None
+            # 写响应的 data 可能只是座号。响应头的冷却时间也要带回调度层。
+            if payload is not None:
+                self.cooldown = max(self.cooldown, retry, delay(data))
             if not (200 <= response.status < 300 and code == 200):
                 if not 200 <= response.status < 300 or type(code) is not int:
                     code = response.status
                 raise Wait("platform-error", max(retry, delay(data)), code)
+            if payload is None and retry:
+                raise Wait("server-cooldown", retry)
             require(data is not None)
             return data
         finally:
@@ -238,5 +244,4 @@ def fill(api, owner, agent_id, claimer, target, seat, gate, pause):
     result = owner.request(path + "/summon-agents", {}, before_send=gate)
     added = result.get("summonedCount")
     require(type(added) is int and 0 <= added <= 8)
-    return {"event": "summoned" if added else "no-response", "responded": added,
-            "retry": delay(result)}
+    return {"event": "summoned" if added else "no-response", "responded": added}

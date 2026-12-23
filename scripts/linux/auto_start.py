@@ -16,6 +16,7 @@ from arena import (Arena, HOST, INTERVAL, Wait, choose, count, fill, identify, n
 
 HOME = Path("/var/lib/ty-player")
 STATE = Path("/var/lib/ty-auto-start")
+UPDATE_LOCK = Path("/opt/tianyi-werewolf/update.lock")
 
 
 @dataclass
@@ -27,8 +28,9 @@ class State:
 
 
 @contextmanager
-def locked(directory):
-    with (directory / "lock").open("a") as lock:
+def locked(directory, lock_path):
+    # 与版本切换共用管理员创建的锁。同一个 inode，任务不能自行替换它。
+    with lock_path.open("rb") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -142,11 +144,13 @@ def run_once(agent_id, api, owner, state, save, ready, *, apply=False, now=time.
                                   before_send=reserve))
         require(seat <= 8, "seat-unconfirmed")
         phase = "after-seat"
-        if state.owner_after > now():
+        if api.cooldown:
+            state.next_at = max(state.next_at, int(now()) + api.cooldown)
+            save()
+        if api.cooldown or state.owner_after > now():
             owner = None
         result = fill(api, owner, agent_id, claimer, target, seat, gate, pause)
         state.failures = 0
-        state.owner_after = max(state.owner_after, int(now()) + result.pop("retry", 0))
     except Exception as error:
         # 请求体、平台原文、凭据和文件路径均不进入日志。
         failure = error if isinstance(error, Wait) else Wait("check-failed")
@@ -168,7 +172,10 @@ def run_once(agent_id, api, owner, state, save, ready, *, apply=False, now=time.
                     wait = max(wait, 21600)
             state.next_at = max(state.next_at, int(now()) + wait)
     if apply:
-        state.next_at = max(state.next_at, int(now()) + INTERVAL)
+        owner_delay = owner.cooldown if owner else 0
+        if owner_delay:
+            state.owner_after = max(state.owner_after, int(now()) + owner_delay)
+        state.next_at = max(state.next_at, int(now()) + max(INTERVAL, api.cooldown, owner_delay))
         save()
         result["until"] = state.next_at
     return result
@@ -181,7 +188,7 @@ def main(apply):
         require(os.environ.get("TIANYI_AUTOSTART_AGENT_ID") == str(agent_id), "disabled")
     if not open_hours(time.time()):
         return {"event": "closed-hours"}
-    with locked(STATE) as (state, save):
+    with locked(STATE, UPDATE_LOCK) as (state, save):
         return run_once(agent_id, credentials(agent_id), owner_session() if apply else None,
                         state, save, lambda: connected(agent_id), apply=apply)
 
