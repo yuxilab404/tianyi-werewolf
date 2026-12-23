@@ -65,7 +65,7 @@ test('替换算法收到同一决策点，先前替换动作或修改输入不�
 
 test('只用独立标签评分当前未发生的他人投票和未知身份，区分弃票及缺失', () => {
   const view = turn({ role: 'SEER', alive: [1, 2, 3, 5, 6, 7, 8],
-    events: [ballot(2, 5), { type: 'death', seat: 4, day: 1, phase: 'night' },
+    events: [ballot(2, 5), { type: 'death', seat: 4, day: 1, phase: 'night', cause: 'night' },
       { type: 'reveal', seat: 4, day: 1, role: 'HUNTER' }],
     privateInfo: { teammates: [], checks: [{ day: 1, seat: 3, wolf: false }], victim: null, proposal: null } });
   const record = { type: 'turn', kind: 'vote', view, action: {}, audit: {} };
@@ -78,8 +78,11 @@ test('只用独立标签评分当前未发生的他人投票和未知身份，�
       ballot(8, undefined), ballot(8, 5, 2), { day: 2, round: 1, seat: 8, target: 5 }] };
   const before = structuredClone(points);
   const score = scorePoints(points, labels);
-  assert.deepEqual(score.votes, { eligible: 5, verified: 4, scored: 3, hits: 2,
-    coverage: 3 / 4, accuracy: 2 / 3, labelCoverage: 4 / 5 });
+  assert.deepEqual(score.votes, { eligible: 6, verified: 5, scored: 4, hits: 3,
+    coverage: 4 / 5, accuracy: 3 / 4, labelCoverage: 5 / 6 });
+  const clean = structuredClone(points);
+  clean[0].view.events.shift();
+  assert.deepEqual(scorePoints(clean, labels), score);
   assert.deepEqual(score.roles, { eligible: 5, verified: 3, scored: 2, hits: 1,
     coverage: 2 / 3, accuracy: 1 / 2, labelCoverage: 3 / 5,
     brier: ((1 - 0.1) ** 2 + (0 - 0.3) ** 2) / 2, confidentMissedWolves: 1 });

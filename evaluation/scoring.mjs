@@ -78,7 +78,7 @@ function indexVotes(votes, seats) {
 
 function futureVoters(view) {
   if (view.phase !== 'day' || !view.options.some(o => dayActions.includes(o.actionType))) return [];
-  const cast = new Set(view.events.filter(e => e.type === 'vote' &&
+  const cast = new Set(view.events.filter(e => e.type === 'vote' && inWindow(view, e) &&
     e.day === view.day && e.round === view.round).map(e => e.seat));
   // PK 自辩任务可能尚未列出全部候选；此时 eligible 是潜在投票者的上限，
   // 仍仅对已核实的实际投票计分。

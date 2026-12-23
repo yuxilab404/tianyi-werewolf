@@ -179,10 +179,14 @@ export function infer(view, evidence, checks, dayAction, weigh = weight) {
   const { worlds, constraints, excludedByPhase, phaseConflict } = enumerateWorlds(view, view.events, checks, dayAction);
   const { claims, signals, ballots } = evidence;
   const context = weigh === weight ? evidence : structuredClone({ claims, signals, ballots });
-  let largest = 0;
+  let logarithmic;
+  let largest = -Infinity;
   const weights = worlds.map(world => {
-    const w = weigh(Object.freeze(world), context, view.selfSeat);
-    if (!Number.isFinite(w) || w <= 0) throw new Error('身份组合权重无效');
+    const value = weigh(Object.freeze(world), context, view.selfSeat);
+    const log = value != null && typeof value === 'object' && Object.hasOwn(value, 'logWeight');
+    logarithmic ??= log;
+    const w = log ? value.logWeight : value;
+    if (logarithmic !== log || !Number.isFinite(w) || !log && w <= 0) throw new Error('身份组合权重无效');
     largest = Math.max(largest, w);
     return w;
   });
@@ -192,7 +196,7 @@ export function infer(view, evidence, checks, dayAction, weigh = weight) {
   const estimates = Object.fromEntries(seats.map(s => [s, totals()]));
   let mass = 0;
   for (const [i, world] of worlds.entries()) {
-    const w = weights[i] / largest;
+    const w = logarithmic ? Math.exp(weights[i] - largest) : weights[i] / largest;
     mass += w;
     const { wolves, villagers, gods, ongoing } = sides(world, view.alive);
     for (const s of seats) {

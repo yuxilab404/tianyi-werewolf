@@ -68,7 +68,7 @@ test('撤回与否认清除旧倾向，遗言不产生新票，实际投票仍�
     assert.deepEqual(result.tentative, {});
     assert.deepEqual(result.signals, []);
   }
-  const result = readTable({ ...view, events: [talk(3),
+  const result = readTable({ ...view, options: [{ actionType: 'LAST_WORD', targets: [] }], events: [talk(3),
     { type: 'vote', day: 1, round: 1, seat: 3, target: 5 }, { ...talk(4), lastWord: true }] }, () => [hit('vote')]);
   assert.equal(result.ballots[0].promised, null);
   assert.deepEqual(result.cast, { 3: 5 });
@@ -92,7 +92,9 @@ test('模型主张不能覆盖已知身份，不能成为直接公开的证词',
   const classify = () => [hit('WITCH', 0), hit('wolf'), hit('poison', 5), hit('suspect', 2)];
   const run = createDecider({ ...versions, semanticVersion: 'fixture', classify });
   const baseline = createDecider(versions);
-  const state = { ...view, events: [talk(3), { type: 'reveal', seat: 4, role: 'HUNTER', day: 1 }] };
+  const state = { ...view, alive: view.alive.filter(s => s !== 4), events: [
+    { type: 'death', seat: 4, day: 1, phase: 'night', cause: 'night' },
+    { type: 'reveal', seat: 4, role: 'HUNTER', day: 1 }, talk(3)] };
   const { audit, action } = run(state);
   assert.equal(audit.worlds, baseline(state).audit.worlds);
   assert.equal(audit.wolfProbabilities[4], 0);
@@ -117,4 +119,15 @@ test('同一发言对不同席的立场分别保留，重复的查验和同席�
   for (const result of [table(...hits), table(...hits.toReversed())]) {
     assert.deepEqual(result.signals.map(s => [s.kind, s.target]).sort(), [['checkGood', 6], ['suspect', 4], ['suspect', 5]]);
   }
+});
+
+test('非公开渠道和明示为首投之后的发言不参与本轮预测或身份约束', () => {
+  const events = [{ ...talk(3), private: true }, { ...talk(4), visibility: 'private' },
+    { ...talk(5), channel: 'wolf' }, { ...talk(6), afterVote: true },
+    { type: 'reveal', day: 1, seat: 3, role: 'WOLF', hidden: true }];
+  const calls = [];
+  const run = createDecider({ ...versions, semanticVersion: 'fixture',
+    classify: e => { calls.push(e); return [hit('vote')]; } });
+  assert.deepEqual(run({ ...view, events }), run(view));
+  assert.deepEqual(calls, []);
 });
