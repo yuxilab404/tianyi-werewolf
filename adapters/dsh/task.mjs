@@ -1,5 +1,6 @@
 import { eightSeats as seats, standardEight as standard } from '../../core/board.mjs';
 import { resolveBallot } from '../../core/consequences.mjs';
+import { readPotions } from './potions.mjs';
 import { check, one, readContract, sameSet } from './contract.mjs';
 
 const roles = new Map([
@@ -143,10 +144,11 @@ function readPrivate(text, day, brief, options, previous) {
   const teammates = teammate(text, role, selfSeat);
   check(sameSet(teammates, brief.teammates), 'TEAM_CHANGED');
   const checks = readChecks(text, day, brief, previous);
-  const potions = role === 'WITCH' ? readPotionState(text, day, options, previous) : {};
+  const state = role === 'WITCH' ? readPotionState(text, day, options, previous) : {};
   const suggestions = [...text.matchAll(/^- 第(\d+)夜(?:队友提案\/狼队夜聊（[^）\n]+）|狼队夜聊)：([1-8])号提议刀([1-8])号/gm)];
   const last = suggestions.findLast(m => +m[1] === day && teammates.includes(+m[2]));
-  return { teammates, checks, victim: null, ...potions, proposal: last ? +last[3] : null };
+  const potions = role === 'WITCH' ? readPotions(text, day, selfSeat) : [];
+  return { teammates, checks, victim: null, ...state, proposal: last ? +last[3] : null, ...(potions.length && { potions }) };
 }
 
 const speechPrefix = /^- 第(\d+)(夜|天)(平票PK自辩)? ([1-8])号(公开发言|遗言|发言)原文：“/;

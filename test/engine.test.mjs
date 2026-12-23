@@ -65,15 +65,15 @@ test('追问有公开记录的改票，条件与撤回不触发', () => {
   }
 });
 
-test('查杀可公开，首个好人默认不报，后续只披露选中的结果', () => {
+test('预言家首个好人也公开，新增查杀并列更新并兑现投票', () => {
   const good = { day: 1, seat: 4, wolf: false };
   const wolf = { day: 2, seat: 7, wolf: true };
   const role = 'SEER';
-  const hidden = play({ role, privateInfo: { checks: [good] } });
-  assert.doesNotMatch(hidden.action.speech, /预言家|金水|查杀|验4号/);
+  const initial = play({ role, privateInfo: { checks: [good] } });
+  assert.match(initial.action.speech, /我是预言家.*第1晚验4号是好人/);
   const result = play({ day: 2, role, privateInfo: { checks: [good, wolf] } });
   assert.match(result.action.speech, /预言家.*验7号是狼.*投7号/);
-  assert.doesNotMatch(result.action.speech, /4号/);
+  assert.match(result.action.speech, /第1晚验4号是好人.*第2晚验7号是狼/);
   assert.deepEqual(result.audit.plan.report, wolf);
   const { audit, action } = play({ day: 2, role, options: ballot(), privateInfo: { checks: [good, wolf] } });
   assert.equal(action.actionData.targetSeat, 7);
@@ -202,12 +202,12 @@ test('狼刀在提出方案前回应已有提议，并把实际目标说清', ()
   assert.equal(result.audit.strategyVersion, 'eight-seat-v2');
 });
 
-test('首轮不盲目承诺，已发言对象留到下轮再问', () => {
+test('首轮不盲目承诺，已发言对象不重复空泛追问', () => {
   const initial = play();
   assert.doesNotMatch(initial.action.speech, /我投/);
   assert.match(initial.action.speech, /还没定票.*理由/);
   const spoke = play({ events: [talk(initial.audit.plan.target, '先听一圈。')] });
-  assert.match(spoke.action.speech, /下轮/);
+  assert.doesNotMatch(spoke.action.speech, /追问|下轮|我投/);
   const self = play({ options: [option('DAY_VOTE', [1])] });
   assert.match(self.action.voteReason, /自己/);
   assert.doesNotMatch(self.action.voteReason, /1号/);
