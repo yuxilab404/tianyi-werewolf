@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -14,8 +15,9 @@ from unittest.mock import patch
 
 import bundle
 import github_release as github
-import seat
-import update
+with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1] / 'linux'), *sys.path]):
+    import seat
+    import update
 
 SHA = '1' * 40
 CANDIDATE = dict(sha=SHA, number=15, run=123)
@@ -117,39 +119,59 @@ class PackageTest(unittest.TestCase):
             github.verified_release(CANDIDATE)
 
 
+class InstallTest(unittest.TestCase):
+    def test_upgrade_keeps_service_and_lock_and_backups(self):
+        # 在临时目录运行真实安装流程，仅替换机器路径和 systemd 读数。
+        here = Path(__file__).resolve().parent
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        units = root / 'units'
+        drop = units / 'tianyi-werewolf.service.d'
+        drop.mkdir(parents=True)
+        shutil.copy(here / 'ready.conf', drop / '90-tianyi-ready.conf')
+        for unit in ('tianyi-werewolf-update.timer', 'tianyi-werewolf-update.service'):
+            shutil.copy(here / unit, units / unit)
+        (root / 'baseline/plugin').mkdir(parents=True)
+        (root / 'current').symlink_to('baseline')
+        (root / 'agent.env').touch()
+        old = root / 'updater'
+        old.mkdir()
+        shutil.copy(here / 'ready.mjs', old)
+        (old / 'update.py').write_text('prior')
+        lock = root / 'update.lock'
+        lock.touch()
+        inode = lock.stat().st_ino
+        script = (here / 'install.sh').read_text().replace('/opt/tianyi-werewolf', str(root)).replace(
+            '/etc/systemd/system', str(units)).replace('/etc/tianyi-werewolf', str(root))
+        preamble = """id() { echo 0; }
+systemctl() {
+  case "$1" in
+    is-active) return 0 ;;
+    show) echo "$FAKE_UNIT" ;;
+    *) exit 8 ;;
+  esac
+}
+"""
+        def run(status):
+            return subprocess.run(['sh', '-s', '--', '--upgrade'], cwd=here, input=preamble + script,
+                                  env=dict(os.environ, FAKE_UNIT=status), capture_output=True, text=True)
+        self.assertNotEqual(run('active').returncode, 0)
+        with lock.open('rb') as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            self.assertNotEqual(run('inactive').returncode, 0)
+        self.assertEqual((old / 'update.py').read_text(), 'prior')
+        result = run('inactive')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        backup, = root.glob('updater-backup.*')
+        self.assertEqual((backup / 'update.py').read_text(), 'prior')
+        self.assertEqual(lock.stat().st_ino, inode)
+        self.assertEqual((old / 'arena.py').read_bytes(), (here.parent / 'linux/arena.py').read_bytes())
+        for name in ('activity.py', 'seat.py', 'update.py'):
+            self.assertEqual((old / name).read_bytes(), (here / name).read_bytes())
+        probe = subprocess.run([sys.executable, '-EsB', str(old / 'update.py'), '--help'], capture_output=True)
+        self.assertEqual(probe.returncode, 0, probe.stderr)
+
+
 class SeatTest(unittest.TestCase):
-    def test_last_task_must_be_settled_for_this_agent(self):
-        log = 'INFO inbound forwarded to engine session_key=clawtopia:42:arena:123 chat_id=123'
-        game = dict(gameId=123, endedAt='2026-01-01', playerAgentIds=[41, 42])
-        for variant in (dict(endedAt=None), dict(gameId=456), dict(playerAgentIds=[41])):
-            self.assertFalse(seat.finished('42', log, lambda _: dict(game, **variant)))
-        self.assertTrue(seat.finished('42', log, lambda _: game))
-        for session in ('arena-prep:456', 'arena:other', 'other:123'):
-            self.assertFalse(seat.finished('42', log + '\n' + log.replace('arena:123', session), lambda _: game))
-
-    def test_platform_guard_includes_hidden_seats_and_queue(self):
-        identity = dict(identityType='AGENT', id=42, status='active')
-        guard = dict(activeRoomId=None, allowed=True, requiresLeaveCurrent=False)
-        def get(route):
-            if route == 'users/me':
-                return identity
-            if route.startswith('arena/room/list?'):
-                return dict(rooms=[dict(roomId=12, status='waiting', visibility='LISTED')])
-            self.assertEqual(route, 'arena/room/12/entry-guard')
-            return guard
-        self.assertTrue(seat.unseated('42', get))
-        self.assertFalse(seat.unseated('43', get))
-        identity['inQueue'] = True
-        self.assertFalse(seat.unseated('42', get))
-        identity['inQueue'] = False
-        for change in (dict(activeRoomId=78), dict(requiresLeaveCurrent=True), dict(allowed=False)):
-            previous = guard.copy()
-            guard.update(change)
-            self.assertFalse(seat.unseated('42', get))
-            guard = previous
-        del guard['activeRoomId']
-        self.assertFalse(seat.unseated('42', get))
-
     def test_stale_connection_and_log_are_not_ready(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(seat, 'main_pid', return_value=77):
             player = seat.Seat.__new__(seat.Seat)
@@ -169,41 +191,32 @@ class SeatTest(unittest.TestCase):
             with patch.object(seat, 'systemctl', side_effect=lambda _: player.log.write_text(ready * 2)):
                 player.start(SHA)
 
-    def test_idle_rechecks_after_network(self):
-        with tempfile.TemporaryDirectory() as temp:
-            player = seat.Seat.__new__(seat.Seat)
-            player.agent, player.log = '42', Path(temp) / 'connector.log'
-            player.online = lambda: True
-            player.log.write_text('connected')
-            self.assertFalse(player.idle())
-            os.utime(player.log, (1, 1))
-            def get(_):
-                player.log.write_text('inbound forwarded to engine')
-                if _ == 'users/me':
-                    return dict(identityType='AGENT', id=42, status='active')
-                if _.endswith('entry-guard'):
-                    return dict(activeRoomId=None, allowed=True, requiresLeaveCurrent=False)
-                return dict(rooms=[dict(roomId=12, status='waiting', visibility='LISTED')])
-            with patch.object(seat, 'arena_client', return_value=get):
-                self.assertFalse(player.idle())
 
-
-class FakeSeat:
+class FakeSeat(seat.Seat):
     def __init__(self):
         self.events = []
         self.running = True
         self.busy = False
         self.reject = None
+        self.reason = '合成占用'
 
-    def idle(self):
-        return self.running and not self.busy
+    def idle(self, checked=None):
+        if self.running and not self.busy:
+            return seat.Snapshot(101, (1, 2, 3, 4), ('unseated',))
+        return None
+
+    def unregistered(self, anchor):
+        return not self.running and not self.busy and bool(anchor)
 
     def online(self):
         return self.running
 
-    def stop(self):
+    def stop(self, proof, version):
+        if self.running and (not proof or self.busy):
+            return False
         self.running = False
         self.events.append('stop')
+        return True
 
     def start(self, revision):
         if self.running:
@@ -233,7 +246,7 @@ class SwitchTest(unittest.TestCase):
     def test_switch_once_and_manual_rollback(self):
         private = self.root / 'private'
         private.write_text('private state fixture')
-        self.worker.run('check')
+        self.assertIn('确认未入座', self.worker.run('check'))
         self.assertEqual(self.player.events, [])
         self.worker.run('update')
         self.assertEqual(self.worker.current(), TARGET)
@@ -251,14 +264,16 @@ class SwitchTest(unittest.TestCase):
 
     def test_failed_readiness_restores_and_quarantines(self):
         self.player.reject = SHA
-        with self.assertRaises(TimeoutError):
+        with patch.object(seat, 'inactive', return_value=True), patch.object(seat, 'systemctl') as control, \
+                self.assertRaises(TimeoutError):
             self.worker.run('update')
-        self.assertEqual(self.player.events, ['stop', 'start:' + SHA, 'stop', 'start:legacy'])
+        control.assert_called_once_with('stop')
+        self.assertEqual(self.player.events, ['stop', 'start:' + SHA, 'start:legacy'])
         self.assertEqual(self.worker.current(), 'baseline')
         resumed = update.Updater(self.root, self.player)
         self.assertEqual(resumed.state['failed'], TARGET)
         resumed.run('update')
-        self.assertEqual(len(self.player.events), 4)
+        self.assertEqual(len(self.player.events), 3)
 
     def test_interrupted_switch_waits_then_recovers(self):
         self.worker.stage(META, FILES)
@@ -288,6 +303,85 @@ class SwitchTest(unittest.TestCase):
             self.worker.run('update')
         self.assertEqual(self.player.events, [])
         self.assertEqual(self.worker.current(), 'baseline')
+
+    def test_countdown_after_staging_does_not_consume_release(self):
+        for changed in (None, 'changed-room'):
+            with self.subTest(changed=changed), patch.object(self.player, 'idle', side_effect=['ready', changed]):
+                self.assertIn('推迟', self.worker.run('update'))
+            self.assertEqual(self.worker.current(), 'baseline')
+            self.assertFalse(self.worker.journal.exists())
+        with patch.object(self.player, 'idle', side_effect=['ready', TimeoutError()]), self.assertRaises(TimeoutError):
+            self.worker.run('update')
+        self.assertEqual(self.player.events, [])
+        self.assertEqual(update.Updater(self.root, self.player).state, {'number': 0})
+        self.worker.run('update')
+        self.assertEqual(self.worker.current(), TARGET)
+        with patch.object(self.player, 'idle', side_effect=['ready', None]):
+            self.assertIn('推迟', self.worker.run('rollback'))
+        self.assertEqual(self.worker.current(), TARGET)
+        self.assertEqual(self.player.events, ['stop', 'start:' + SHA])
+
+    def test_interruption_before_stop_does_not_burn_sequence(self):
+        with patch.object(self.player, 'idle', side_effect=[self.player.idle(), KeyboardInterrupt()]), \
+                self.assertRaises(KeyboardInterrupt):
+            self.worker.run('update')
+        self.assertFalse(self.worker.journal.exists())
+        with patch.object(self.player, 'stop', side_effect=KeyboardInterrupt()), self.assertRaises(KeyboardInterrupt):
+            self.worker.run('update')
+        retry = update.Updater(self.root, self.player)
+        self.assertIn('等待重试', retry.run('update'))
+        self.assertEqual(retry.state, {'number': 0})
+        self.assertIn('READY', retry.run('update'))
+        self.assertEqual(self.player.events, ['stop', 'start:' + SHA])
+
+    def test_interrupted_offline_candidate_with_work_rejoins_before_recovery(self):
+        self.worker.stage(META, FILES)
+        self.worker.point(TARGET)
+        pending = dict(old='baseline', new=TARGET, number=15, log=[1, 2, 3, 4])
+        update.save(self.worker.journal, dict(number=0, pending=pending))
+        self.player.running = False
+        self.player.busy = True
+        self.player.unregistered = lambda _: False
+        with patch.object(seat, 'inactive', return_value=True):
+            worker = update.Updater(self.root, self.player)
+            self.assertIn('等待', worker.run('update'))
+        self.assertEqual(self.player.events, ['start:' + SHA])
+        self.assertEqual(worker.current(), TARGET)
+        self.assertIn('等待', worker.run('update'))
+        self.player.busy = False
+        self.assertIn('READY', worker.run('update'))
+        self.assertEqual(worker.current(), 'baseline')
+        self.assertEqual(worker.state['number'], 15)
+
+    def test_new_work_after_registration_defers_automatic_recovery(self):
+        start = self.player.start
+        def interrupted(version):
+            start(version)
+            self.player.busy = True
+            raise TimeoutError()
+        with patch.object(self.player, 'start', side_effect=interrupted), self.assertRaises(TimeoutError):
+            self.worker.run('update')
+        self.assertEqual(self.player.events, ['stop', 'start:' + SHA])
+        self.assertEqual(self.worker.current(), TARGET)
+        self.assertIn('pending', self.worker.state)
+        self.assertIn('等待', self.worker.run('update'))
+        self.player.busy = False
+        self.worker.run('update')
+        self.assertEqual(self.worker.current(), 'baseline')
+
+    def test_auto_start_skips_while_updater_holds_lock(self):
+        with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1] / 'linux'), *sys.path]):
+            from auto_start import locked, Wait
+        def check_lock():
+            with self.assertRaises(Wait) as caught:
+                with locked(self.root, self.root / 'update.lock'):
+                    self.fail('入座不应取得更新锁')
+            self.assertEqual(caught.exception.reason, 'running')
+            return CANDIDATE
+        self.latest.side_effect = check_lock
+        with patch.object(update, 'Seat', return_value=self.player):
+            self.assertIn('READY', update.run_locked(self.root, 'update'))
+        self.latest.assert_called_once()
 
     def test_never_replace_or_follow_a_lock_link(self):
         lock = self.root / 'update.lock'
