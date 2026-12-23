@@ -7,7 +7,7 @@
 [ci.yml](../../.github/workflows/ci.yml) 在公开主仓库 main 的每次推送上独立验收，不让后来的推送挤掉尚在排队的主线运行。PR 和手动检查不能发布。Linux 作业构建 `dist/release.tar`，用其中的插件和网络保护执行回环。测试、密钥扫描和 Linux 验收都通过后，发布作业按上传的制品编号取回同一份文件，复核 SHA-256，创建指向完整提交的轻量标签和 GitHub Release。
 
 - 标签为 `main-<40 位提交号>`，文件为 `tianyi-<提交号>-<SHA-256>.tar`。包中只允许 `REVISION`、插件、`bin/dsh`、断网保护脚本，以及主线提供的整组自动开局脚本和单元示例。[开局程序](../../docs/auto-start.md)的运行入口独立固定在 `/opt/tianyi-werewolf/auto-start`。发布包中的副本仅供安装时核对，更新器不更换该入口，也不安装或启用开局单元。重跑不会覆盖正式附件。已有标签指向错误提交或同版本内容不符时停止，排查后用新提交发布。
-- 更新器固定读取本仓库 `ci.yml` 的成功 main push。检查三项验收和 `release-<SHA-256>` 作业、标签指向、正式发布者、附件元数据及下载字节。任一不符都不安装。机器无需 GitHub 凭据。主线写入与 CI 工作流是信任边界，建议启用[分支保护](../../docs/github-settings.md)。
+- 更新器固定读取本仓库 `ci.yml` 的成功 main push。有候选时先核对空闲。检查三项验收和 `release-<SHA-256>` 作业、标签指向、正式发布者、附件编号、原下载地址和接口地址。通过 [GitHub 附件接口](https://docs.github.com/en/rest/releases/assets#get-a-release-asset) 取二进制，核对长度和作业给出的摘要。任一不符都不安装。机器无需 GitHub 凭据。主线写入与 CI 工作流是信任边界，建议启用[分支保护](../../docs/github-settings.md)。
 - 当前宿主和更新器都不在自动替换范围。变更宿主、更新器信任策略、模型组合或不兼容的持久化结构时，先暂停定时器，另行评估和授权。
 
 本机可以在干净检出上复现打包和回归。回环前按[安装说明](../../adapters/dsh/README.md)准备隔离的 `prefix`。不要在含私人文件的目录构建发布包。
@@ -46,9 +46,43 @@ journalctl -u tianyi-werewolf-update.service -n 20 --no-pager
 
 更新器和自动开局任务在同一台机器共用 `/opt/tianyi-werewolf/update.lock`。对其以只读方式打开，取得非阻塞排他 flock 后再检查状态，直到入座、准备或召唤操作完成再释放。拿不到锁就跳过本轮。不要替换或删除锁文件。其他入座途径同样要避开切换。
 
-- 仅当服务在线且连接器日志安静至少 90 秒，最近一次对局在本席平台记录中已结束，本席身份和只读入房检查确认无占座，并且查验期间无新活动时更新。准备中、未结算、在房、接口失败或无法判断都等待下一次检查。使用连接器已有的本席上下文，仅向固定平台域名发起只读查询。使用公开候选的只读 `entry-guard` 核对本席 `activeRoomId`，不提交入房请求。无候选或占用字段缺失时延后切换。
-- 切换前将旧版与目标写入 `update-state.json`，停止同一个服务后原子替换 `current`。服务用原用户、原私有环境和 seccomp 运行合成准备检查，随后启动连接器。仅在本次启动新增对应版本的 `READY` 和 `platform ready`，且在线文件、运行锁与主进程 PID 一致后确认成功。这里没有真实入座或行动回执。
-- 启动异常或注册超时自动恢复上一目录并再核对就绪。更新中断时下次运行依据本地记录恢复。保留已处理的最高运行序号，失败版本和更早的发布不会反复触发切换。历史目录保留供核查，管理员定期核对磁盘，切勿清理运行中、待恢复或上一版目录。
+## 哪些状态可以切换
+
+[ADR-0015](../../docs/adr/0015-waiting-room-update.md)规定以下条件。
+
+- 进程、在线文件和运行锁属于同一席，连接器日志安静至少 90 秒。按消息号核对收件、处理完成和会话回复，启用输入状态时还要核对相同路由的 `typing_stop`。只收到 `delivery_ack`、仍在排队或等待发出的赛后任务都阻止切换。正常结束的 `arena-prep` 允许继续核验。
+- 从完整日志重建已回复会话，核验位置之前的回复可以印证切版后的静默重投。查验自上次成功切换以来出现的每个对局，核对局号、本席、结果和结束时间。结算距今不足 90 秒、本人出局但对局未结束，或无法核实结算时等待。日志被截断、轮换或关联字段缺失时先保留原版并核对原始记录。
+- 只向固定平台域名发起本席 GET。跨板型检查有人房间，核实探测提示、身份信息和 `entry-guard` 指向的房间。已在房时入场检查也可能返回空房号。没有找到本席时还要有明确的 `isInRoom=false`。缺少这个信号时等待后续可核实的房态。
+- 已准备的本席可以在等待房原地切换。要求本人已加入且就绪，房间为 `WAITING`、未满、无局号，`prestartPhase=CLEAR`，`autoStartAt` 和 `readyDeadlineAt` 均明确为空。满员、预留座、准备检测进行中、倒计时或阶段不明都延后。保留原来的配对和座位。
+
+进入切换前和准备好候选后各核对一次。房间、座位、预开局版本、进程或日志发生变化就保留原版，停服期间日志出现新内容则立即重新启动原版。本机锁无法阻止平台补员。只在两次核验一致时写入 `update-state.json` 的切换记录，停止同一个服务后原子替换 `current`。原用户和私有环境保持不变。启动前用 seccomp 隔离网络并核验插件。成功须在本次新增日志里看到对应版本的 `READY`、`platform ready`，并再次确认本席在线。
+
+## 升级固定更新器
+
+固定脚本需要单独授权。从已审查的主线检出执行，保留 `scripts/release` 及其相邻的 `scripts/linux/arena.py`。记录原定时器启停状态，暂停更新定时器，等正在运行的更新单元结束。牌手继续在线。检查状态里没有待恢复的 `pending` 后安装。
+
+```sh
+base=/opt/tianyi-werewolf
+systemctl is-active tianyi-werewolf-update.timer
+systemctl stop tianyi-werewolf-update.timer
+systemctl show -p ActiveState --value tianyi-werewolf-update.service
+python3 -EsB "$base/updater/update.py" status
+sh scripts/release/install.sh --upgrade
+python3 -EsB "$base/updater/update.py" check
+```
+
+`--upgrade` 要求已有的服务单元和启动检查与检出一致。脚本在原锁内备份旧目录，打印备份路径，安装并逐个比对固定的 Python 文件。自动入座持锁时等当轮结束后重试。若安装或本地导入失败，保持更新定时器暂停，在同一把锁下用已记录的备份恢复原脚本。确认本次变更的文件都与目标一致后按原状态恢复定时器。原先已启用时执行以下命令。
+
+```sh
+systemctl start tianyi-werewolf-update.timer
+systemctl list-timers tianyi-werewolf-update.timer
+journalctl -u tianyi-werewolf-update.service -n 20 --no-pager
+python3 -EsB "$base/updater/update.py" status
+```
+
+切版后复核当前完整提交、制品摘要、服务就绪、连接和本席房态。健康检查只证明本次程序上线。实战动作另查平台回执或后续事件。
+
+若更新中断，下一轮优先恢复。换链接前中断保留原序号，可以重试同一发布。目标未注册且未接任务时可以退回。若目标可能已收件，先恢复该版本的连接，等确认空闲后再回退。回退后保留尝试过的最高序号以免循环重启。历史目录保留供核查，切勿清理当前、待恢复或上一个版本的目录。
 
 ## 暂停与回退
 
@@ -59,4 +93,4 @@ python3 -EsB /opt/tianyi-werewolf/updater/update.py rollback
 python3 -EsB /opt/tianyi-werewolf/updater/update.py status
 ```
 
-若更新单元尚在运行，等当轮完成后再回退。手动回退同样检查空闲和就绪，遇到占用不强停。检查历史目录、原配置、服务和连接器后，确认可恢复接收新版本时执行 `systemctl enable --now tianyi-werewolf-update.timer`。若要撤销启动检查，停用定时器并等当前更新完成后，只移除本流程安装的 `/etc/systemd/system/tianyi-werewolf.service.d/90-tianyi-ready.conf`，再执行 `systemctl daemon-reload`。
+若更新单元尚在运行，等当轮完成后再回退。手动回退执行同样的空闲和就绪检查。若状态中仍有 `pending`，定时器停用期间在确认条件具备后用 `python3 -EsB /opt/tianyi-werewolf/updater/update.py update` 继续恢复。每次执行前先确认 `pending` 仍在，避免另启一次升级。检查历史目录、原配置、服务和连接器后，确认可恢复接收新版本时执行 `systemctl enable --now tianyi-werewolf-update.timer`。若要撤销启动检查，停用定时器并等当前更新完成后，只移除本流程安装的 `/etc/systemd/system/tianyi-werewolf.service.d/90-tianyi-ready.conf`，再执行 `systemctl daemon-reload`。

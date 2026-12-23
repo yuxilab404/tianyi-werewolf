@@ -86,40 +86,55 @@ class Updater:
             os.replace(link, self.link)
             sync_dir(self.root)
 
-    def recover(self, interrupted=False):
+    def record(self, state):
+        save(self.journal, state)
+        self.state = state
+
+    def recover(self):
         pending = self.state['pending']
         old = pending['old']
         current = self.current()
         require(current in (old, pending['new']), '中断后版本已被外部更改')
-        if current != old or not self.seat.online():
-            # 中断后可能已过很久，不能打断在此期间开始的对局。
-            if interrupted and self.seat.online() and not self.seat.idle():
+        original = {key: value for key, value in self.state.items() if key != 'pending'}
+        prior = revision(self.directory(old))
+        if current == old:
+            if not self.seat.resume(prior):
+                return '等待原版重新在线'
+            # 中断发生在换链接之前。下次仍可重试同一份发布。
+            if 'number' in pending and not pending.get('restoring'):
+                self.record(original)
+                return '保留原版，等待重试'
+        else:
+            version = revision(self.directory(current))
+            if not self.seat.retire(version, pending.get('log'), self.state.get('checked')):
                 return '等待空闲后恢复'
-            self.seat.stop()
+            self.record({**original, 'pending': {**pending, 'restoring': True}})
             self.point(old)
-            self.seat.start(revision(self.directory(old)))
-        restored = {**self.state, 'current': old, 'failed': pending['new']}
-        del restored['pending']
-        save(self.journal, restored)
-        self.state = restored
+            self.seat.start(prior)
+        self.record({**original, 'number': pending.get('number', original['number']),
+                     'current': old, 'failed': pending['new']})
         return f'已恢复 {old} READY'
 
-    def switch(self, old, new, number):
+    def switch(self, old, new, number, proof):
         require(self.current() == old and old != new, '版本已变化')
-        self.directory(new)
-        self.state = {**self.state, 'number': number, 'pending': {'old': old, 'new': new}}
-        save(self.journal, self.state)
+        target = revision(self.directory(new))
+        prior = revision(self.directory(old))
+        if self.seat.idle(self.state.get('checked')) != proof:
+            return '状态变化，推迟切换'
+        original = self.state
+        pending = {'old': old, 'new': new, 'number': number, 'log': proof.log}
+        self.record({**original, 'pending': pending})
         try:
-            self.seat.stop()
+            if not self.seat.stop(proof, prior):
+                self.record(original)
+                return '状态变化，推迟切换'
             self.point(new)
-            self.seat.start(revision(self.directory(new)))
-            state = {'number': number, 'previous': old, 'current': new}
-            save(self.journal, state)
-            self.state = state
+            self.seat.start(target)
+            self.record({'number': number, 'previous': old, 'current': new, 'checked': proof.log})
         except Exception:
             print(self.recover(), file=sys.stderr, flush=True)
             raise
-        return f'{old} → {new} READY'
+        return f'{old} → {new} READY，{proof.describe()}'
 
     def run(self, mode):
         old = self.current()
@@ -127,24 +142,26 @@ class Updater:
             return json.dumps({'current': old, 'online': self.seat.online(), 'state': self.state})
         if 'pending' in self.state:
             require(mode == 'update', '有中断的切换，请先运行更新器恢复')
-            return self.recover(interrupted=True)
+            return self.recover()
         require(self.state.get('current', old) == old, 'current 与安装记录不符')
         if mode == 'rollback':
             previous = self.state.get('previous')
-            require(previous and self.seat.idle(), '无历史版本或未确认空闲')
-            return self.switch(old, previous, self.state['number'])
+            proof = self.seat.idle(self.state.get('checked')) if previous else None
+            require(proof, '无历史版本或未确认空闲')
+            return self.switch(old, previous, self.state['number'], proof)
         candidate = latest()
         if candidate['number'] <= self.state['number']:
             return '没有更新的成功发布'
+        proof = self.seat.idle(self.state.get('checked'))
+        if not proof:
+            return '等待服务在线且空闲，' + self.seat.reason
         meta, files = verified_release(candidate)
-        if not self.seat.idle():
-            return '等待服务在线且空闲'
         if mode == 'check':
-            return '已核验，未切换 ' + json.dumps(meta)
+            return f'已核验，未切换，{proof.describe()} ' + json.dumps(meta)
         new = self.stage(meta, files)
         if old == new:
             return '已运行目标版本'
-        return self.switch(old, new, meta['number'])
+        return self.switch(old, new, meta['number'], proof)
 
 
 def run_locked(root, mode):

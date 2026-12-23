@@ -279,6 +279,13 @@ async def run(root, deps, env, cycles, burst, game=None):
                             game.local_streams = log_path.read_text().splitlines().count('tianyi:local-stream')
             if game is not None:
                 require(game.local_streams == expected_streams, 'local stream count mismatch')
+                # 包外更新器必须能识别官方连接器真实输出，包括断线重投的静默结束。
+                sys.path.insert(0, str(REPOSITORY / 'scripts/release'))
+                from activity import history
+                from game import CHAT_ID
+                with (root / 'connector.log').open() as events:
+                    drained = history(AGENT_ID, events, project='demo')
+                require(drained is not None and drained.games == (CHAT_ID,), 'connector tasks not drained')
 
 
 def semantic_summary(game, env):

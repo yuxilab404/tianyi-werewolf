@@ -11,8 +11,11 @@ WEB = f'https://github.com/{REPO}'
 WORKFLOW = '.github/workflows/ci.yml'
 
 
-def download(url):
-    with urlopen(Request(url, headers={'User-Agent': 'tianyi-release/1'}), timeout=15) as response:
+def download(url, *, binary=False):
+    headers = {'User-Agent': 'tianyi-release/1'}
+    if binary:
+        headers['Accept'] = 'application/octet-stream'
+    with urlopen(Request(url, headers=headers), timeout=15) as response:
         data = response.read(MAX_BYTES + 1)
         require(response.status == 200 and len(data) <= MAX_BYTES, '下载异常')
         return data
@@ -52,8 +55,13 @@ def verified_release(candidate):
     filename = f'tianyi-{sha}-{expected}.tar'
     url = f'{WEB}/releases/download/{tag}/{filename}'
     asset, = [a for a in release['assets'] if a['name'] == filename]
-    require(asset['browser_download_url'] == url and asset['digest'] == 'sha256:' + expected
-            and asset['state'] == 'uploaded' and 0 < asset['size'] <= MAX_BYTES, '附件元数据不符')
-    data = download(url)
+    asset_id = asset.get('id')
+    require(type(asset_id) is int and asset_id > 0, '附件编号无效')
+    endpoint = f'{API}/releases/assets/{asset_id}'
+    require(asset.get('url') == endpoint and asset['browser_download_url'] == url
+            and asset['digest'] == 'sha256:' + expected and asset['state'] == 'uploaded'
+            and type(asset['size']) is int and 0 < asset['size'] <= MAX_BYTES, '附件元数据不符')
+    # 由固定仓库的附件 API 返回内容或重定向，最终字节仍须匹配主线作业。
+    data = download(endpoint, binary=True)
     require(len(data) == asset['size'] and digest(data) == expected, '附件内容摘要不符')
     return {**candidate, 'digest': expected}, read_bundle(data, sha)
