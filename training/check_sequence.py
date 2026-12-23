@@ -35,6 +35,9 @@ def phrases(size, prefix):
             rows.append(dict(text=text + word + str(size) + "号", seat=1, lastWord=False,
                              labels={field: [size]}, annotated=["vote", "lean", "reported"]))
     rows.append(dict(text=prefix + "我投2号", seat=1, lastWord=False, labels={"vote": [2]}))
+    # 只有混合票意监督，仅供辅助任务使用。
+    rows.append(dict(text=prefix + "只标混合票意我投2号", seat=1, lastWord=False, labels={"vote": [2]},
+                     annotated=["vote"], voteScope="mixed"))
     rows.append(dict(text=prefix + "最后我投2号", seat=1, lastWord=True, labels={"vote": [2]},
                      annotated=["vote", "lean"]))
     return rows
@@ -49,7 +52,7 @@ def check_board(trainer, core, folder, size, sizes):
         path.write_text(json.dumps([group]), encoding="utf8")
 
     def load():
-        return base.load_splits(train_path, valid_path, size, core, stats=stats)
+        return base.load_splits(train_path, valid_path, size, core, stats=stats, mixed=True)
 
     stats = {}
     first, second = phrases(size, "甲"), phrases(size, "乙")
@@ -64,6 +67,10 @@ def check_board(trainer, core, folder, size, sizes):
     frozen = trainer.fit(train, validation, size, epochs=2, seed=426, min_positives=2, stats=stats,
                          sizes=sizes)
     net, vocab, limits = frozen
+    check.assertEqual(stats["mixedVotePositives"], [2, 2])
+    # 没有辅助任务的训练仍不加载这类发言。
+    check.assertEqual([len(rows) + 1 for rows in base.load_splits(train_path, valid_path, size, core)],
+                      [len(train), len(validation)])
     check.assertEqual(stats["trainPositives"]["vote"], 12)
     check.assertEqual(stats["trainPositives"]["lean"], 12)
     check.assertNotIn("乙", vocab[0])

@@ -183,3 +183,11 @@ test('支持不足而降级的票意不能印证规则读出的定票，公开�
   const same = kind => read([talk(3, soft)], { [soft]: [hit(soft, kind, 4)] }).confirmed;
   for (const kind of ['vote', 'lean']) assert.deepEqual([same(kind).announced, same(kind).tentative], [{}, { 3: 4 }]);
 });
+
+test('同段先后两次表态时，未获认可的新票意作废此前承诺，之后认可的照常成立', () => {
+  const text = '我投4号。我投5号。';
+  const promised = (...hits) => read([talk(3, text), ballot(3, 6)], { [text]: hits }, { day: 2 }).confirmed.ballots[0].promised;
+  assert.equal(promised(hit(text, 'vote', 4)), null);
+  assert.equal(promised(hit(text, 'vote', 5)), 5);
+  assert.equal(promised(hit(text, 'vote', 4), hit(text, 'vote', 5)), null);
+});

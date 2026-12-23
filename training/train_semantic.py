@@ -183,8 +183,11 @@ def example(item, fields, tokens, board_size):
     return Example(words, targets, y, mask, mixed, known)
 
 
-def load_splits(train_path, validation_path, board_size, core=CORE, *, stats=None, mapper=None):
-    """按实际开局时间保留最早出现的发言。训练和验证共用去重集合。"""
+def load_splits(train_path, validation_path, board_size, core=CORE, *, stats=None, mapper=None, mixed=False):
+    """按实际开局时间保留最早出现的发言。训练和验证共用去重集合。
+
+    只有混合票意的发言默认不加载。能用它训练辅助任务的模型传入 mixed=True。
+    """
     require(type(board_size) is int and board_size in (8, 12), "只支持 8 或 12 席")
     seen, texts = set(), set()
     train = ordered_groups(read_groups(train_path), seen, board_size)
@@ -207,7 +210,7 @@ def load_splits(train_path, validation_path, board_size, core=CORE, *, stats=Non
                     continue
                 texts.add(key)
                 sample = example(row, active, data["tokens"], board_size)
-                if any(sample.mask):
+                if any(sample.mask) or mixed and any(sample.mixed_mask):
                     result.append(mapper(row, sample) if mapper else sample)
         require(result, "去重后没有可用监督")
         if stats is not None:

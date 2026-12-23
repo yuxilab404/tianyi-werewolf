@@ -248,7 +248,8 @@ def main():
     require(not args.output.exists(), "请指定新的输出文件")
     require(args.device == "cpu" or torch.cuda.is_available(), "没有可用的 CUDA 显卡")
     stats = {}
-    train, validation = base.load_splits(args.train, args.validation, args.board_size, args.core, stats=stats)
+    train, validation = base.load_splits(args.train, args.validation, args.board_size, args.core, stats=stats,
+                                         mixed=True)
     frozen = fit(train, validation, args.board_size, epochs=args.epochs, seed=args.seed,
                  min_positives=args.min_positives, stats=stats, claim_loss=args.claim_loss, device=args.device,
                  sizes={k: getattr(args, k) for k in ("hidden", "project", "layers")})

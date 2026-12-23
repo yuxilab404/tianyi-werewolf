@@ -49,7 +49,8 @@ def load(args, stats):
         sample.game = games.get(row_key(row))
         return sample
 
-    return base.load_splits(args.train, args.validation, args.board_size, args.core, stats=stats, mapper=tag)
+    return base.load_splits(args.train, args.validation, args.board_size, args.core, stats=stats, mapper=tag,
+                            mixed=True)
 
 
 def folds(games, count, seed):

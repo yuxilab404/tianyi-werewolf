@@ -224,6 +224,9 @@ export function corroborate(rules, estimated) {
   // 模型只认倾向时，不能印证规则读出的确定承诺。
   const committed = new Set();
   const byEvent = new Map();
+  // 不一致的票意只撤回它之前的承诺，之后双方认可的新表态照常成立。
+  const undo = ({ speaker, day, round, eventIndex }) => ({ day, eventIndex, speaker, actor: speaker, target: null,
+    kind: 'withdraw', mode: 'direct', scope: 'vote', ...(round != null && { round }) });
   const at = index => {
     if (!byEvent.has(index)) byEvent.set(index, { kept: [], unsettled: null });
     return byEvent.get(index);
@@ -245,13 +248,10 @@ export function corroborate(rules, estimated) {
     const firm = checked.has(s.kind) && s.actor === s.speaker && (s.mode === 'direct' || s.tentative);
     const support = s.kind === 'vote' && !s.tentative ? committed : agreed;
     if (!firm || support.has(same(s))) entry.kept.push(s);
-    else if (s.kind === 'vote') entry.unsettled = s;
+    else if (s.kind === 'vote') entry.kept.push(undo(s));
   }
-  const statements = [...byEvent].sort(([a], [b]) => a - b).flatMap(([eventIndex, { kept, unsettled }]) => {
-    if (!unsettled) return kept;
-    const { speaker, day, round } = unsettled;
-    return [{ day, eventIndex, speaker, actor: speaker, target: null, kind: 'withdraw', mode: 'direct', scope: 'vote',
-      ...(round != null && { round }) }, ...kept];
-  });
+  // 模型一侧的不一致没有可比的先后位置，只用来作废更早发言中的承诺。
+  const statements = [...byEvent].sort(([a], [b]) => a - b)
+    .flatMap(([, { kept, unsettled }]) => unsettled ? [undo(unsettled), ...kept] : kept);
   return { statements, claims: rules.claims };
 }
