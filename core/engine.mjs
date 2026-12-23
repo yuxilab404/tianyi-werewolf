@@ -9,7 +9,7 @@ import { express } from './speech.mjs';
 
 const daytime = new Set(['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN']);
 
-export const versions = Object.freeze({ algorithmVersion: 'local-rules-11', strategyVersion: strategy.version });
+export const versions = Object.freeze({ algorithmVersion: 'local-rules-12', strategyVersion: strategy.version });
 
 // 替换函数仅用于受控的本地对照。任务解析、合法性、可见性和提交仍由同一条路径负责。
 export function createDecider({ algorithmVersion, strategyVersion, semanticVersion, classify, predict = forecastVotes, weigh = weight,
@@ -90,7 +90,7 @@ function evaluate(input, methods) {
   const ballotTargets = voting ? options.flatMap(o => o.targets) :
     view.pk && types.includes('DAY_SPEAK') ? (view.pkSeats ?? []).filter(s => alive.includes(s)) : alive;
   const { predictions: votePredictions, reasons: voteReasons } = forecast(view, table, ballotTargets, methods.predict);
-  const { estimates, worlds, constraints, excludedByPhase, phaseConflict } =
+  const { estimates, worlds, constraints, excludedByPhase, phaseConflict, reportConflicts } =
     infer(view, table, checks, isDay, methods.weigh);
   for (const c of constraints) {
     if (c.eventIndex != null) c.eventIndex = table.eventIndices[c.eventIndex];
@@ -126,6 +126,7 @@ function evaluate(input, methods) {
     version: 2, algorithmVersion: methods.algorithmVersion, strategyVersion: methods.strategyVersion,
     ...(methods.semanticVersion && { semanticVersion: methods.semanticVersion }),
     worlds, constraints, excludedByPhase, phaseConflict, votePredictions, voteReasons,
+    ...(reportConflicts && { reportConflicts }),
     evidence: { ballots, signals, statements, claims, announced, tentative, cast,
       ...(confirmed && { confirmed: { ballots: confirmed.ballots, signals: confirmed.signals, claims: confirmed.claims,
         announced: confirmed.announced, tentative: confirmed.tentative } }) },
