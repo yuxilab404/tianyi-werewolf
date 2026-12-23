@@ -246,3 +246,22 @@ test('同时有两名在场查杀时预告合票条件，换线后解释为什�
   assert.match(next.action.speech, /【改票说明】.*6号.*4号.*两.*查杀.*票型/);
   assert.doesNotMatch(next.action.speech, /已不在候选/);
 });
+
+test('压缩查验按完整短句读回，带标签和去标签都不丢失席位及阵营', () => {
+  const checks = [good, hit, { day: 3, seat: 7, wolf: false }];
+  for (const speech of [28, 43, 55, 210]) {
+    const { action } = decide(state('SEER', { day: 3, checks, limits: { speech } }));
+    const table = readTable(state('VILLAGER', { day: 3, selfSeat: 1, events: [talk(3, action.speech, 3)] }));
+    assert.ok([...action.speech].length <= speech);
+    assert.deepEqual(table.signals.filter(s => s.kind.startsWith('check')).map(s => [s.kind, s.target]),
+      [['checkGood', 4], ['checkWolf', 6], ['checkGood', 7]], action.speech);
+  }
+});
+
+test('平票自辩的短查验给建议预留空间，不把建议当成承诺', () => {
+  const checks = [good, hit, { day: 3, seat: 7, wolf: false }];
+  const { action } = decide(state('SEER', { day: 3, round: 2, pk: true, pkSeats: [3, 6],
+    checks, limits: { speech: 22 } }));
+  assert.match(action.speech, /预言家.*6号查杀.*7号金水.*建议出6/);
+  assert.doesNotMatch(action.speech, /我投/);
+});

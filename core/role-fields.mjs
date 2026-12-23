@@ -1,19 +1,18 @@
 // 这里只把规划器批准的角色信息转成完整长短句，不读原始任务或整份本席视图。
 const names = { SEER: '预言家', WITCH: '女巫', VILLAGER: '平民', HUNTER: '猎人', GUARD: '守卫' };
 
-function checks({ reports, report, target, committed }, limit) {
+function checks({ reports, report }, space) {
   if (!report) return ['目前没有可报告的查验结果。', '暂无查验'];
   const result = c => c.seat + '号' + (c.wolf ? '查杀' : '金水');
   const choices = [
     reports.map(c => `我第${c.day}晚验${c.seat}号是${c.wolf ? '狼' : '好人'}。`).join(''),
-    reports.map(c => `第${c.day}晚${result(c)}。`).join(''),
-    reports.map(result).join('、'),
+    reports.map(c => `第${c.day}晚验${result(c)}。`).join(''),
+    reports.map(result).join('。'),
   ];
   // 先保全部结果，再保最新结果和承诺对象。标签不能挤掉本来放得下的查验。
-  const space = limit - '预言家。'.length - (committed ? ('。投' + target).length : 0);
   if (choices.at(-1).length > space) {
     const recent = reports.at(-1);
-    if (recent !== report) choices.push([report, recent].map(result).join('、'));
+    if (recent !== report) choices.push([report, recent].map(result).join('。'));
     if (choices.at(-1).length > space) choices.push(result(report));
   }
   return choices;
@@ -55,11 +54,14 @@ function respond({ rivalRole, rivals, response, contrary }) {
   return parts.join('');
 }
 
-export function roleFields(plan, limit) {
+export function roleFields(plan, limit, action) {
   const { identity, reports, potions, guards, hunt } = plan;
   const fields = {};
   if (identity) fields.身份声明 = [`我是${names[identity]}。`, names[identity]];
-  if (reports) fields.查验结果 = checks(plan, limit);
+  if (reports) {
+    const reserve = action ? 1 + Math.min(...action.map(s => [...s].length)) : 0;
+    fields.查验结果 = checks(plan, limit - names[identity].length - 1 - reserve);
+  }
   if (potions) fields.用药记录 = medicines(potions);
   if (guards) fields.守护记录 = [
     guards.map(g => `第${g.day}晚我守护了${g.seat}号。`).join(''),

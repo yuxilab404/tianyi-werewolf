@@ -189,7 +189,7 @@ function opposedBy(plan, seat) {
 
 function publicFields(plan, limit) {
   const { self, target, probe, reconsider, defense, point, actionType, correction } = plan;
-  const fields = roleFields(plan, limit);
+  const fields = {};
   const last = actionType === 'LAST_WORD';
   if (correction) fields.改票说明 = correctionText(correction, self);
   if (plan.goal === 'explain-vote') {
@@ -230,7 +230,9 @@ function publicFields(plan, limit) {
       if (point?.kind === 'opening' && !plan.reports) fields.追问 = '请说出你最怀疑的对象和理由。';
     }
   }
-  return { fields, required: requiredFields(plan) };
+  const required = requiredFields(plan);
+  const action = required.includes('行动计划') ? fields.行动计划 : undefined;
+  return { fields: { ...roleFields(plan, limit, action), ...fields }, required };
 }
 
 export function planSpeech(view, chosen, evidence, checks = [], change, sources = {}) {
