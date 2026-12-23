@@ -38,6 +38,8 @@ function group(kind, target, claim) {
   return kind + '-' + target;
 }
 
+const overlaps = (a, b) => a[0] < b[1] && b[0] < a[1];
+
 // 只在两路估计对同一目标产生冲突时调用。整段核对归属和最后表态，
 // 不把从句单独送去解析，否则引述中的“我”可能被误认为本席。
 function speakerSpan(vote, matches, event, size) {
@@ -67,17 +69,27 @@ function speakerSpan(vote, matches, event, size) {
   return [begin, end];
 }
 
-export function observations(matches, { seat, text, lastWord }, size) {
+// 本人在说完某个判断之后明确撤回，前面的候选只留作审计。
+function retracted(acts, kind, target, anchor) {
+  const scope = intents.has(kind) ? 'vote' : kind === 'good' || kind === 'wolf' ? 'claim' : null;
+  return scope !== null && acts.some(a => a.scope === scope && a.at >= anchor[0] && (!a.target || a.target === target));
+}
+
+export function observations(matches, { seat, text, lastWord }, size, acts = []) {
   verify(Array.isArray(matches) && isSeatNumber(seat, size) && typeof text === 'string');
   const distinct = new Map();
-  const groups = new Map();
-  const limited = new Set();
+  const limited = new Map();
+  const uncertain = new Set();
   for (const m of matches) {
     verify(m && typeof m.kind === 'string');
-    const { kind, target, anchor, score, source, withheld, relationScore } = m;
+    const { kind, target, anchor, score, source, demoted, relationScore } = m;
+    verify(m.conditional === undefined || m.conditional === true && intents.has(kind));
+    if (m.conditional || kind === 'conditional') uncertain.add(target);
+    let { withheld } = m;
     verify(source === undefined || source === 'sequence' || source === 'relations');
     verify(withheld === undefined || intents.has(kind) &&
-      (withheld === 'quotation' || withheld === 'insufficientSupport' || withheld === 'conditional' || withheld === 'denied'));
+      (withheld === 'quotation' || withheld === 'insufficientSupport' || withheld === 'denied'));
+    verify(demoted === undefined || demoted === true && kind === 'lean');
     verify(relationScore === undefined || Number.isFinite(relationScore) && relationScore >= 0 && relationScore <= 1);
     const vote = modifiers.has(kind) || intents.has(kind);
     const claim = claimRoles(size).includes(kind);
@@ -86,37 +98,89 @@ export function observations(matches, { seat, text, lastWord }, size) {
       (claim ? target === 0 : isSeatNumber(target, size) && (vote || Object.hasOwn(types, kind))));
     verify(m.checkSpeaker === undefined || m.checkSpeaker === true &&
       kind === 'vote' && source === 'sequence' && !withheld);
+    verify(m.separateMentions === undefined || m.separateMentions === true &&
+      intents.has(kind) && source === 'sequence' && !withheld);
     const actors = attributed(m, seat, size);
     if (lastWord && vote || target === seat && (kind === 'suspect' || kind === 'trust')) continue;
-    if (modifiers.has(kind)) limited.add(target);
+    if (modifiers.has(kind) && kind !== 'conditional') {
+      // 序列模型给出转述所在的那次提及。关系模型只给最像票意的提及，不能证明两处分开。
+      const place = kind === 'reported' && source === 'sequence' ? anchor : null;
+      limited.set(target, [...limited.get(target) ?? [], place]);
+    }
+    if (!withheld && retracted(acts, kind, target, anchor)) withheld = 'withdrawn';
     const key = kind + '-' + target;
     const existing = distinct.get(key);
     if (existing && (!existing.withheld || withheld)) {
       for (const s of actors) existing.actors.add(s);
       continue;
     }
-    const slot = group(kind, target, claim);
-    if (!withheld) groups.set(slot, (groups.get(slot) ?? 0) + 1);
-    distinct.set(key, { kind, target, anchor, score, actors, slot, source, withheld, relationScore,
-      ...(m.checkSpeaker && { checkSpeaker: true }) });
+    distinct.set(key, { kind, target, anchor, score, actors, slot: group(kind, target, claim), source, withheld, demoted, relationScore,
+      ...(m.checkSpeaker && { checkSpeaker: true }), ...(m.separateMentions && { separateMentions: true }) });
   }
-  return [...distinct.values()].map(({ checkSpeaker, ...m }) => {
-    const blocked = intents.has(m.kind) && limited.has(m.target);
-    const span = checkSpeaker && blocked ? speakerSpan(m, matches, { seat, text }, size) : null;
+  // 定票和倾向指向同一席时方向一致，只交付较强的一条。同分按倾向处理。
+  for (const vote of distinct.values()) {
+    const lean = vote.kind === 'vote' && distinct.get('lean-' + vote.target);
+    if (!lean || vote.withheld || lean.withheld) continue;
+    (vote.score > lean.score ? lean : vote).withheld = 'duplicate';
+  }
+  // 附条件的票意说明想投谁，但不是承诺。只作倾向，公开举证时不算两路一致。
+  for (const m of distinct.values()) {
+    if (!intents.has(m.kind) || m.withheld || !uncertain.has(m.target)) continue;
+    m.conditional = true;
+    if (m.kind === 'vote') Object.assign(m, { kind: 'lean', demoted: true });
+  }
+  const groups = new Map();
+  for (const m of distinct.values()) if (!m.withheld) groups.set(m.slot, (groups.get(m.slot) ?? 0) + 1);
+  return [...distinct.values()].map(({ checkSpeaker, separateMentions, ...m }) => {
+    const places = intents.has(m.kind) && limited.get(m.target) || [];
+    const blocked = places.length > 0 && !(separateMentions && !m.demoted && places.every(p => p && !overlaps(p, m.anchor)));
+    const span = checkSpeaker && blocked && m.kind === 'vote' ? speakerSpan(m, matches, { seat, text }, size) : null;
     const conflict = !m.withheld && groups.get(m.slot) > 1 || (blocked && !span);
     return { ...m, conflict, ...(span && { speakerSpan: span }) };
   });
 }
 
-export function interpretEstimates(events, classify, size) {
+// 规则只补充句式封闭的本人表态：自称或否认身份、退水、弃票和撤票。
+// 规则读出的票向、查验和立场不在此列，避免把它的误读并入估计。
+function explicitActs(events, statements) {
+  const acts = new Map();
+  let current, cursor;
+  for (const { source, ...s } of statements) {
+    if (s.eventIndex !== current) {
+      current = s.eventIndex;
+      cursor = 0;
+    }
+    const at = Math.max(cursor, events[current].text.indexOf(source, cursor));
+    cursor = at;
+    const claim = s.kind === 'claim' && (s.mode === 'direct' || s.mode === 'denied');
+    const undo = s.mode === 'direct' && (s.scope === 'claim' || s.scope === 'vote');
+    if (s.actor !== s.speaker || !claim && !undo) continue;
+    if (!acts.has(current)) acts.set(current, []);
+    acts.get(current).push({ ...s, at });
+  }
+  return acts;
+}
+
+function applyClaims(claims, seat, acts) {
+  for (const { kind, mode, role, scope } of acts) {
+    if (kind === 'claim' && mode === 'direct') claims[seat] = role;
+    else if (scope === 'claim' || kind === 'claim' && claims[seat] === role) delete claims[seat];
+  }
+}
+
+export function interpretEstimates(events, classify, size, rules = interpret(events, size)) {
   verify(classify.boardSize === undefined || classify.boardSize === size);
   const statements = [];
   const claims = {};
+  const explicit = explicitActs(events, rules.statements);
   for (const [eventIndex, event] of events.entries()) {
     if (event.type !== 'speech') continue;
     const { seat, text, day, round, lastWord = false } = event;
     const matches = classify({ seat, text, lastWord });
-    for (const item of observations(matches, event, size)) {
+    const acts = explicit.get(eventIndex) ?? [];
+    // 撤回先作用于此前的发言。本段中撤回之前的候选已在 observations 标记。
+    for (const { at, ...act } of acts) statements.push(act);
+    for (const item of observations(matches, event, size, acts)) {
       const { kind: label, target, anchor, score, conflict } = item;
       const kind = item.slot === 'claim' ? 'claim' : types[label] ?? 'vote';
       const result = { speaker: seat, actor: seat, day, eventIndex, kind, mode: 'uncertain',
@@ -127,6 +191,8 @@ export function interpretEstimates(events, classify, size) {
       if (item.source) result.estimate.source = item.source;
       if (item.relationScore !== undefined) result.estimate.relationScore = item.relationScore;
       if (item.withheld) result.estimate.withheld = item.withheld;
+      if (item.demoted) result.estimate.demoted = true;
+      if (item.conditional) result.estimate.conditional = true;
       if (kind === 'claim') {
         result.role = label;
         if (conflict) delete claims[seat];
@@ -144,6 +210,48 @@ export function interpretEstimates(events, classify, size) {
       }
       statements.push(result);
     }
+    applyClaims(claims, seat, acts);
   }
   return { statements, claims };
+}
+
+// 公开举证的依据。规则读出的票向、查验和立场，须有模型在同一段发言里给出相同判断。
+// 任一方看到新的本人票意而两方不一致时，旧承诺作废，不能据此指称某人改票。
+const checked = new Set(['vote', 'checkGood', 'checkWolf', 'suspect', 'trust']);
+export function corroborate(rules, estimated) {
+  const same = s => [s.eventIndex, s.kind, s.target].join('-');
+  const agreed = new Set();
+  // 模型只认倾向时，不能印证规则读出的确定承诺。
+  const committed = new Set();
+  const byEvent = new Map();
+  // 不一致的票意只撤回它之前的承诺，之后双方认可的新表态照常成立。
+  const undo = ({ speaker, day, round, eventIndex }) => ({ day, eventIndex, speaker, actor: speaker, target: null,
+    kind: 'withdraw', mode: 'direct', scope: 'vote', ...(round != null && { round }) });
+  const at = index => {
+    if (!byEvent.has(index)) byEvent.set(index, { kept: [], unsettled: null });
+    return byEvent.get(index);
+  };
+  for (const s of estimated.statements) {
+    if (!s.estimate) continue;
+    const { conflict, withheld, conditional } = s.estimate;
+    if (s.mode === 'uncertain' && !conflict && !withheld && !conditional) {
+      agreed.add(same(s));
+      if (s.estimate.label === 'vote') committed.add(same(s));
+    }
+    else if (s.kind === 'vote' && s.mode !== 'reported' && withheld !== 'duplicate') at(s.eventIndex).unsettled = s;
+  }
+  for (const s of estimated.statements) {
+    if (s.estimate && s.kind === 'vote' && agreed.has(same(s))) at(s.eventIndex).unsettled ??= s;
+  }
+  for (const s of rules.statements) {
+    const entry = at(s.eventIndex);
+    const firm = checked.has(s.kind) && s.actor === s.speaker && (s.mode === 'direct' || s.tentative);
+    const support = s.kind === 'vote' && !s.tentative ? committed : agreed;
+    if (!firm || support.has(same(s))) entry.kept.push(s);
+    else if (s.kind === 'vote') entry.kept.push(undo(s));
+  }
+  // 模型一侧的不一致没有可比的先后位置，只用来作废更早发言中的承诺。
+  const statements = [...byEvent].sort(([a], [b]) => a - b)
+    .flatMap(([, { kept, unsettled }]) => unsettled ? [undo(unsettled), ...kept] : kept);
+  return { statements, claims: rules.claims };
 }

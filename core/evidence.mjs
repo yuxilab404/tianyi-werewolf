@@ -1,6 +1,6 @@
 import { inWindow } from './visibility.mjs';
 import { boardSize } from './board.mjs';
-import { interpretEstimates } from './understanding.mjs';
+import { corroborate, interpretEstimates } from './understanding.mjs';
 import { interpret } from './language.mjs';
 
 // 过滤和去重时保留 view.events 的下标。票型按天、轮次和投票人唯一。
@@ -25,11 +25,19 @@ function visibleEvents(view) {
   return { visible, indices };
 }
 
+// 使用模型时另附 confirmed，只含规则能读出且模型没有异议的说法，供公开发言引用。
 export function readTable(view, classify) {
-  const { day, selfSeat, round } = view;
-  const { visible: events, indices } = visibleEvents(view);
+  const { visible, indices } = visibleEvents(view);
   const size = boardSize(view.counts);
-  const parsed = classify ? interpretEstimates(events, classify, size) : interpret(events, size);
+  const rules = interpret(visible, size);
+  if (!classify) return tabulate(view, visible, indices, rules);
+  const estimated = interpretEstimates(visible, classify, size, rules);
+  return { ...tabulate(view, visible, indices, estimated),
+    confirmed: tabulate(view, visible, indices, corroborate(rules, estimated)) };
+}
+
+function tabulate(view, events, indices, parsed) {
+  const { day, selfSeat, round } = view;
   // 原话留在视图，结构化审计只保留出处。转述和假设可复核，不更新当事人状态。
   const statements = parsed.statements.map(({ source, eventIndex, ...rest }) =>
     ({ ...rest, eventIndex: indices[eventIndex] }));

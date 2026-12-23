@@ -117,7 +117,9 @@ test('守卫和狼人自称的标注覆盖分别计分，未核对时不加负�
   assert.equal(scored(labelled).tp, 1);
   assert.equal(scored({ includesWolf: true }).fp, 0);
   assert.equal(scored({ includesGuard: true }).fp, 1);
-  assert.equal(scored(labelled, 12, () => []).fn, 1);
+  // 规则读出的明确自称会补入模型结果，规则和模型都没读出才算漏报。
+  assert.equal(scored(labelled, 12, () => []).tp, 1);
+  assert.equal(scored({ ...labelled, text: '守卫牌在我手里。' }, 12, () => []).fn, 1);
   assert.equal(scored({ includesGuard: true, text: '我是狼人。' }).fp, 0);
   for (const bad of [{ includesGuard: 1 }, { includesGuard: null }, { labels: labelled.labels }]) {
     assert.throws(() => scored(bad), /INVALID_SPEECH_EVALUATION/);

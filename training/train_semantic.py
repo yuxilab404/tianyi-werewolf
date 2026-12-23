@@ -95,6 +95,11 @@ def tokenize(texts, board_size, core=CORE):
     return json.loads(child.stdout)
 
 
+def vote_scope(item):
+    """旧标注将倾向与承诺合并。没有 annotated 的材料按旧口径处理。"""
+    return item.get("voteScope", "commitment" if "annotated" in item else "mixed")
+
+
 def validate_item(item, board_size):
     required = {"text", "lastWord", "seat", "labels"}
     allowed = required | {"annotated", "includesWolf", "includesGuard", "voteScope", "owners"}
@@ -127,8 +132,8 @@ def validate_item(item, board_size):
             and all(seat(n) for n in p) and p[0] != item["seat"]
             and p[1] in labels.get("reported", []) for p in owners)
             and len({tuple(p) for p in owners}) == len(owners), "转述来源无效")
-    # 旧标注将倾向与承诺合并。仅明确区分口径的监督才能更新本人定票。
-    scope = item.get("voteScope", "commitment" if "annotated" in item else "mixed")
+    # 仅明确区分口径的监督才能更新本人定票。
+    scope = vote_scope(item)
     require(scope in ("mixed", "commitment"), "未知的票向标注口径")
     if scope == "commitment":
         require(len(labels.get("vote", [])) + len(labels.get("lean", [])) <= 1,
@@ -144,6 +149,9 @@ class Example:
     targets: list
     labels: list
     mask: list
+    # 混合口径的票意逐席标签与监督范围。只供序列模型的辅助任务使用。
+    mixed: list
+    mixed_mask: list
 
 
 def example(item, fields, tokens, board_size):
@@ -166,11 +174,20 @@ def example(item, fields, tokens, board_size):
                 valid = False
             y.append(int(valid and target in labels.get(key, [])))
             mask.append(int(valid))
-    return Example(words, targets, y, mask)
+    # 混合票意只说明本人想投谁，不能区分定票和倾向，所以与上面的定票标签分开存放。
+    covered = (vote_scope(item) == "mixed" and "vote" in item.get("annotated", LEGACY)
+               and not item["lastWord"])
+    wanted = {*labels.get("vote", []), *labels.get("lean", [])}
+    known = [int(covered and n in mentions) for n in range(1, board_size + 1)]
+    mixed = [int(m and n in wanted) for n, m in enumerate(known, 1)]
+    return Example(words, targets, y, mask, mixed, known)
 
 
-def load_splits(train_path, validation_path, board_size, core=CORE, *, stats=None, mapper=None):
-    """按实际开局时间保留最早出现的发言。训练和验证共用去重集合。"""
+def load_splits(train_path, validation_path, board_size, core=CORE, *, stats=None, mapper=None, mixed=False):
+    """按实际开局时间保留最早出现的发言。训练和验证共用去重集合。
+
+    只有混合票意的发言默认不加载。能用它训练辅助任务的模型传入 mixed=True。
+    """
     require(type(board_size) is int and board_size in (8, 12), "只支持 8 或 12 席")
     seen, texts = set(), set()
     train = ordered_groups(read_groups(train_path), seen, board_size)
@@ -193,7 +210,7 @@ def load_splits(train_path, validation_path, board_size, core=CORE, *, stats=Non
                     continue
                 texts.add(key)
                 sample = example(row, active, data["tokens"], board_size)
-                if any(sample.mask):
+                if any(sample.mask) or mixed and any(sample.mixed_mask):
                     result.append(mapper(row, sample) if mapper else sample)
         require(result, "去重后没有可用监督")
         if stats is not None:
@@ -289,7 +306,8 @@ def support(batches, board_size):
 @torch.no_grad()
 def validate(net, batches, enabled):
     net.eval()
-    pred = torch.cat([net(x, t) for x, t, _, _ in batches])
+    device = next(net.parameters()).device
+    pred = torch.cat([net(x.to(device), t.to(device)).cpu() for x, t, _, _ in batches])
     require(torch.isfinite(pred).all(), "验证集得分非有限值")
     labels = torch.cat([y for _, _, y, _ in batches])
     mask = torch.cat([m for _, _, _, m in batches]).bool()
