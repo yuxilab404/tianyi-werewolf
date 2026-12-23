@@ -278,6 +278,23 @@ test('明确药品状态跨任务生效，已用不能再选，缺少回执时�
   assert.deepEqual(read().at(-1).view.privateInfo.spentPotions, ['WITCH_SAVE']);
 });
 
+test('已执行的用药记录和药品状态相互核对，不能用同夜未来回执替代当前步骤', t => {
+  const { send, read } = setup(t);
+  const witch = { ...seer, role: 'WITCH' };
+  const saved = text => text.replace('## 四、本局私有信息',
+    '## 四、本局私有信息\n### 女巫夜间私有记录\n- 第1夜你当夜合法知道狼刀目标是6号。你使用解药救了6号。');
+  const save = day => turn({ ...witch, day, privateInfo: { ...seer.privateInfo, victim: 4 },
+    options: [{ actionType: 'WITCH_SAVE', targets: [4] }, { actionType: 'WITCH_SKIP_SAVE', targets: [] }] });
+  send(opening(witch));
+  assert.throws(() => send(saved(save(1))), /POTION/);
+  send(saved(turn({ ...dayView, role: 'WITCH' })));
+  assert.throws(() => send(save(2)), /POTION_SPENT/);
+  const voteDay = vote.replace('角色 预言家', '角色 女巫');
+  assert.throws(() => send(saved(voteDay).replaceAll('6号。', '7号。')), /POTION_CONFLICT/);
+  send(voteDay);
+  assert.deepEqual(read().at(-1).view.privateInfo.potions, [{ day: 1, seat: 6, kind: 'save' }]);
+});
+
 test('本席遗言后不能补开猎人窗口，第二夜夜死也没有遗言', t => {
   const { send } = setup(t);
   const hunter = { ...dayView, role: 'HUNTER', alive: seer.alive.filter(s => s !== seer.selfSeat) };

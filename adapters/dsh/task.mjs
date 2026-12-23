@@ -104,8 +104,19 @@ function readChecks(text, day, { role, selfSeat }, previous) {
   return [...byNight.values()].sort((a, b) => a.day - b.day);
 }
 
-function readPotionState(text, day, options, previous) {
+function readPotionState(text, day, selfSeat, options, previous) {
   const spent = new Set(previous?.privateInfo.spentPotions);
+  const records = new Map();
+  const choosing = options[0].actionType.startsWith('WITCH_');
+  for (const record of [...(previous?.privateInfo.potions ?? []), ...readPotions(text, day, selfSeat)]) {
+    const known = records.get(record.kind);
+    check((!choosing || record.day < day) && (!known ||
+      known.day === record.day && known.seat === record.seat), 'POTION_CONFLICT');
+    records.set(record.kind, record);
+    spent.add(record.kind === 'save' ? 'WITCH_SAVE' : 'WITCH_POISON');
+  }
+  const potions = [...records.values()].sort((a, b) => a.day - b.day);
+  check(potions.length < 2 || potions[0].day !== potions[1].day, 'POTION_CONFLICT');
   if (/^### 女巫药品状态（当前）$/m.test(text)) {
     const [, save, poison] = one(text,
       /^### 女巫药品状态（当前）\n- 解药：(仍可用|已用)。\n- 毒药：(仍可用|已用)。$/gm, 'POTION_STATE');
@@ -116,7 +127,8 @@ function readPotionState(text, day, options, previous) {
   }
   check(options.every(o => !spent.has(o.actionType)), 'POTION_SPENT');
   const info = spent.size ? { spentPotions: [...spent].sort() } : {};
-  if (!options[0].actionType.startsWith('WITCH_')) return info;
+  if (potions.length) info.potions = potions;
+  if (!choosing) return info;
   // 同夜的毒药询问可以沿用先前已知的刀口。仅凭交给宿主的回复不能断定解药已生效。
   const afterSave = previous?.day === day && previous.options[0].actionType.endsWith('_SAVE') &&
     options[0].actionType.endsWith('_POISON');
@@ -144,11 +156,10 @@ function readPrivate(text, day, brief, options, previous) {
   const teammates = teammate(text, role, selfSeat);
   check(sameSet(teammates, brief.teammates), 'TEAM_CHANGED');
   const checks = readChecks(text, day, brief, previous);
-  const state = role === 'WITCH' ? readPotionState(text, day, options, previous) : {};
+  const state = role === 'WITCH' ? readPotionState(text, day, selfSeat, options, previous) : {};
   const suggestions = [...text.matchAll(/^- 第(\d+)夜(?:队友提案\/狼队夜聊（[^）\n]+）|狼队夜聊)：([1-8])号提议刀([1-8])号/gm)];
   const last = suggestions.findLast(m => +m[1] === day && teammates.includes(+m[2]));
-  const potions = role === 'WITCH' ? readPotions(text, day, selfSeat) : [];
-  return { teammates, checks, victim: null, ...state, proposal: last ? +last[3] : null, ...(potions.length && { potions }) };
+  return { teammates, checks, victim: null, ...state, proposal: last ? +last[3] : null };
 }
 
 const speechPrefix = /^- 第(\d+)(夜|天)(平票PK自辩)? ([1-8])号(公开发言|遗言|发言)原文：“/;
