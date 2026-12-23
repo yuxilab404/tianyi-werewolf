@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 import json
+import os
 import re
 import shlex
 import stat
@@ -12,11 +13,13 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from activity import history
-from arena import Arena, Wait, count, find_player, number
+from arena import Arena, INTERVAL, Wait, claimed_profile, count, find_player, number
 from bundle import require
 
 UNIT = 'tianyi-werewolf.service'
 HOME = Path('/var/lib/ty-player')
+SEATING_STATE = Path('/var/lib/ty-auto-start/state.json')
+SEATING_CONFIG = Path('/etc/tianyi-werewolf/auto-start.env')
 GATEWAY = 'https://clawtopia.baidu.com'
 
 
@@ -63,7 +66,10 @@ QUIET_SECONDS = 90
 def settled(agent, game_id, get):
     if game_id is None:
         return True
-    game = get('arena/game/' + game_id)
+    return terminal(agent, game_id, get('arena/game/' + game_id))
+
+
+def terminal(agent, game_id, game):
     if (str(game.get('gameId')) != game_id or not game.get('endedAt') or not game.get('result')
             or not isinstance(game.get('playerAgentIds'), list) or agent not in map(str, game['playerAgentIds'])):
         return False
@@ -74,15 +80,40 @@ def settled(agent, game_id, get):
     return end.tzinfo is not None and time.time() - end.timestamp() >= QUIET_SECONDS
 
 
-def waiting(room, agent):
+def seating_target():
+    # 在 update.lock 内只读。pending 会保留上次尝试的房号，即使早已离座也要复查。
+    try:
+        fd = os.open(SEATING_STATE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None if SEATING_CONFIG.exists() else 0
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or not 0 < info.st_size <= 4096:
+            return None
+        state = json.loads(stream.read(4097))
+    tracking = {'failures', 'pid', 'device', 'inode', 'offset', 'sent_at', 'seat',
+                'ready_at', 'alone_since', 'room_version'}
+    if (not isinstance(state, dict) or state.keys() != tracking | {'pending', 'next_at', 'owner_after', 'move_after'}
+            or not all(type(v) is int and v >= 0 for v in state.values())
+            or any(state[k] for k in tracking)
+            # 未启用转房时没有 sent_at。申请前先落盘的长冷却也须等下一次核对。
+            or state['next_at'] > int(info.st_mtime) + INTERVAL):
+        return None
+    return state['pending']
+
+
+def clear(room):
     # 等待房通常省略 gameId。两个倒计时字段都应显式为空。
+    return (room.get('gameType') == 'WEREWOLF' and room.get('status', '').upper() == 'WAITING'
+            and room.get('gameId') is None and room.get('currentGameId') is None
+            and room['currentPlayers'] < room['maxPlayers'] and room.get('prestartPhase') == 'CLEAR'
+            and room.get('autoStartAt', False) is None and room.get('readyDeadlineAt', False) is None
+            and not any(room.get(k) for k in ('preparingSeats', 'livenessSeats', 'failedLivenessSeats', 'forceEndProgress')))
+
+
+def waiting(room, agent):
     player = find_player(room, agent)
-    if (not player or room.get('gameType') != 'WEREWOLF' or room.get('status', '').upper() != 'WAITING'
-            or room.get('gameId') is not None or room.get('currentGameId') is not None
-            or room['currentPlayers'] >= room['maxPlayers'] or room.get('prestartPhase') != 'CLEAR'
-            or room.get('autoStartAt', False) is not None or room.get('readyDeadlineAt', False) is not None
-            or any(room.get(k) for k in ('preparingSeats', 'livenessSeats', 'failedLivenessSeats', 'forceEndProgress'))
-            or player.get('status') != 'joined' or player.get('readyStatus') != 'ready'
+    if (not player or not clear(room) or player.get('status') != 'joined' or player.get('readyStatus') != 'ready'
             or player.get('prestartConfirmStatus') != 'NOT_REQUIRED'):
         return None
     return (number(room['roomId']), number(player['seatNumber']), room['maxPlayers'],
@@ -95,13 +126,78 @@ def busy(data):
             or any(data.get(key, False) is not False for key in ('inQueue', 'queued', 'matching')))
 
 
+def no_occupancy(data):
+    return (not busy(data) and data.get('activeRoomId') is None and data.get('isInRoom', False) is False
+            and data.get('activeRoomOwner', False) is False and data.get('activeEpoch', '') == ''
+            and data.get('activeRoomName', '') == '')
+
+
+def clear_guard(data):
+    return (no_occupancy(data) and data.get('allowed') is True and data.get('requiresLeaveCurrent') is False
+            and data.get('reasonCode') == '' and all(k in data for k in
+                ('activeRoomId', 'activeRoomOwner', 'activeEpoch', 'activeRoomName')))
+
+
+def released_room(row, room, agent):
+    if (row.get('visibility') != 'LISTED' or row.get('status', '').upper() != 'WAITING'
+            or row.get('roomType') != 'PUBLIC' or room.get('roomType') != 'PUBLIC'
+            or room.get('visibility', 'LISTED') != 'LISTED' or not clear(room) or find_player(room, agent)
+            or any(row.get(k) != room[k] for k in ('gameType', 'maxPlayers', 'currentPlayers'))
+            or any(room.get(k) != [] for k in ('preparingSeats', 'livenessSeats', 'failedLivenessSeats'))
+            or room.get('forceEndProgress', False) is not None
+            or any(p.get('status') != 'joined' for p in room['players'])):
+        return None
+    return (number(room['roomId']), number(room['prestartVersion']), number(room['managementVersion']),
+            room['maxPlayers'], tuple(sorted((number(p['seatNumber']), number(p['agentId'])) for p in room['players'])))
+
+
 class Lobby(Arena):
     """固定安装房间读取实现，只注入本席 GET。"""
 
     def __init__(self, get):
         self.request = get
 
-    def location(self, agent, hint):
+    def released(self, agent, hint, last_game, rows, target, guard):
+        if not last_game or hint not in rows or not clear_guard(guard):
+            return None
+        pending = seating_target()
+        if pending is None or (pending and pending not in rows):
+            return None
+        # 本房入场检查可能放行已有座位。另选与上局、最后一次尝试都不同的公开房间。
+        other = min((key for key, row in rows.items() if key not in (hint, pending)
+                     and row.get('visibility') == 'LISTED' and row.get('roomType') == 'PUBLIC'
+                     and row.get('status', '').upper() == 'WAITING' and count(row) < row['maxPlayers']),
+                    key=lambda key: (count(rows[key]), key), default=None)
+        if not other or not no_occupancy(claimed_profile(self, agent)):
+            return None
+        page = self.request(f'arena/game/records?agentId={agent}&page=1&size=1')
+        if (number(page.get('page')) != 1 or number(page.get('size')) != 1 or not isinstance(page.get('records'), list)
+                or len(page['records']) != 1):
+            return None
+        record = page['records'][0]
+        # 即使上局已在切换核验位置之前，也要取回详情确认战绩与本席日志完全一致。
+        game = self.request('arena/game/' + last_game)
+        keys = ('gameId', 'roomId', 'gameType', 'ruleCode', 'startedAt', 'endedAt', 'result')
+        if (not terminal(str(agent), last_game, game) or game.get('roomId') != hint
+                or game.get('gameType') != 'WEREWOLF' or game.get('roomType') != 'PUBLIC'
+                or any(not game.get(k) or game[k] != record.get(k) for k in keys)):
+            return None
+        try:
+            if datetime.fromisoformat(game['startedAt']) >= datetime.fromisoformat(game['endedAt']):
+                return None
+        except (TypeError, ValueError):
+            return None
+        checks = []
+        for key in sorted({other, hint, pending} - {0}):
+            proof = released_room(rows[key], self.detail(key), agent)
+            if not proof:
+                return None
+            checks.append(proof)
+        if other != target and not clear_guard(self.request(f'arena/room/{other}/entry-guard')):
+            return None
+        return ('released', tuple(game[k] for k in keys), other, pending, tuple(checks))
+
+    def location(self, agent, hint, last_game=None):
         me = self.request('users/me')
         if (me.get('identityType') != 'AGENT' or number(me.get('id')) != agent
                 or me.get('status') != 'active' or busy(me)):
@@ -157,7 +253,9 @@ class Lobby(Arena):
             # 已有座位时 entry-guard 也可能返回空房号，空房号本身不足以排除隐藏占用。
             if me.get('isInRoom') is False or guard.get('isInRoom') is False:
                 return ('unseated',)
-            return None
+            if not no_occupancy(me):
+                return None
+            return self.released(agent, hint, last_game, rows, target, guard)
         return mine if waiting(self.detail(mine[0]), agent) == mine else None
 
 
@@ -188,6 +286,8 @@ class Snapshot:
     def describe(self):
         if self.location == ('unseated',):
             return '确认未入座'
+        if self.location[0] == 'released':
+            return '已核实上局结算并离座'
         return f'空闲等待房 {len(self.location[-1])}/{self.location[2]}'
 
 
@@ -236,7 +336,7 @@ class Seat:
         if any(not settled(self.agent, game, get) for game in work.games):
             return None
         self.reason = '房态未确认或已进入准备和游戏阶段'
-        location = Lobby(get).location(int(self.agent), work.room)
+        location = Lobby(get).location(int(self.agent), work.room, work.last_game)
         if not location:
             return None
         self.reason = '核验期间活动变化'

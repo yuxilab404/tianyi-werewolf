@@ -2,10 +2,12 @@
 from copy import deepcopy
 from datetime import datetime, timezone
 import io
+import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -127,6 +129,10 @@ class IdleTest(unittest.TestCase):
         self.requests.append(path)
         if path == 'users/me':
             return self.me
+        if path == 'agent/42':
+            return self.profile
+        if path == 'arena/game/records?agentId=42&page=1&size=1':
+            return self.page
         if path == 'arena/game/123':
             return self.game
         if path.startswith('arena/room/list?'):
@@ -135,6 +141,156 @@ class IdleTest(unittest.TestCase):
         if path.endswith('/entry-guard'):
             return self.guard
         return deepcopy(self.details[int(path.split('/')[-1])])
+
+    def released(self):
+        self.write_log(READY + task(PREP) + MODEL + task(GAME))
+        self.details = {i: room(roomId=i, roomType='PUBLIC', players=[], currentPlayers=0)
+                        for i in (12, 34, 56)}
+        self.profile = dict(self.me, claimStatus='claimed', claimerId=1)
+        self.guard.update(activeRoomOwner=False, activeRoomName='', activeEpoch='', reasonCode='')
+        self.game.update(roomId=12, roomType='PUBLIC', gameType='WEREWOLF',
+                         startedAt='2024-12-31T23:00:00Z', ruleCode='WEREWOLF_8P_STANDARD')
+        self.page = dict(page=1, size=1, records=[dict(self.game)])
+        self.state = dict(pending=56, next_at=int(time.time()) + 120, failures=0, owner_after=0, move_after=0,
+                          pid=0, device=0, inode=0, offset=0, sent_at=0, seat=0, ready_at=0,
+                          alone_since=0, room_version=0)
+        self.path = self.player.log.with_name('state.json')
+        self.path.write_text(json.dumps(self.state))
+        self.path.chmod(0o600)
+        self.enterContext(patch.object(seat, 'SEATING_STATE', self.path))
+        self.enterContext(patch.object(seat, 'SEATING_CONFIG', self.path.with_name('auto-start.env')))
+
+    def test_confirm_release_when_both_occupancy_flags_are_absent(self):
+        self.released()
+        proof = self.player.idle()
+        self.assertIsNotNone(proof)
+        self.assertEqual(proof.describe(), '已核实上局结算并离座')
+        self.assertIn('arena/room/56', self.requests)
+        self.assertIn('arena/room/34/entry-guard', self.requests)
+        self.assertEqual(proof, self.player.idle())
+
+    def test_recheck_last_release_across_checkpoint_and_replay(self):
+        self.released()
+        marker = self.player.marker()
+        with self.player.log.open('a', encoding='utf-8') as stream:
+            stream.write(READY)
+        os.utime(self.player.log, (1, 1))
+        self.assertTrue(self.player.idle(marker))
+        self.assertIn('arena/game/123', self.requests)
+        self.game['endedAt'] = None
+        self.assertFalse(self.player.idle(marker))
+        self.game.update(RESULT)
+        for later in (task(PREP), MODEL, task(PREP) + MODEL):
+            for replay in ('', task(GAME, 'late', silent=True)):
+                with self.subTest(later=later, replay=replay):
+                    self.write_log(READY + task(PREP) + MODEL + task(GAME) + READY + later + replay)
+                    self.assertFalse(self.player.idle(marker))
+        for partial in (task(GAME), MODEL, task(PREP), ''):
+            self.write_log(READY + partial)
+            self.assertFalse(self.player.idle())
+
+    def test_release_requires_current_matching_terminal_record_and_identity(self):
+        self.released()
+        for change in (dict(page=2), dict(size=2), dict(records=[]), dict(records=[self.game] * 2)):
+            with patch.dict(self.page, change):
+                self.assertFalse(self.player.idle())
+        for change in (dict(gameId=567), dict(startedAt=None), dict(roomId=34), dict(result='other'),
+                       dict(endedAt=None), dict(gameType='other'), dict(ruleCode='other')):
+            with patch.dict(self.page['records'][0], change):
+                self.assertFalse(self.player.idle())
+        for change in (dict(roomType='PRIVATE'), dict(playerAgentIds=[41]), dict(roomId=34)):
+            with patch.dict(self.game, change):
+                self.assertFalse(self.player.idle())
+        for data in (self.me, self.guard, self.profile):
+            for change in (dict(isInRoom=True), dict(activeRoomId=12), dict(matching=True), dict(gameId=123)):
+                with patch.dict(data, change):
+                    self.assertFalse(self.player.idle())
+        with patch.dict(self.profile, claimStatus='unclaimed'), self.assertRaises(seat.Wait):
+            self.player.idle()
+        for key in ('allowed', 'activeRoomId', 'activeRoomOwner', 'activeRoomName', 'activeEpoch',
+                    'reasonCode', 'requiresLeaveCurrent'):
+            with patch.dict(self.guard):
+                del self.guard[key]
+                self.assertFalse(self.player.idle())
+
+    def test_seating_intent_requires_acknowledged_clean_state(self):
+        self.released()
+        for change in (dict(sent_at=1), dict(seat=1), dict(failures=1), dict(pid=2), dict(ready_at=1),
+                       dict(pending=99), dict(pending=True), dict(pending=-1), dict(unknown=0),
+                       dict(next_at=int(time.time()) + 300)):
+            with self.subTest(change=change):
+                self.path.write_text(json.dumps(dict(self.state, **change)))
+                self.assertFalse(self.player.idle())
+        self.path.write_text(json.dumps(self.state))
+        self.path.chmod(0o644)
+        self.assertFalse(self.player.idle())
+        self.path.unlink()
+        self.assertTrue(self.player.idle())
+        seat.SEATING_CONFIG.touch()
+        self.assertFalse(self.player.idle())
+        self.path.symlink_to(seat.SEATING_CONFIG)
+        with self.assertRaises(OSError):
+            self.player.idle()
+
+    def test_released_requires_other_guard_and_stable_public_rooms(self):
+        self.released()
+        proof = self.player.idle()
+        for key in (12, 34, 56):
+            with patch.dict(self.details[key], prestartVersion=17):
+                self.assertNotEqual(proof, self.player.idle())
+        for key in (12, 56):
+            for change in (dict(status='playing'), dict(roomType='PRIVATE'), dict(visibility='PRIVATE'),
+                           dict(prestartPhase='READY'), dict(autoStartAt=1), dict(gameId=123),
+                           dict(readyDeadlineAt=1), dict(preparingSeats=[1]), dict(forceEndProgress={})):
+                with self.subTest(key=key, change=change), patch.dict(self.details[key], change):
+                    self.assertFalse(self.player.idle())
+        self.details[56] = room(roomId=56, status='playing', currentGameId=234)
+        self.assertFalse(self.player.idle())
+        self.details = {12: self.details[12]}
+        self.path.write_text(json.dumps(dict(self.state, pending=12)))
+        self.assertFalse(self.player.idle())
+
+    def test_guard_must_be_independent_of_both_previous_rooms(self):
+        self.released()
+        self.path.write_text(json.dumps(dict(self.state, pending=34)))
+
+        def get(path):
+            if path == 'arena/room/56/entry-guard':
+                return dict(self.guard, activeRoomId=99, requiresLeaveCurrent=True)
+            return self.get(path)
+
+        self.client.return_value = get
+        self.assertFalse(self.player.idle())
+        self.client.return_value = self.get
+        self.assertTrue(self.player.idle())
+        del self.details[56]
+        self.assertFalse(self.player.idle())
+
+    def test_release_rejects_conflicting_room_fields_and_invalid_times(self):
+        self.released()
+        for data in (self.profile, self.me):
+            for change in (dict(activeEpoch='1'), dict(activeRoomName='busy'), dict(activeRoomOwner=True)):
+                with patch.dict(data, change):
+                    self.assertFalse(self.player.idle())
+        for stamp in ('unknown', '2025-01-02T00:00:00Z', '2024-12-31T21:00:00'):
+            with patch.dict(self.game, startedAt=stamp), patch.dict(self.page['records'][0], startedAt=stamp):
+                self.assertFalse(self.player.idle())
+
+    def test_new_activity_during_release_evidence_blocks_stop(self):
+        self.released()
+        proof = self.player.idle()
+
+        def get(path):
+            if path.startswith('arena/game/records?'):
+                with self.player.log.open('a', encoding='utf-8') as stream:
+                    stream.write(task(PREP))
+            return self.get(path)
+
+        self.client.return_value = get
+        self.assertFalse(self.player.idle())
+        with patch.object(seat, 'systemctl') as control:
+            self.assertFalse(self.player.stop(proof, 'old'))
+            control.assert_not_called()
 
     def test_waiting_ready_with_and_without_occupancy_hint(self):
         proof = self.player.idle()
