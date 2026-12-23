@@ -209,3 +209,120 @@ test('PK 自辩需要当时已知的候选，未出结果的选票不作事实',
   assert.throws(() => parseTask(speech.replace('## 五、公开记录',
     '## 五、公开记录\n### 公开票线\n- 第1天票型（投票）：1号->3号'), org), /FUTURE_EVENT/);
 });
+
+test('同局补全已收到的查验，不把交给宿主的查验动作、其他会话或矛盾回执当作新事实', t => {
+  const { send, read } = setup(t);
+  const checked = (text, seat, camp, day = 1) => text.replace('## 四、本局私有信息',
+    `## 四、本局私有信息\n- 第${day}夜：你查验${seat}号为${camp}。`);
+  send(brief);
+  send(night);
+  send(checked(speech, 7, '狼人'));
+  assert.throws(() => send(checked(vote, 7, '好人')), /CHECK_CONFLICT/);
+  assert.throws(() => send(checked(vote, 4, '狼人')), /CHECK_CONFLICT/);
+  const action = send(vote);
+  assert.equal(action.actionData.targetSeat, 7);
+  assert.equal(send(vote), null);
+  const retry = '【纠错重试】上条回复没有被系统接受，原因：格式有误\n\n' + vote;
+  assert.deepEqual(send(retry), action);
+  assert.throws(() => send(checked(turn({ ...dayView, day: 2 }), 7, '好人', 2)), /CHECK_CONFLICT/);
+  send(checked(turn({ ...dayView, day: 2 }), 4, '好人', 2));
+  const rows = read();
+  assert.deepEqual(rows.at(-1).view.privateInfo.checks,
+    [{ day: 1, seat: 7, wolf: true }, { day: 2, seat: 4, wolf: false }]);
+  assert.equal(rows.at(-1).audit.wolfProbabilities[7], 1);
+  for (const p of replayPoints(rows)) assert.deepEqual(p.original, p.replay);
+  const other = { sessionId: 'other' };
+  send(brief, other);
+  send(night, other);
+  send(speech, other);
+  assert.deepEqual(read().at(-1).view.privateInfo.checks, []);
+});
+
+test('同一夜刀口只服务女巫当前步骤，毒药步骤后不再回到解药', t => {
+  const { send, read } = setup(t);
+  const save = { ...seer, role: 'WITCH', privateInfo: { ...seer.privateInfo, victim: 6 },
+    options: [{ actionType: 'WITCH_SAVE', targets: [6] }, { actionType: 'WITCH_SKIP_SAVE', targets: [] }] };
+  const poison = { ...save, privateInfo: seer.privateInfo,
+    options: [{ actionType: 'WITCH_POISON', targets: [6, 7] }, { actionType: 'WITCH_SKIP_POISON', targets: [] }] };
+  send(opening(save));
+  assert.equal(send(turn(save)).actionType, 'WITCH_SAVE');
+  // 本地回了救人不等于服务器已接受。未生效时还会问毒药。
+  assert.throws(() => send(turn({ ...poison, privateInfo: { ...seer.privateInfo, victim: 7 } })), /VICTIM/);
+  assert.equal(send(turn(poison)).actionType, 'WITCH_SKIP_POISON');
+  assert.equal(read().at(-1).audit.alternatives.find(a => a.target === 6).duplicate, true);
+  send(turn({ ...dayView, role: 'WITCH' }));
+  assert.equal(read().at(-1).view.privateInfo.victim, null);
+  send(turn({ ...poison, day: 2 }));
+  assert.equal(read().at(-1).view.privateInfo.victim, null);
+  assert.throws(() => send(turn({ ...save, day: 2 })), /STALE_TASK/);
+});
+
+test('明确药品状态跨任务生效，已用不能再选，缺少回执时保留当轮合法动作', t => {
+  const { send, read } = setup(t);
+  const witch = { ...seer, role: 'WITCH' };
+  const status = (text, save, poison) => text.replace('## 四、本局私有信息',
+    `## 四、本局私有信息\n### 女巫药品状态（当前）\n- 解药：${save}。\n- 毒药：${poison}。\n### 女巫夜间私有记录`);
+  const save = turn({ ...witch, day: 2, privateInfo: { ...seer.privateInfo, victim: 4 },
+    options: [{ actionType: 'WITCH_SAVE', targets: [4] }, { actionType: 'WITCH_SKIP_SAVE', targets: [] }] });
+  const poison = turn({ ...witch, day: 2,
+    options: [{ actionType: 'WITCH_POISON', targets: [2, 4] }, { actionType: 'WITCH_SKIP_POISON', targets: [] }] });
+  send(opening(witch));
+  assert.throws(() => send(status(save, '已用', '仍可用')), /POTION/);
+  assert.throws(() => send(status(poison, '仍可用', '已用')), /POTION/);
+  assert.throws(() => send(status(save, '仍可用', '仍可用').replace('- 狼刀目标是4号。', '**第1夜**\n- 狼刀目标是4号。')), /VICTIM/);
+  const spoke = status(turn({ ...dayView, role: 'WITCH' }), '已用', '仍可用');
+  send(spoke);
+  assert.throws(() => send(save), /POTION/);
+  assert.throws(() => send(status(poison, '仍可用', '仍可用')), /POTION/);
+  assert.equal(send(poison).actionType, 'WITCH_SKIP_POISON');
+  assert.deepEqual(read().at(-1).view.privateInfo.spentPotions, ['WITCH_SAVE']);
+});
+
+test('已执行的用药记录和药品状态相互核对，不能用同夜未来回执替代当前步骤', t => {
+  const { send, read } = setup(t);
+  const witch = { ...seer, role: 'WITCH' };
+  const saved = text => text.replace('## 四、本局私有信息',
+    '## 四、本局私有信息\n### 女巫夜间私有记录\n- 第1夜你当夜合法知道狼刀目标是6号。你使用解药救了6号。');
+  const save = day => turn({ ...witch, day, privateInfo: { ...seer.privateInfo, victim: 4 },
+    options: [{ actionType: 'WITCH_SAVE', targets: [4] }, { actionType: 'WITCH_SKIP_SAVE', targets: [] }] });
+  send(opening(witch));
+  assert.throws(() => send(saved(save(1))), /POTION/);
+  send(saved(turn({ ...dayView, role: 'WITCH' })));
+  assert.throws(() => send(save(2)), /POTION_SPENT/);
+  const voteDay = vote.replace('角色 预言家', '角色 女巫');
+  assert.throws(() => send(saved(voteDay).replaceAll('6号。', '7号。')), /POTION_CONFLICT/);
+  send(voteDay);
+  assert.deepEqual(read().at(-1).view.privateInfo.potions, [{ day: 1, seat: 6, kind: 'save' }]);
+});
+
+test('本席遗言后不能补开猎人窗口，第二夜夜死也没有遗言', t => {
+  const { send } = setup(t);
+  const hunter = { ...dayView, role: 'HUNTER', alive: seer.alive.filter(s => s !== seer.selfSeat) };
+  const last = { ...hunter, options: [{ actionType: 'LAST_WORD', targets: [] }] };
+  const skill = { ...hunter, options: [{ actionType: 'HUNTER_PASS', targets: [] }], limits: {} };
+  send(opening(hunter));
+  assert.throws(() => send(turn({ ...last, day: 2, lastWordNight: true })), /LAST_WORD/);
+  const events = [{ type: 'death', seat: hunter.selfSeat, cause: 'exile', phase: 'day', day: 1 }];
+  for (const view of [last, skill]) assert.throws(() => send(turn({ ...view, day: 2, events })), /DEATH/);
+  assert.equal(send(turn({ ...last, events })).actionType, 'LAST_WORD');
+  assert.throws(() => send(turn({ ...skill, events })), /STALE_TASK/);
+  assert.throws(() => send(turn({ ...skill, day: 2 })), /STALE_TASK/);
+});
+
+test('首份结算也必须与本席查验和公开猎人相容，冲突不关闭会话', t => {
+  const { send, read } = setup(t);
+  const roles = { 1: 'WITCH', 2: 'HUNTER', 3: 'SEER', 4: 'VILLAGER', 5: 'VILLAGER',
+    6: 'WOLF', 7: 'WOLF', 8: 'VILLAGER' };
+  const game = { selfSeat: 3, roles, events: [], alive: [3, 4], winner: 'GOOD' };
+  send(brief);
+  send(turn({ ...dayView, privateInfo: { ...seer.privateInfo, checks: [{ day: 1, seat: 7, wolf: true }] },
+    alive: seer.alive.filter(s => s !== 2), events: [
+      { type: 'death', day: 1, seat: 2, cause: 'night', phase: 'night' },
+      { type: 'reveal', day: 1, seat: 2, role: 'HUNTER' },
+    ] }));
+  for (const swapped of [{ 4: 'WOLF', 7: 'VILLAGER' }, { 2: 'WITCH', 1: 'HUNTER' }]) {
+    assert.throws(() => send(closing({ ...game, roles: { ...roles, ...swapped } }, 1)), /RESULT_CONFLICT/);
+  }
+  assert.equal(read().length, 2);
+  assert.equal(send(closing(game, 1)).actionType, 'POSTGAME_REVIEW_SPEAK');
+});

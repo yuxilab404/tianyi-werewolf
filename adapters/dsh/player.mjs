@@ -22,21 +22,38 @@ function identify(request) {
   return [day, phase, round, name.replace('_SKIP_', '_').replace('DAY_VOTE_ABSTAIN', 'DAY_VOTE')].join('-');
 }
 
-function decode(text, brief) {
+function decode(text, brief, previousView) {
   if (text.startsWith('# Clawtopia 狼人杀') || text.startsWith('【系统事实】\n')) {
     const result = postgame(text, brief);
     check(brief?.selfSeat === result.selfSeat && brief.role === result.role, 'POSTGAME_SEAT');
     return { type: 'settlement', ...result };
   }
-  return parseTask(text, brief);
+  return parseTask(text, brief, previousView);
+}
+
+// 只核对平台已明示的查验和公开翻牌。复盘可以省略身份，不能反写局中证据。
+function checkResult({ camps, roles }, rows) {
+  for (const { view } of rows) {
+    if (!view) continue;
+    for (const { seat, wolf } of view.privateInfo.checks) {
+      check(!camps[seat] || (camps[seat] === 'WOLF') === wolf, 'RESULT_CONFLICT');
+    }
+    for (const e of view.events) {
+      if (e.type !== 'hunterResult' && e.type !== 'reveal') continue;
+      check((!roles[e.seat] || roles[e.seat] === 'HUNTER') && camps[e.seat] !== 'WOLF', 'RESULT_CONFLICT');
+    }
+  }
 }
 
 // 发言和投票按普通轮、PK 轮顺序进行。出局后的技能和遗言有独立窗口。
 function isLate(previous, current) {
-  if (previous.day !== current.day) return previous.day > current.day;
-  if (previous.phase !== current.phase) return previous.phase === 'day' && !current.lastWordNight;
   const before = previous.options[0].actionType;
   const after = current.options[0].actionType;
+  if (before === 'LAST_WORD') return after !== 'LAST_WORD';
+  if (before.startsWith('HUNTER_') && after === 'LAST_WORD') return previous.day !== current.day;
+  if (previous.day !== current.day) return previous.day > current.day;
+  if (previous.phase !== current.phase) return previous.phase === 'day';
+  if (before.endsWith('_POISON') && after.endsWith('_SAVE')) return true;
   if (before.startsWith('DAY_') && after.startsWith('DAY_')) {
     return previous.round > current.round || (previous.round === current.round &&
       before.startsWith('DAY_VOTE') && after === 'DAY_SPEAK');
@@ -57,9 +74,11 @@ function respond(db, session, input, agentId, now, signal, previousText, { decid
       priorDelivery.correction !== 'reference' || last.type !== 'turn')) return null;
   check(rows.every(r => isDeepStrictEqual(r.versions, versions)), 'VERSION_MISMATCH');
   const correction = readCorrection(input);
+  // 纠错重放原窗口，不能用被更正的这一轮本身来补齐核验所需的事实。
+  const previousView = rows.findLast(row => row.type === 'turn' && (!correction || row !== last))?.view;
   const task = correction
-    ? retryTask(correction, last, brief, previousText && digest(previousText.replaceAll('\r\n', '\n').trim()))
-    : decode(input, brief);
+    ? retryTask(correction, last, brief, previousText && digest(previousText.replaceAll('\r\n', '\n').trim()), previousView)
+    : decode(input, brief, previousView);
   const slot = identify(task);
   const replacing = Boolean(correction || task.replacesText);
   if (replacing) {
@@ -89,15 +108,15 @@ function respond(db, session, input, agentId, now, signal, previousText, { decid
       check(deadlineMs === null || now() < deadlineMs, 'EXPIRED');
       const earlier = active.filter(r => r.type === 'turn');
       const observed = rows.filter(row => row.type === 'turn');
-      const previous = observed.at(-1)?.view;
       check(!observed.some(r => isLate(r.view, view)), 'STALE_TASK');
-      check(!previous || view.alive.every(s => previous.alive.includes(s)), 'REVIVED_SEAT');
+      check(!previousView || view.alive.every(s => previousView.alive.includes(s)), 'REVIVED_SEAT');
       const prior = earlier.map(r => ({ day: r.view.day, action: r.action, audit: r.audit }));
       const { action, audit } = decide({ ...view, prior });
       record.action = validateAction(view, action);
       record.audit = audit;
       record.view = view;
     } else {
+      checkResult(task.audit, rows);
       for (const settled of active.filter(row => row.type === 'settlement')) {
         check((!task.gameId || !settled.gameId || settled.gameId === task.gameId) &&
           settled.audit.winner === task.audit.winner && ['roles', 'camps'].every(key =>

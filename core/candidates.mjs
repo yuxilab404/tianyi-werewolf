@@ -91,8 +91,10 @@ export function scoreAction({ actionType, target }, view, predictions, estimates
       const poison = actionType === 'WITCH_POISON';
       const duplicate = poison && target === privateInfo.victim;
       const threshold = poison ? strategy.poison : strategy.shoot;
-      const score = self || duplicate ? -10 : 2 * (p - threshold + edge);
-      return { score, duplicate, threshold };
+      const { poisonEffective, poisonWolf } = estimates[target];
+      const gain = poison && poisonEffective != null ? poisonWolf - threshold * poisonEffective : p - threshold;
+      const score = self || duplicate ? -10 : 2 * (gain + edge);
+      return { score, duplicate, threshold, ...(poison && poisonEffective != null && { poisonEffective, poisonWolf }) };
     }
     default:
       throw new Error(`不支持的动作 ${actionType}`);
