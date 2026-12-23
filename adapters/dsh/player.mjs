@@ -17,11 +17,24 @@ const identify = request => request.type === 'brief' ? 'brief' :
 
 function decode(text, brief) {
   if (text.startsWith('# Clawtopia 狼人杀')) {
-    const result = postgame(text);
+    const result = postgame(text, brief);
     check(brief?.selfSeat === result.selfSeat && brief.role === result.role, 'POSTGAME_SEAT');
     return { type: 'settlement', ...result };
   }
   return parseTask(text, brief);
+}
+
+// 发言和投票按普通轮、PK 轮顺序进行。出局后的技能和遗言有独立窗口。
+function isLate(previous, current) {
+  if (previous.day !== current.day) return previous.day > current.day;
+  if (previous.phase !== current.phase) return previous.phase === 'day' && !current.lastWordNight;
+  const before = previous.options[0].actionType;
+  const after = current.options[0].actionType;
+  if (before.startsWith('DAY_') && after.startsWith('DAY_')) {
+    return previous.round > current.round || (previous.round === current.round &&
+      before.startsWith('DAY_VOTE') && after === 'DAY_SPEAK');
+  }
+  return before === after && previous.round > current.round;
 }
 
 // 一次事务锁定同席的读取、决定和去重。调用者拿到 JSON 前必须已提交事务。
@@ -48,8 +61,7 @@ function respond(db, session, input, agentId, now, signal) {
     check(deadlineMs === null || now() < deadlineMs, 'EXPIRED');
     const earlier = rows.filter(r => r.type === 'turn');
     const previous = earlier.at(-1)?.view;
-    check(!previous || (previous.day < view.day || (previous.day === view.day &&
-      !(previous.phase === 'day' && view.phase === 'night' && !view.lastWordNight))), 'STALE_TASK');
+    check(!earlier.some(r => isLate(r.view, view)), 'STALE_TASK');
     check(!previous || view.alive.every(s => previous.alive.includes(s)), 'REVIVED_SEAT');
     const prior = earlier.map(r => ({ day: r.view.day, action: r.action, audit: r.audit }));
     const { action, audit } = decide({ ...view, prior });

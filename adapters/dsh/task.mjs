@@ -71,6 +71,42 @@ function readPrivate(text, day, brief) {
   return { teammates, checks, victim, proposal: last ? +last[3] : null };
 }
 
+const speechPrefix = /^- 第(\d+)(夜|天)(平票PK自辩)? ([1-8])号(公开发言|遗言|发言)原文：“/;
+
+// 在识别 Markdown 章节之前收起玩家原文。换行、引文和标题都只能是该段发言的一部分。
+function isolateSpeeches(text) {
+  const lines = text.split('\n');
+  const records = [];
+  for (let i = 0; i < lines.length; i++) {
+    const prefix = speechPrefix.exec(lines[i])?.[0];
+    if (!prefix) {
+      records.push(lines[i]);
+      continue;
+    }
+    const start = i;
+    let depth = 0;
+    let end = -1;
+    for (; i < lines.length; i++) {
+      // 玩家可能只写半个引号。保留下一段发言和本人记录的边界。
+      if (end >= start && (speechPrefix.test(lines[i]) ||
+        /^### 第\d+.*公开发言原文$|^## [一二三四五六七八九十]+、本人记录$/.test(lines[i]))) break;
+      for (const c of lines[i]) {
+        if (c === '“') depth++;
+        if (c === '”' && depth > 0) depth--;
+      }
+      if (lines[i].endsWith('”')) {
+        end = i;
+        if (!depth) break;
+      }
+    }
+    check(end >= start, 'SPEECH_QUOTE');
+    i = end;
+    const body = lines.slice(start, i + 1).join('\n').slice(prefix.length, -1);
+    records.push(prefix + JSON.stringify(body) + '”');
+  }
+  return records.join('\n');
+}
+
 function publicEvents(text, day) {
   const events = [];
   let section = '';
@@ -86,9 +122,10 @@ function publicEvents(text, day) {
       continue;
     }
     if (section.endsWith('公开发言原文')) {
-      const m = line.match(/^- 第(\d+)(夜|天)(平票PK自辩)? ([1-8])号(公开发言|遗言|发言)原文：“(.*)”$/);
+      const m = speechPrefix.exec(line);
       if (!m) continue;
-      const [, date, period, pk, actor, type, speech] = m;
+      const [, date, period, pk, actor, type] = m;
+      const speech = JSON.parse(line.slice(m[0].length, -1));
       check(section.startsWith('第' + date + period) && Boolean(pk) === section.includes('PK') &&
         (type === '遗言') === section.includes('遗言'), 'SPEECH_GROUP');
       const lastWord = type === '遗言';
@@ -132,7 +169,7 @@ function readTurn(text, title, brief) {
   check(brief, 'BRIEF_REQUIRED');
   const [, date, phaseName] = title;
   const day = +date;
-  const [request, board, identity, hidden, history, , boundary, output] = parts(text, [
+  const [request, board, identity, hidden, history, , boundary, output] = parts(isolateSpeeches(text), [
     '一、本回合任务', '二、当前局面', '三、本局你的身份', '四、本局私有信息', '五、公开记录',
     '六、本人记录', '七、本回合合法操作与信息边界', '【输出格式】',
   ]);

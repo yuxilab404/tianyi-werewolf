@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { postgame } from "../adapters/dsh/postgame.mjs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { playTask } from "../adapters/dsh/player.mjs";
+import { opening, turn } from "../evaluation/tasks.mjs";
+import { play } from "../evaluation/referee.mjs";
 
 const titles = ["平民", "猎人", "狼人", "预言家", "女巫", "平民", "狼人", "平民"];
 const camp = title => title === "狼人" ? "狼人" : "好人";
@@ -97,6 +103,22 @@ function review({ round = 1, won = false, end = false, optional = false } = {}) 
     "~~~",
   ].join("\n");
 }
+
+test("赛后名单必须逐席匹配开局，拒绝串局后仍可正常行动", t => {
+  const directory = mkdtempSync(join(tmpdir(), "ty-result-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const send = text => playTask({ directory, text, sessionId: "one", agentId: "90001" });
+  const view = play({ selfSeat: 1, role: "VILLAGER" }).next().value;
+  send(opening(view));
+  const bound = text => text.replace(/0{20}([1-8])/g, (_, seat) => seat === "1" ? "90001" : "9010" + seat);
+  const report = review().replace("## 三、对局实录", ["## 二、玩家席位（含隐藏身份）", table, "## 三、对局实录"].join("\n"));
+  for (const other of [mvp, bound(mvp).replaceAll("90103", "80103"), bound(report).replace("90108", "80108")]) {
+    assert.throws(() => send(other), /POSTGAME_ROSTER/);
+  }
+  assert.equal(send(turn(view)).actionType, "DAY_SPEAK");
+  assert.equal(send(bound(mvp)).actionData.targetAgentId, "90103");
+  assert.equal(send(bound(report)).actionType, "POSTGAME_REVIEW_SPEAK");
+});
 
 test("MVP 按胜方公开票型选人，目标 ID 保留字符串前导零", () => {
   const result = postgame(mvp.replaceAll("\n", "\r\n"));

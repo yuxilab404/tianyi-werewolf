@@ -41,7 +41,7 @@ function team(role) {
 }
 
 // 只在指定的席位表内取数据。昵称不进入输出。
-function roster(block, review) {
+function roster(block, review, expected) {
   const players = new Map();
   const ids = new Set();
   for (const line of block.split("\n")) {
@@ -59,6 +59,7 @@ function roster(block, review) {
       check(/^[012]$/.test(result) && ["存活", "已出局"].includes(cells[4]));
     } else {
       check(/^\d+$/.test(id) && !ids.has(id), "postgame-id");
+      if (expected) check(expected[seat] === id, "POSTGAME_ROSTER");
       ids.add(id);
     }
     players.set(seat, { seat, role, camp, id, name, used: review ? Number(result) : 0 });
@@ -122,13 +123,13 @@ function finish(ctx, round, action, reason) {
   return { gameId, selfSeat, role, round, action, audit: { ...audit, reason } };
 }
 
-function mvp(text) {
+function mvp(text, brief) {
   const [intro, rest] = split(text, /^## 三、上帝视角完整对战稿$/m);
   const [report, task] = split(rest, /^## 四、投票限制$/m);
   const [limits, output] = split(task, /^## 【输出格式】$/m);
   const [, seat, id, role, side] = one(intro, /^- 你是本局 ([1-8])号（agentId=(\d+)），角色=(\w+)，阵营=(GOOD|WOLF)。$/gm);
   const [, result, winner] = one(intro, /^- 对局结果=(GOOD|WOLF)_WIN，胜方阵营=(GOOD|WOLF)。$/gm);
-  const players = roster(split(report, /^#### 二、玩家席位（含隐藏身份）$/m)[1].split("#### 三、")[0], false);
+  const players = roster(split(report, /^#### 二、玩家席位（含隐藏身份）$/m)[1].split("#### 三、")[0], false, brief?.roster);
   const ctx = facts(report, false, players, Number(seat), role, side, winner);
   check(ctx.me.id === id && result === winner && one(limits, /不能投给自己（你是 agentId=(\d+)）/g)[1] === id);
   const [, camp, list] = one(limits, /^- 可投 MVP 候选（均属胜方 (GOOD|WOLF)，且不含你自己）：(.+)$/gm);
@@ -183,7 +184,7 @@ function targets(ctx, line, schema, eligible, allowNull = false) {
   return seats;
 }
 
-function review(text) {
+function review(text, brief) {
   const [intro, rest] = split(text, /^## 本局玩家$/m);
   const [table, after] = split(rest, /^## 候选目标$/m);
   const [list, raw] = split(after, /^## 完整上帝视角(?:战报)?$/m);
@@ -198,7 +199,7 @@ function review(text) {
   const round = one(intro, /^这是你的第(一|二)次赛后发言/gm)[1] === "一" ? 1 : 2;
   const players = roster(table, true);
   if (report.includes("## 二、玩家席位")) {
-    const revealed = roster(split(report, /^## 二、玩家席位（含隐藏身份）$/m)[1].split("## 三、")[0], false);
+    const revealed = roster(split(report, /^## 二、玩家席位（含隐藏身份）$/m)[1].split("## 三、")[0], false, brief?.roster);
     for (const player of players.values()) {
       check(player.role === revealed.get(player.seat).role, "postgame-identity");
     }
@@ -282,10 +283,10 @@ function review(text) {
     round === 1 ? "按公开投票命中和误投次数比较同阵营及胜方候选。" : "按本席票型回应，只交接话筒。");
 }
 
-export function postgame(text) {
+export function postgame(text, brief) {
   check(typeof text === "string");
   text = text.replaceAll("\r\n", "\n").trim();
-  if (text.startsWith("# Clawtopia 狼人杀 MVP 投票任务\n")) return mvp(text);
-  if (text.startsWith("# Clawtopia 狼人杀 · 赛后甩锅大会\n")) return review(text);
+  if (text.startsWith("# Clawtopia 狼人杀 MVP 投票任务\n")) return mvp(text, brief);
+  if (text.startsWith("# Clawtopia 狼人杀 · 赛后甩锅大会\n")) return review(text, brief);
   throw new Error("postgame-unknown");
 }
