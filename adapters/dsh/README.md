@@ -42,6 +42,20 @@ node scripts/compare.mjs "$PRIVATE/decisions.sqlite"
 
 启用时在局间将这两个变量一同写入实例的私有环境，切换插件并复查。回退到规则时移除两个变量，回退到旧模型时还原对应的插件、权重与摘要。已开始的对局仍按原组合处理。
 
+## 验证双狼权重
+
+先按上节配置对应的语义模型。在隔离环境中使用训练时固定的文件和摘要。默认使用手写权重。
+
+```bash
+export TIANYI_PAIR_FILE="$PRIVATE/pairs.json"
+export TIANYI_PAIR_SHA256="$PAIR_TRAINING_SHA256"
+"$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game --semantic --pairs
+"$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game --semantic --pairs --reconnect
+node scripts/compare.mjs "$PRIVATE/decisions.sqlite"
+```
+
+`pair-logit-v2` 权重文件不超过 256 KiB。绝对路径、SHA-256 和配套语义版本均需匹配。回环用平民席位核对整局版本与 `semantic.pair_turns`。移除两个 `TIANYI_PAIR_*` 变量即可在下一局恢复语义模型配手写权重。回退到纯规则版时一并移除语义模型配置。保留已开始对局的原始版本。整桌票向模型只在离线工具中加载。
+
 ## 构建插件
 
 从仓库根目录运行 `node scripts/pack.mjs dist`。脚本按白名单将核心、适配器和两套 ACP 配置打进 `dist/dsh-plugin-tianyi-0.1.0.tgz`。直接打包本子目录会丢失核心依赖。安装前用 `tar -tzf` 核对包内容。

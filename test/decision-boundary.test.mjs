@@ -49,13 +49,16 @@ test('预测附原事件下标，事实与估计分开，弃票只按契约允�
   assert.equal(audit.roleCertainty[2].wolf, false);
   assert.deepEqual(audit.votePredictions, { 5: 3 });
   assert.equal(audit.voteReasons[5].eventIndex, 2);
-  assert.equal(audit.voteReasons[6].source, 'current-ballot');
+  assert.equal(audit.voteReasons[6], undefined);
+  assert.deepEqual(audit, decide({ ...ballot, events: events.slice(0, -1) }).audit);
   assert.equal(audit.evidence.statements[0].eventIndex, 2);
   assert.equal(audit.evidence.statements[0].source, undefined);
   const abstain = createDecider({ ...versions, predict: () => ({ 4: null }) });
   assert.deepEqual(abstain(ballot).audit.votePredictions, { 4: null });
   assert.throws(() => abstain({ ...ballot, options: ballot.options.slice(0, 1) }), /票向/);
-  assert.throws(() => createDecider({ ...versions, predict: () => ({ 6: 3 }) })({ ...ballot, events }), /票向/);
+  const partial = { ...ballot, events: [{ ...events[3], round: 2 }], pk: true, pkSeats: [2, 3], round: 2 };
+  assert.equal(decide(partial).audit.voteReasons[6].source, 'current-ballot');
+  assert.throws(() => createDecider({ ...versions, predict: () => ({ 6: 3 }) })(partial), /票向/);
 });
 
 test('替换方法只能看到当前本席视图，验人前看不到同夜结果', () => {

@@ -30,7 +30,7 @@ CASES = [
 ]
 
 
-def prepare(root, deps, game=False, semantic=False):
+def prepare(root, deps, game=False, semantic=False, pairs=False):
     require(platform.system() == 'Linux' and platform.machine() == 'x86_64', 'Linux x86_64 required')
     for name, version in [('@deepseek-ai/dsh', '0.3.0-rc.4'),
                           ('@deepseek-ai/dsh-llm', '0.3.0-rc.4'),
@@ -66,6 +66,10 @@ def prepare(root, deps, game=False, semantic=False):
     if semantic:
         for name in ('TIANYI_SEMANTIC_FILE', 'TIANYI_SEMANTIC_SHA256'):
             require(os.environ.get(name), 'missing semantic model configuration')
+            env[name] = os.environ[name]
+    if pairs:
+        for name in ('TIANYI_PAIR_FILE', 'TIANYI_PAIR_SHA256'):
+            require(os.environ.get(name), 'missing pair model configuration')
             env[name] = os.environ[name]
     # Disable core dumps for the two intentional SIGSYS controls.
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
@@ -278,7 +282,16 @@ def semantic_summary(game, env):
     require(audits and all(a.get('semanticVersion') == version for a in audits), 'semantic replay mismatch')
     statements = [s for a in audits for s in a['evidence']['statements']]
     require(all('estimate' in s for s in statements), 'unexpected statement source')
-    return dict(pinned_records=len(rows), audited_turns=len(audits), estimates=len(statements))
+    info = dict(pinned_records=len(rows), audited_turns=len(audits), estimates=len(statements))
+    if 'TIANYI_PAIR_SHA256' in env:
+        expected = 'pair-logit-v2:' + env['TIANYI_PAIR_SHA256']
+        require(all(r['versions'].get('pairVersion') == expected for r in records), 'pair version mismatch')
+        require(all(a['pair']['version'] == expected for a in audits), 'pair replay mismatch')
+        applied = [a for a in audits if a['pair']['applied']]
+        require(applied and all(a['selected']['actionType'] in ('DAY_VOTE', 'DAY_VOTE_ABSTAIN')
+                                and len(a['pair']['logits']) == 28 for a in applied), 'pair weight not used')
+        info['pair_turns'] = len(applied)
+    return info
 
 
 if __name__ == '__main__':
@@ -290,7 +303,10 @@ if __name__ == '__main__':
     modes.add_argument('--game', action='store_true', help='play one complete synthetic eight-seat game')
     parser.add_argument('--reconnect', action='store_true', help='disconnect and replay an accepted game task')
     parser.add_argument('--semantic', action='store_true', help='use the explicitly configured local speech model')
+    parser.add_argument('--pairs', action='store_true', help='check optional pair weights on a villager turn')
     args = parser.parse_args()
+    if args.pairs and not args.semantic:
+        parser.error('--pairs requires --semantic')
     if args.semantic and not args.game:
         parser.error('--semantic requires --game')
     if args.reconnect and not args.game:
@@ -301,7 +317,7 @@ if __name__ == '__main__':
         root = Path(tmp)
         game = GameProbe(reconnect=args.reconnect) if args.game else None
         try:
-            env = prepare(root, deps, args.game, args.semantic)
+            env = prepare(root, deps, args.game, args.semantic, args.pairs)
             asyncio.run(run(root, deps, env, args.cycles, args.burst, game))
             if args.semantic:
                 semantic = semantic_summary(game, env)

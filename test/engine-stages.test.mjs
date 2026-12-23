@@ -91,7 +91,7 @@ test('已知最后一民与末神的出局后果独立于意见权重', () => {
 
 test('替换估计函数只影响有分歧的排序，身份硬约束和合法候选不变', async () => {
   const { createDecider } = await import('../core/engine.mjs');
-  const events = [{ type: 'reveal', day: 1, seat: 2, role: 'HUNTER' }];
+  const events = [{ type: 'reveal', day: 1, seat: 2, role: 'SEER' }];
   const decision = { ...view, events, phase: 'day', round: 1,
     options: [{ actionType: 'DAY_VOTE', targets: [2, 3, 4] }], limits: { voteReason: 100 } };
   const before = decide(decision);

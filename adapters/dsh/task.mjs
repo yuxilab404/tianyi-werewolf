@@ -232,8 +232,9 @@ function publicEvents(text, window) {
   const hunter = events.find(e => e.type === 'hunterResult');
   for (const event of events.filter(e => e.type === 'reveal')) {
     const death = deaths.find(d => d.seat === event.seat && d.day === event.day);
-    check(!hunter || (event.seat === hunter.seat && event.day === hunter.day), 'HUNTER_REVEAL');
-    if (death?.cause === 'exile') event.order = order.dayReveal;
+    check(death && death.cause !== 'shot' && (!hunter ||
+      (event.seat === hunter.seat && event.day === hunter.day)), 'HUNTER_REVEAL');
+    if (death.cause === 'exile') event.order = order.dayReveal;
   }
   const through = latestVisible(window, deaths.some(d => d.day === day && d.seat === selfSeat && d.cause === 'exile'));
   check(lastBallot <= through && events.every(e => e.day !== day || e.order <= through), 'FUTURE_EVENT');
