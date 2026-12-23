@@ -16,7 +16,7 @@ const key = m => m.kind + '/' + m.target;
 
 // 两路分数分别使用各自的尺度。关系模型可以补足转述的来源或目标，
 // 不能独自给本人增加一张票。所有互斥候选一并交给 observations。
-export function combine(sequence, relations, speech, limits) {
+export function combine(sequence, relations, speech, limits, format = 'seat-ensemble-v1') {
   const supports = new Map(relations.map(m => [key(m), m]));
   const reported = new Set();
   const out = [];
@@ -35,6 +35,8 @@ export function combine(sequence, relations, speech, limits) {
       else if (m.kind === 'vote' && m.score < limits.sequenceVote &&
           !(evidence && evidence.score >= limits.relationVote)) hit.withheld = 'insufficientSupport';
     }
+    // 标记只请求证据层核对，不能直接解除转述冲突。
+    if (format === 'seat-ensemble-v2' && m.kind === 'vote' && !hit.withheld) hit.checkSpeaker = true;
     out.push(hit);
   }
   for (const m of relations) {
@@ -47,9 +49,9 @@ export function combine(sequence, relations, speech, limits) {
 }
 
 export function createEnsemble(data) {
-  const { boardSize, sequence, relations, limits } = data ?? {};
+  const { boardSize, sequence, relations, limits, format } = data ?? {};
   const cuts = ['sequenceVote', 'relationVote', 'relationReport'];
-  if (data?.format !== 'seat-ensemble-v1' || ![8, 12].includes(boardSize) ||
+  if (!['seat-ensemble-v1', 'seat-ensemble-v2'].includes(format) || ![8, 12].includes(boardSize) ||
       sequence?.boardSize !== boardSize || !limits || Object.keys(limits).length !== cuts.length ||
       !cuts.every(k => Number.isFinite(limits[k]) && limits[k] > 0 && limits[k] <= 1)) {
     throw new Error('INVALID_SEMANTIC_MODEL');
@@ -57,6 +59,6 @@ export function createEnsemble(data) {
   const primary = createSequence(sequence);
   const links = createRelations(relations, boardSize);
   const fixed = { ...limits };
-  const classify = speech => combine(primary(speech), links(speech), speech, fixed);
+  const classify = speech => combine(primary(speech), links(speech), speech, fixed, format);
   return Object.assign(classify, { boardSize });
 }

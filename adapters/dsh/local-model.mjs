@@ -42,7 +42,7 @@ export function loadClassifier(env, size) {
   }
   return readVerified(file, sha, 16 * 1024 * 1024, (data, length) => {
     if (data?.boardSize !== size) throw new Error();
-    const ensemble = data.format === 'seat-ensemble-v1';
+    const ensemble = ['seat-ensemble-v1', 'seat-ensemble-v2'].includes(data.format);
     if (!ensemble && length > 8 * 1024 * 1024) throw new Error();
     const classify = ensemble ? createEnsemble(data) : createClassifier(data);
     return { classify, semanticVersion: data.format + ':' + sha };

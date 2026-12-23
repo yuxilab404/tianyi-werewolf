@@ -38,7 +38,7 @@ export TIANYI_SEMANTIC_SHA256="$TRAINING_SHA256"
 node scripts/compare.mjs "$PRIVATE/decisions.sqlite"
 ```
 
-`seat-cnn-v1` 权重上限为 8 MiB，`seat-ensemble-v1` 的序列和关系权重合计上限为 16 MiB。可按[训练说明](../../training/README.md)生成文件。路径必须是绝对路径。启动时核对格式、人数和摘要，配置缺项或不匹配会停止加载。带 `--semantic` 的回环额外核对每条决策记录和局中审计使用同一份模型，汇总 `semantic.pinned_records`、`audited_turns` 和 `estimates`。这些数字用于核对接入，不衡量理解正确率。
+`seat-cnn-v1` 权重上限为 8 MiB，`seat-ensemble-v1` 和 `seat-ensemble-v2` 各自的组合文件上限为 16 MiB。第二版对指向同一席的转述和本人表态多做一次[原文核对](../../docs/adr/0009-vote-attribution.md)。可按[训练说明](../../training/README.md)生成文件。路径必须是绝对路径。启动时核对格式、人数和摘要，配置缺项或不匹配会停止加载。带 `--semantic` 的回环额外核对每条决策记录和局中审计使用同一份模型，汇总 `semantic.pinned_records`、`audited_turns` 和 `estimates`。这些数字用于核对接入，不衡量理解正确率。
 
 启用时在局间将这两个变量一同写入实例的私有环境，切换插件并复查。回退到规则时移除两个变量，回退到旧模型时还原对应的插件、权重与摘要。已开始的对局仍按原组合处理。
 
@@ -54,7 +54,7 @@ export TIANYI_PAIR_SHA256="$PAIR_TRAINING_SHA256"
 node scripts/compare.mjs "$PRIVATE/decisions.sqlite"
 ```
 
-`pair-logit-v2` 权重文件不超过 256 KiB。绝对路径、SHA-256 和配套语义版本均需匹配。回环用平民席位核对整局版本与 `semantic.pair_turns`。移除两个 `TIANYI_PAIR_*` 变量即可在下一局恢复语义模型配手写权重。回退到纯规则版时一并移除语义模型配置。保留已开始对局的原始版本。整桌票向模型只在离线工具中加载。
+`pair-logit-v2` 权重文件不超过 256 KiB。绝对路径、SHA-256 和配套语义版本均需匹配。两版组合文件即使用同一批基础权重，配套的双狼权重也不能互换。切换或回退时一同恢复匹配的文件和摘要。回环用平民席位核对整局版本与 `semantic.pair_turns`。移除两个 `TIANYI_PAIR_*` 变量即可在下一局恢复语义模型配手写权重。回退到纯规则版时一并移除语义模型配置。保留已开始对局的原始版本。整桌票向模型只在离线工具中加载。
 
 ## 构建插件
 

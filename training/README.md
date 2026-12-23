@@ -83,7 +83,16 @@ node training/pack-ensemble.mjs "$PRIVATE/sequence.json" "$PRIVATE/relations.jso
 
 `owners` 中的每一对都要求原发言者与本段说话人不同，目标已列在 `labels.reported` 中。缺少 `owners` 表示整个来源字段未标。标注了转述目标但该目标没有来源时，跳过该目标的来源监督。训练脚本用 Node 导出运行端的特征，在验证集上分别选择各类的阈值。单项阈值成绩和融合后表现分别核对。
 
-打包命令的最后三个参数分别控制直接采纳序列定票的最低分、较低定票需要的关系模型支持分、单独补充转述所需的关系分。示例值来自八人验证局。引文、条件、否认和冲突仍受[证据检查](../core/understanding.mjs)约束。打包会同时检查两份权重和训练人数，拒绝覆盖已有文件。固定整份文件摘要，再对独立测试局跑[发言评测](../evaluation/README.md)。
+打包命令中的三个分数分别控制直接采纳序列定票的最低分、较低定票需要的关系模型支持分、单独补充转述所需的关系分。示例值来自八人验证局。引文、条件、否认和冲突仍受[证据检查](../core/understanding.mjs)约束。打包会同时检查两份权重和训练人数，拒绝覆盖已有文件。固定整份文件摘要，再对独立测试局跑[发言评测](../evaluation/README.md)。
+
+默认导出 `seat-ensemble-v1`。要按[票向归属](../docs/adr/0009-vote-attribution.md)核对同一目标的本人表态和转述，在三个分数后加 `--separate-reports`，另存为 `seat-ensemble-v2`。
+
+```bash
+node training/pack-ensemble.mjs "$PRIVATE/sequence.json" "$PRIVATE/relations.json" \
+  "$PRIVATE/separate.json" .95 .8 .6 --separate-reports
+```
+
+两个文件可共用序列和关系权重。比较时使用相同的发言、阈值和标注。若同时评测双狼权重，把下文 `--semantic` 指向所选的语义文件，分别训练并保存各自的输出。切换版本后重新生成对应的发言特征。
 
 ## 八人普通首投
 
