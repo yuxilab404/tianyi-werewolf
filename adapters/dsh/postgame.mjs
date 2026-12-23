@@ -460,7 +460,7 @@ function review(text, brief) {
   const canEnd = mode !== "还不能";
   const mustEnd = mode === "必须" || mode === "只能";
   check(!mustEnd || next === "无", "postgame-relay");
-  check(!canEnd || round === 2, "postgame-relay");
+  // 最后一席第一次发言时也可能已经轮遍全桌。能否收尾由本轮接力规则和候选契约决定。
   const options = targets(ctx, next, spec.nextSpeakerSeat, p => p !== ctx.me && p.used < 2, canEnd);
   const exhausted = list.match(/^- 已发满两次、不能再接话：(.+)$/m);
   if (exhausted) {

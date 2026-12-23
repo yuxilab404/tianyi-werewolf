@@ -290,6 +290,24 @@ test("胜方可给自己戴冠，第二次只接力，明确收尾时才返回�
   assert.deepEqual(postgame(review({ round: 2, end: true })).action.actionData, { nextSpeakerSeat: null });
 });
 
+test("最后一席首次复盘也能收尾，照常投锅和皇冠，重投不再次回复", t => {
+  const directory = mkdtempSync(join(tmpdir(), "ty-last-review-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const view = play({ selfSeat: 1, role: "VILLAGER" }).next().value;
+  const send = text => playTask({ directory, text, sessionId: "last", agentId: "90001" });
+  send(opening(view));
+  const end = review({ end: true });
+  const result = send(end);
+  assert.deepEqual(result.actionData, { blameTargetSeat: 2, mvpTargetSeat: 3, nextSpeakerSeat: null });
+  assert.equal(send(end), null);
+  const optional = review({ optional: true, won: true })
+    .replace(/^(\| [3-8] \|.*\| )0 \|$/gm, (_, row) => row + "1 |").replace("已用0次", "已用1次");
+  assert.deepEqual(postgame(optional).action.actionData,
+    { blameTargetSeat: null, mvpTargetSeat: 1, nextSpeakerSeat: 3 });
+  assert.throws(() => postgame(end.replace("本轮必须收尾", "本轮还不能收尾")), /postgame-/);
+  assert.throws(() => postgame(optional.replace("本轮可以收尾", "本轮必须收尾")), /postgame-relay/);
+});
+
 test("拒绝不明任务、身份、候选、轮次、长度、Schema 或接力规则冲突", () => {
   const first = review();
   for (const bad of [
