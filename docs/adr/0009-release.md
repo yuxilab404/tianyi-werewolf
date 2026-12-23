@@ -2,7 +2,7 @@
 
 已采纳，2026-12-23。补充 [ADR-0002](0002-single-seat.md) 的部署流程。只自动更新已授权实例的程序，不自动切换 [ADR-0005](0005-local-understanding.md) 的模型配置。
 
-局间判断及升级失败后的保护条件见 [ADR-0012](0012-waiting-room-update.md)。
+局间判断及升级失败后的保护条件见 [ADR-0015](0015-waiting-room-update.md)。
 
 ## 背景
 

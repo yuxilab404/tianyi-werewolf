@@ -4,7 +4,7 @@ import { isAbsolute } from 'node:path';
 import { eightSeats } from '../../core/board.mjs';
 import { createPairWeight } from '../../core/pair-weight.mjs';
 import { createPairDecider } from '../../core/pair-decision.mjs';
-import { createEnsemble } from '../../core/ensemble.mjs';
+import { createEnsemble, formats } from '../../core/ensemble.mjs';
 import { createClassifier } from '../../core/cnn.mjs';
 import { createDecider, decide, versions } from '../../core/engine.mjs';
 
@@ -34,6 +34,20 @@ export function readVerified(file, expected, limit, decode, message) {
   }
 }
 
+// 同一段发言在后续回合还会用到。只按内容摘要保留最近的估计，不留原文，换局后自然淘汰。
+export function remember(classify, limit = 128) {
+  const recent = new Map();
+  return Object.assign(speech => {
+    const { seat, text, lastWord } = speech;
+    const key = createHash('sha256').update(JSON.stringify([seat, text, !!lastWord])).digest('base64');
+    const result = recent.get(key) ?? classify(speech);
+    recent.delete(key);
+    recent.set(key, result);
+    if (recent.size > limit) recent.delete(recent.keys().next().value);
+    return structuredClone(result);
+  }, { boardSize: classify.boardSize });
+}
+
 export function loadClassifier(env, size) {
   const { TIANYI_SEMANTIC_FILE: file, TIANYI_SEMANTIC_SHA256: sha } = env;
   if (file === undefined && sha === undefined) return null;
@@ -42,10 +56,10 @@ export function loadClassifier(env, size) {
   }
   return readVerified(file, sha, 16 * 1024 * 1024, (data, length) => {
     if (data?.boardSize !== size) throw new Error();
-    const ensemble = ['seat-ensemble-v1', 'seat-ensemble-v2'].includes(data.format);
+    const ensemble = formats.includes(data.format);
     if (!ensemble && length > 8 * 1024 * 1024) throw new Error();
     const classify = ensemble ? createEnsemble(data) : createClassifier(data);
-    return { classify, semanticVersion: data.format + ':' + sha };
+    return { classify: remember(classify), semanticVersion: data.format + ':' + sha };
   }, 'INVALID_SEMANTIC_MODEL');
 }
 

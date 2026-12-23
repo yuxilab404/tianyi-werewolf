@@ -48,7 +48,7 @@ journalctl -u tianyi-werewolf-update.service -n 20 --no-pager
 
 ## 哪些状态可以切换
 
-[ADR-0012](../../docs/adr/0012-waiting-room-update.md)规定以下条件。
+[ADR-0015](../../docs/adr/0015-waiting-room-update.md)规定以下条件。
 
 - 进程、在线文件和运行锁属于同一席，连接器日志安静至少 90 秒。按消息号核对收件、处理完成和会话回复，启用输入状态时还要核对相同路由的 `typing_stop`。只收到 `delivery_ack`、仍在排队或等待发出的赛后任务都阻止切换。正常结束的 `arena-prep` 允许继续核验。
 - 查验自上次成功切换以来出现的每个对局，核对局号、本席、结果和结束时间。结算距今不足 90 秒、本人出局但对局未结束，或无法核实结算时等待。日志被截断、轮换或关联字段缺失时先保留原版并核对原始记录。

@@ -1,10 +1,10 @@
-// 单层双向 LSTM。输入和输出按字符对齐，模型只读本轮公开发言。
+// 双向 LSTM。v1 和 v2 为单层固定尺寸，v3 由权重声明尺寸和层数。输入和输出按字符对齐，模型只读本轮公开发言。
 import { Buffer } from 'node:buffer';
 import { speechTokens } from './seat-text.mjs';
 import { speechLayout, voteFields } from './speech-fields.mjs';
 
-const hidden = 64;
-const gates = 4 * hidden;
+const original = { token: 40, pair: 16, hidden: 64, project: 96, layers: 1 };
+const limits = { token: 128, pair: 64, hidden: 256, project: 256, layers: 2 };
 
 function check(ok) {
   if (!ok) throw new Error('INVALID_SEMANTIC_MODEL');
@@ -66,7 +66,7 @@ function dense(x, offset, w, n, out, bias) {
 }
 
 // 缓存只与固定词表的整数编号相关，碰撞时覆盖。没有上下文状态或原文。
-function projection(embedding, width, weight, cacheSize) {
+function projection(embedding, width, weight, gates, cacheSize) {
   const slots = new Array(cacheSize);
   const ids = new Int32Array(cacheSize).fill(-1);
   return id => {
@@ -81,15 +81,29 @@ function projection(embedding, width, weight, cacheSize) {
   };
 }
 
-function direction(layer, tokenWeights, pairWeights) {
+// 第一层读字和相邻字对，后续层读下层两个方向的状态。
+function direction(layer, sizes, embeddings) {
   check(layer && typeof layer === 'object');
+  const { token, pair, hidden } = sizes;
+  const gates = 4 * hidden;
+  const common = { recurrent: unpack(layer.hidden, gates * hidden, hidden), bias: unpack(layer.bias, gates) };
+  if (!embeddings) return { ...common, input: unpack(layer.input, gates * 2 * hidden, 2 * hidden) };
+  const [words, pairs] = embeddings;
   return {
-    word: projection(tokenWeights, 40, unpack(layer.word, gates * 40, 40), 2048),
-    left: projection(pairWeights, 16, unpack(layer.left, gates * 16, 16), 4096),
-    right: projection(pairWeights, 16, unpack(layer.right, gates * 16, 16), 4096),
-    recurrent: unpack(layer.hidden, gates * hidden, hidden),
-    bias: unpack(layer.bias, gates),
+    ...common,
+    word: projection(words, token, unpack(layer.word, gates * token, token), gates, 2048),
+    left: projection(pairs, pair, unpack(layer.left, gates * pair, pair), gates, 4096),
+    right: projection(pairs, pair, unpack(layer.right, gates * pair, pair), gates, 4096),
   };
+}
+
+function dimensions(data) {
+  if (data.format !== 'seat-bilstm-v3') return original;
+  const keys = Object.keys(limits);
+  check(data.sizes && typeof data.sizes === 'object' &&
+    Object.keys(data.sizes).length === keys.length &&
+    keys.every(k => Number.isInteger(data.sizes[k]) && data.sizes[k] > 0 && data.sizes[k] <= limits[k]));
+  return { ...data.sizes };
 }
 
 function validSymbol(c) {
@@ -98,6 +112,8 @@ function validSymbol(c) {
 
 function validate(data) {
   const { fields, roleCount } = speechLayout(data, 'seat-bilstm');
+  const sizes = dimensions(data);
+  const { token, pair, hidden, project } = sizes;
   const { boardSize, threshold, tokens, bigrams } = data;
   check(Array.isArray(threshold) && threshold.length === fields.length &&
     fields.every((k, i) => threshold[i] === null || (k !== 'weak_vote' &&
@@ -116,35 +132,46 @@ function validate(data) {
     check(!pairs.has(key));
     pairs.set(key, i + 2);
   }
-  const t = unpack(data.tokenWeights, (tokens.length + 2) * 40);
-  const b = unpack(data.pairWeights, (bigrams.length + 2) * 16);
-  check(t.subarray(0, 40).every(v => v === 0) && b.subarray(0, 16).every(v => v === 0));
+  const t = unpack(data.tokenWeights, (tokens.length + 2) * token);
+  const b = unpack(data.pairWeights, (bigrams.length + 2) * pair);
+  check(t.subarray(0, token).every(v => v === 0) && b.subarray(0, pair).every(v => v === 0));
+  const upper = data.format === 'seat-bilstm-v3' ? data.upper : [];
+  check(Array.isArray(upper) && upper.length === sizes.layers - 1);
   return {
-    boardSize, fields, roleCount, threshold: threshold.slice(), words, pairs,
-    forward: direction(data.forward, t, b), backward: direction(data.backward, t, b),
-    projection: unpack(data.projection, 96 * 128, 128), projectionBias: unpack(data.projectionBias, 96),
-    head: unpack(data.head, fields.length * 96, 96), headBias: unpack(data.headBias, fields.length),
+    boardSize, sizes, fields, roleCount, threshold: threshold.slice(), words, pairs,
+    layers: [[direction(data.forward, sizes, [t, b]), direction(data.backward, sizes, [t, b])],
+      ...upper.map(v => [direction(v?.forward, sizes), direction(v?.backward, sizes)])],
+    projection: unpack(data.projection, project * 2 * hidden, 2 * hidden),
+    projectionBias: unpack(data.projectionBias, project),
+    head: unpack(data.head, fields.length * project, project), headBias: unpack(data.headBias, fields.length),
   };
 }
 
 const sigmoid = x => 1 / (1 + Math.exp(-x));
 
-function recurrent(layer, ids, pairs, state, reverse) {
+function recurrent(layer, hidden, length, input, state, reverse) {
+  const gates = 4 * hidden;
   const h = new Float32Array(hidden), c = new Float32Array(hidden);
-  const z = new Float32Array(gates);
-  for (let step = 0; step < ids.length; step++) {
-    const pos = reverse ? ids.length - step - 1 : step;
+  const z = new Float32Array(gates), x = new Float32Array(gates);
+  for (let step = 0; step < length; step++) {
+    const pos = reverse ? length - step - 1 : step;
     dense(h, 0, layer.recurrent, hidden, z, layer.bias);
-    const word = layer.word(ids[pos]);
-    const left = layer.left(pos ? pairs[pos - 1] : 0);
-    const right = layer.right(pairs[pos]);
-    for (let j = 0; j < gates; j++) z[j] += word[j] + left[j] + right[j];
+    if (layer.input) {
+      dense(input, 2 * hidden * pos, layer.input, 2 * hidden, x);
+      for (let j = 0; j < gates; j++) z[j] += x[j];
+    } else {
+      const { ids, pairs } = input;
+      const word = layer.word(ids[pos]);
+      const left = layer.left(pos ? pairs[pos - 1] : 0);
+      const right = layer.right(pairs[pos]);
+      for (let j = 0; j < gates; j++) z[j] += word[j] + left[j] + right[j];
+    }
     // PyTorch 的门顺序是输入、遗忘、候选状态、输出。
     for (let j = 0; j < hidden; j++) {
-      c[j] = sigmoid(z[j + 64]) * c[j] + sigmoid(z[j]) * Math.tanh(z[j + 128]);
-      h[j] = sigmoid(z[j + 192]) * Math.tanh(c[j]);
+      c[j] = sigmoid(z[j + hidden]) * c[j] + sigmoid(z[j]) * Math.tanh(z[j + 2 * hidden]);
+      h[j] = sigmoid(z[j + 3 * hidden]) * Math.tanh(c[j]);
     }
-    state.set(h, 128 * pos + (reverse ? hidden : 0));
+    state.set(h, 2 * hidden * pos + (reverse ? hidden : 0));
   }
 }
 
@@ -169,15 +196,20 @@ function encode(model, { seat, text }) {
   for (let i = 0; i < chars.length; i++) {
     pairs[i] = model.pairs.get(ids[i] * (model.words.size + 2) + (ids[i + 1] ?? 0)) ?? 1;
   }
-  const state = new Float32Array(width * 128);
-  recurrent(model.forward, ids, pairs, state, false);
-  recurrent(model.backward, ids, pairs, state, true);
-  const features = new Float32Array(96);
+  const { hidden, project } = model.sizes;
+  let state = { ids, pairs };
+  for (const [forward, backward] of model.layers) {
+    const next = new Float32Array(width * 2 * hidden);
+    recurrent(forward, hidden, width, state, next, false);
+    recurrent(backward, hidden, width, state, next, true);
+    state = next;
+  }
+  const features = new Float32Array(project);
   const logits = chars.map((_, i) => {
-    dense(state, 128 * i, model.projection, 128, features, model.projectionBias);
+    dense(state, 2 * hidden * i, model.projection, 2 * hidden, features, model.projectionBias);
     for (let j = 0; j < features.length; j++) features[j] = gelu(features[j]);
     const values = new Float32Array(model.fields.length);
-    dense(features, 0, model.head, 96, values, model.headBias);
+    dense(features, 0, model.head, project, values, model.headBias);
     check(values.every(Number.isFinite));
     return values;
   });

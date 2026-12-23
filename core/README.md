@@ -24,11 +24,11 @@
 
 ## 发言理解和板型
 
-`interpret(events, size)` 是规则基线。配置本地模型后，`readTable` 用 `interpretEstimates` 处理公开发言。分类器只接收 `seat`、`text` 和 `lastWord`。输出带目标席号、原文定位和未校准分数。`estimate.owners` 保留转述来源候选，`estimate.conflict` 标记互斥结果。模型输出不能生成承诺或实投。详见 [ADR-0005](../docs/adr/0005-local-understanding.md)。
+`interpret(events, size)` 是规则基线。配置本地模型后，`readTable` 用 `interpretEstimates` 处理公开发言。分类器只接收 `seat`、`text` 和 `lastWord`。输出带目标席号、原文定位和未校准分数。`estimate.owners` 保留转述来源候选，`estimate.conflict` 标记互斥结果。模型输出不能生成承诺或实投。规则读出的身份声明、退水、弃票和撤票补入估计，这些条目没有 `estimate`。`readTable` 另附 `confirmed`，只含可供公开发言引用的说法，口径见 [ADR-0012](../docs/adr/0012-merge-evidence.md)。详见 [ADR-0005](../docs/adr/0005-local-understanding.md)。
 
 `boardSize(counts)` 按开局身份数量计算总席数。规则和分类器支持完整十至十二号的定位。当前行动策略、残局和等权投票结算只用于八人标准局。换板型前分别确认角色构成、技能时序、平票规则、投票权、发言和赛后动作契约。
 
-[组合模型](ensemble.mjs)把[序列判断](sequence.mjs)和[来源关系](relations.mjs)合在同一个分类器中。`estimate.source` 指明主判断来自哪一路，`relationScore` 记录同目标、同类别的另一份分数。引文、支持不足、关系模型识别的条件或否认会留下 `estimate.withheld`。这些候选只用于审计，不与后续有效票意争占位置。详见 [ADR-0006](../docs/adr/0006-ensemble.md)。
+[组合模型](ensemble.mjs)把[序列判断](sequence.mjs)和[来源关系](relations.mjs)合在同一个分类器中。`estimate.source` 指明主判断来自哪一路，`relationScore` 记录同目标、同类别的另一份分数。引文和关系模型识别的否认会留下 `estimate.withheld`。这些候选只用于审计，不与后续有效票意争占位置。支持不足的唯一定票降为倾向，标 `estimate.demoted`。附条件的票意只作倾向，标 `estimate.conditional`，不能用来公开举证，见 [ADR-0014](../docs/adr/0014-conditional-lean.md)。融合方式详见 [ADR-0006](../docs/adr/0006-ensemble.md)。
 
 ## 八人普通首投
 

@@ -84,6 +84,14 @@ def checks(core, size, folder):
     check.assertEqual(sum(result.mask), 1)
     check.assertEqual(result.labels[vote][-1], 1)
     check.assertFalse(any(sample({**marked, "voteScope": "mixed"}).mask))
+    # 混合口径只进辅助标签，不更新定票。没提到的席位、遗言和明确口径都不产生辅助监督。
+    for item in (statement, {**marked, "voteScope": "mixed"}):
+        old = sample(item)
+        check.assertEqual((sum(old.mixed), old.mixed[-1], sum(old.mixed_mask)), (1, 1, 1))
+    negative = sample({**statement, "labels": {}})
+    check.assertEqual((sum(negative.mixed), sum(negative.mixed_mask)), (0, 1))
+    for item in (marked, {**statement, "lastWord": True}, {**statement, "text": "我还没决定"}):
+        check.assertFalse(any(sample(item).mixed_mask))
     check.assertFalse(any(sample({**marked, "lastWord": True}).mask))
     check.assertFalse(any(sample({**marked, "text": "我还没决定"}).mask))
     check.assertFalse(any(sample(row("1号", annotated=["trust"])).mask))

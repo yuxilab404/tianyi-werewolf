@@ -293,14 +293,17 @@ def semantic_summary(game, env):
     records = [json.loads(row[2]) for row in rows]
     version = records[0]['versions'].get('semanticVersion') if records else None
     require(version in {f"{kind}:{env['TIANYI_SEMANTIC_SHA256']}"
-                        for kind in ('seat-cnn-v1', 'seat-ensemble-v1', 'seat-ensemble-v2')}, 'unexpected semantic model')
+                        for kind in ('seat-cnn-v1', 'seat-ensemble-v1', 'seat-ensemble-v2', 'seat-ensemble-v3')}, 'unexpected semantic model')
     require(len(records) == game.accepted and all(
         r['versions'].get('semanticVersion') == version for r in records), 'semantic version mismatch')
     audits = [r['audit'] for r in records if r['type'] == 'turn']
     require(audits and all(a.get('semanticVersion') == version for a in audits), 'semantic replay mismatch')
     statements = [s for a in audits for s in a['evidence']['statements']]
-    require(all('estimate' in s for s in statements), 'unexpected statement source')
-    info = dict(pinned_records=len(rows), audited_turns=len(audits), estimates=len(statements))
+    # 规则只补充明确的身份声明、退水、弃票和撤票，其余条目都须来自模型。
+    supplements = [s for s in statements if 'estimate' not in s]
+    require(all(s['kind'] in {'claim', 'withdraw', 'abstain'} for s in supplements), 'unexpected statement source')
+    info = dict(pinned_records=len(rows), audited_turns=len(audits),
+                estimates=len(statements) - len(supplements), rule_supplements=len(supplements))
     if 'TIANYI_PAIR_SHA256' in env:
         expected = 'pair-logit-v2:' + env['TIANYI_PAIR_SHA256']
         require(all(r['versions'].get('pairVersion') == expected for r in records), 'pair version mismatch')

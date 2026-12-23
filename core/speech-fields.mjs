@@ -9,10 +9,12 @@ export const voteFields = Object.freeze(targets.slice(targets.indexOf('vote')));
 export function speechLayout(data, family) {
   const { boardSize, format, fields } = data ?? {};
   const v1 = format === family + '-v1';
-  if (![8, 12].includes(boardSize) || (!v1 && (boardSize !== 12 || format !== family + '-v2'))) {
+  // v3 只有序列模型使用。通道随人数确定，网络尺寸另行声明。
+  const v3 = family === 'seat-bilstm' && format === family + '-v3';
+  if (![8, 12].includes(boardSize) || (!v1 && !v3 && (boardSize !== 12 || format !== family + '-v2'))) {
     throw new Error('INVALID_SEMANTIC_MODEL');
   }
-  const roles = v1 ? base : extended;
+  const roles = v1 || boardSize === 8 ? base : extended;
   const expected = [...roles, ...targets];
   if (family === 'seat-bilstm') expected.push('weak_vote');
   if (!Array.isArray(fields) || fields.length !== expected.length || !expected.every((k, i) => k === fields[i])) {
