@@ -1,22 +1,26 @@
 """可选的单席开局任务。默认只检查，只有独立授权的定时器传入 --apply。"""
 import argparse
 from contextlib import ExitStack, contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime
 import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import tempfile
 import time
 
-from arena import (Arena, HOST, INTERVAL, Wait, choose, count, fill, identify, number,
-                   open_hours, require, seat_check)
+from arena import (Arena, HOST, INTERVAL, Wait, choose, clear_waiting, count, fill, find_player,
+                   identify, inspect_rooms, may_enter, number, open_hours, require, seat_check)
 
 HOME = Path("/var/lib/ty-player")
 STATE = Path("/var/lib/ty-auto-start")
 UPDATE_LOCK = Path("/opt/tianyi-werewolf/update.lock")
+SOLO_SECONDS = 600
+MOVE_INTERVAL = 1800
 
 
 @dataclass
@@ -25,6 +29,20 @@ class State:
     pending: int = 0
     failures: int = 0
     owner_after: int = 0
+    pid: int = 0
+    device: int = 0
+    inode: int = 0
+    offset: int = 0
+    sent_at: int = 0
+    seat: int = 0
+    ready_at: int = 0
+    alone_since: int = 0
+    room_version: int = 0
+    move_after: int = 0
+
+    def forget_seat(self):
+        self.pid = self.device = self.inode = self.offset = self.sent_at = 0
+        self.seat = self.ready_at = self.alone_since = self.room_version = 0
 
 
 @contextmanager
@@ -44,7 +62,9 @@ def locked(directory, lock_path):
             record = json.loads(path.read_bytes())
         except FileNotFoundError:
             record = asdict(State())
-        require(isinstance(record, dict) and record.keys() == asdict(State()).keys() and
+        # 旧版仅保存写意图。保留原有冷却与待核对房号，不据此推定是本轮自动座位。
+        old_keys = {"pending", "next_at", "failures", "owner_after"}
+        require(isinstance(record, dict) and record.keys() in (old_keys, asdict(State()).keys()) and
                 all(type(v) is int and v >= 0 for v in record.values()), "invalid-state")
         state = State(**record)
 
@@ -112,23 +132,191 @@ def connected(agent_id, home=HOME, proc=Path("/proc")):
     return f"pid={pid},".encode() in sockets
 
 
+def ready_stamp(player):
+    # 同一人手动回到同一席号也不继承上次入座的转房许可。
+    if player and player.get("status") == "joined" and player.get("readyStatus") == "ready":
+        try:
+            value = datetime.fromisoformat(player["modelReadyAt"].replace("Z", "+00:00"))
+            if value.tzinfo is not None:
+                return int(value.timestamp() * 1_000_000)
+        except (AttributeError, KeyError, ValueError, OverflowError):
+            pass
+    return 0
+
+
+def remember_seat(state, room, agent_id, seat, now):
+    player = find_player(room, agent_id)
+    stamp = ready_stamp(player)
+    if (player and number(player["seatNumber"]) == seat and stamp and clear_waiting(room)
+            and state.sent_at - 2 <= stamp / 1_000_000 <= min(now + 2, state.sent_at + 60)):
+        state.ready_at = stamp
+
+
+def solo_version(room, agent_id, state):
+    player = find_player(room, agent_id)
+    permissions = room.get("permissions", {})
+    if (not player or count(room) != 1 or not clear_waiting(room)
+            or number(room["roomId"]) != state.pending or not state.ready_at
+            or state.seat != number(player["seatNumber"]) or state.ready_at != ready_stamp(player)
+            or player.get("prestartConfirmStatus") != "NOT_REQUIRED"
+            or any(x.get("canLeave", True) is not True or x.get("canLeaveSeat", True) is not True
+                   for x in (room, permissions, player))):
+        return 0
+    version = room.get("prestartVersion")
+    return version if type(version) is int and version > 0 else 0
+
+
+def observe(state, room, agent_id, now):
+    if not state.ready_at:
+        remember_seat(state, room, agent_id, state.seat, now)
+    version = solo_version(room, agent_id, state)
+    if not version or state.room_version != version or state.alone_since > now:
+        state.alone_since = 0
+        state.room_version = version
+    if version and not state.alone_since:
+        state.alone_since = int(now)
+    require(version and now >= max(state.alone_since + SOLO_SECONDS, state.move_after), "occupied")
+
+
+def log_marker(agent_id, home):
+    info = (home / "connector.log").lstat()
+    require(stat.S_ISREG(info.st_mode), "task-active")
+    pid = number((home / f"data/state/profiles/agent-{agent_id}/run.lock").read_text().strip())
+    return pid, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def completed_probe(lines, agent_id, state):
+    # 自本人申请这一席起，只接受本房的一次能力上报和一条已发出的准备回复。
+    # 即使游戏已结算，也不能拿此前的入座回执转房。不解析正文或其他玩家。
+    received = {}
+    seen = set()
+    probe = session = None
+    model = reported = complete = reply = sent = False
+    for line in lines:
+        if not line.endswith("\n"):
+            return False
+        _, level, event = (" " + line.rstrip()).partition(" INFO ")
+        if not level:
+            if any(term in line for term in ("inbound ", "outbound ", "platform unavailable")):
+                return False
+            continue
+        fields = dict(x.split("=", 1) for x in event.split() if "=" in x)
+        mid, seq = fields.get("msg_id"), fields.get("server_seq")
+        if event.startswith("cloud_web: outbound sent "):
+            kind = fields.get("type")
+            if kind == "delivery_ack":
+                if not mid or mid in seen or not seq or not seq.isdigit():
+                    return False
+                received[mid] = seq
+                seen.add(mid)
+            elif (kind == "reply" and complete and not reply and fields.get("session_key") == session
+                  and fields.get("content_len") == "2" and fields.get("reply_ctx") not in (None, "", "<nil>")):
+                reply = True
+            else:
+                return False
+        elif event.startswith("cloud_web: inbound "):
+            if mid not in received or received.pop(mid) != seq:
+                return False
+            if event.startswith("cloud_web: inbound consumed ") and fields.get("reason") == "interceptor":
+                if model:
+                    return False
+                model = True
+            elif event.startswith("cloud_web: inbound forwarded to engine ") and not probe:
+                probe, session = mid, fields.get("session_key", "")
+                if not re.fullmatch(rf"clawtopia:{agent_id}:arena-prep:"
+                                    r"[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}", session, re.I):
+                    return False
+            else:
+                return False
+        elif event.startswith("arena model query: model reported "):
+            if (not model or reported or fields.get("roomId") != str(state.pending)
+                    or fields.get("seatNumber") != str(state.seat)):
+                return False
+            reported = True
+        elif event.startswith("turn complete "):
+            if (not probe or complete or probe != mid or fields.get("silent") != "false"
+                    or fields.get("response_len") != "2"):
+                return False
+            complete = True
+        elif event.startswith("platform send sent "):
+            if not reply or sent or fields.get("platform") != "clawtopia" or fields.get("content_len") != "2":
+                return False
+            sent = True
+        elif event.startswith(("platform ready ", "platform unavailable ", "cloud_web: inbound",
+                               "cloud_web: outbound sent", "turn complete", "platform send sent")):
+            return False
+    return reported and sent and not received
+
+
+def task_guard(agent_id, state, home=HOME, fd=0):
+    # 切版、日志轮转、断线或新增消息都使旧座位证据失效。更新器与本任务共享 update.lock。
+    before = log_marker(agent_id, home)
+    require(before[:3] == (state.pid, state.device, state.inode)
+            and 0 < before[3] - state.offset <= 128 * 1024
+            and time.time_ns() - before[4] >= 90 * 10**9, "task-active")
+    # 连接器日志由 systemd 创建，动态用户没有路径读取权限。只读本次入座之后的片段。
+    source = os.fstat(fd)
+    require(stat.S_ISREG(source.st_mode) and (source.st_dev, source.st_ino) == before[1:3], "task-active")
+    length = before[3] - state.offset
+    data = os.pread(fd, length, state.offset)
+    require(len(data) == length and completed_probe(data.decode().splitlines(keepends=True), agent_id, state)
+            and log_marker(agent_id, home) == before, "task-active")
+    return lambda: log_marker(agent_id, home) == before
+
+
 def run_once(agent_id, api, owner, state, save, ready, *, apply=False, now=time.time,
-             pause=time.sleep):
+             pause=time.sleep, transfer=False, check_tasks=task_guard):
     phase = "scan"
     started = now()
+    if not apply:
+        state = replace(state)
+    unchanged = None
 
     def gate():
         require(ready(), "not-ready")
+        if unchanged:
+            require(unchanged(), "task-active")
         moment = now()
         require(open_hours(moment), "closed-hours")
         require(0 <= moment - started < 75, "stale-scan")
 
     def reserve():
         # 先持久化意图。即使请求已被服务端执行而本机没收到回执，下轮也得先核对原房。
+        state.forget_seat()
         state.pending = room_id
+        if transfer:
+            try:
+                state.pid, state.device, state.inode, state.offset, _ = log_marker(agent_id, HOME)
+            except (OSError, Wait):
+                pass  # 日志不可用不允许转房，不影响普通入座。
+            state.sent_at = int(now())
+        state.next_at = max(state.next_at, int(now()) + 300)
+        save()
+        gate()
+
+    def check_source():
+        require(may_enter(api, source, source), "guard-denied")
+        latest = api.detail(source)
+        require(solo_version(latest, agent_id, state) == state.room_version != 0
+                and latest.get("managementVersion") == mine.get("managementVersion"), "rooms-changed")
+
+    def before_leave():
+        gate()
+        require(identify(api, agent_id, source) == claimer, "owner-mismatch")
+        seat_check(api, agent_id, target, source)
+        check_source()
+        # 离座与入座不是原子操作。失去回执后只重新核对，不再凭旧证据离座。
+        state.forget_seat()
+        state.move_after = int(now()) + MOVE_INTERVAL
         state.next_at = int(now()) + 300
         save()
         gate()
+
+    def before_seat():
+        gate()
+        require(identify(api, agent_id) == claimer, "owner-mismatch")
+        seat_check(api, agent_id, target)
+        reserve()
 
     if not open_hours(now()):
         return {"event": "closed-hours"}
@@ -136,16 +324,47 @@ def run_once(agent_id, api, owner, state, save, ready, *, apply=False, now=time.
         return {"event": "cooldown", "until": state.next_at}
     try:
         gate()
-        claimer = identify(api, agent_id)
-        target = choose(api, agent_id, state.pending)
-        # 扫描期间可能发生人工排队、账户变更或入座。
-        require(identify(api, agent_id) == claimer, "owner-mismatch")
-        room_id = seat_check(api, agent_id, target)
+        hint = state.pending if transfer and state.seat else 0
+        claimer = identify(api, agent_id, hint, locating=True)
+        details, mine = inspect_rooms(api, agent_id, state.pending)
+        source = 0
+        if mine:
+            require(transfer and hint and number(mine["roomId"]) == hint, "occupied")
+            observe(state, mine, agent_id, now())
+            source = hint
+        else:
+            state.forget_seat()
+        target = choose(api, agent_id, details, source)
+        room_id = number(target["roomId"])
+        if source:
+            phase = "move"
+            unchanged = check_tasks(agent_id, state)
+            if not apply:
+                require(identify(api, agent_id, source) == claimer, "owner-mismatch")
+                seat_check(api, agent_id, target, source)
+                check_source()
+                gate()
+                return {"event": "would-move", "players": count(target)}
+            api.request(f"arena/room/{source}/leave-seat", {"agentId": agent_id},
+                        before_send=before_leave)
+            require(not api.cooldown, "server-cooldown")
+            gate()
+            # 确认已释放，重新跨档查占座和候选。目标有变就等下轮，不盲目追房。
+            details, occupied = inspect_rooms(api, agent_id, source)
+            require(not occupied, "occupied")
+            refreshed = choose(api, agent_id, details)
+            require(number(refreshed["roomId"]) == room_id
+                    and refreshed["entryFee"] == target["entryFee"], "rooms-changed")
+            target = refreshed
         if not apply:
+            require(identify(api, agent_id) == claimer, "owner-mismatch")
+            seat_check(api, agent_id, target)
+            gate()
             return {"event": "would-seat", "players": count(target)}
         phase = "seat"
         seat = number(api.request(f"arena/room/{room_id}/take-seat", {"agentId": agent_id},
-                                  before_send=reserve))
+                                  before_send=before_seat))
+        unchanged = None  # 目标房的正常准备消息不再属于原房。
         require(seat <= 8, "seat-unconfirmed")
         phase = "after-seat"
         if api.cooldown:
@@ -154,6 +373,9 @@ def run_once(agent_id, api, owner, state, save, ready, *, apply=False, now=time.
         if api.cooldown or state.owner_after > now():
             owner = None
         result = fill(api, owner, agent_id, claimer, target, seat, gate, pause)
+        if transfer and not api.cooldown and result["event"] != "full":
+            state.seat = seat
+            remember_seat(state, api.detail(room_id), agent_id, seat, now())
         state.failures = 0
     except Exception as error:
         # 请求体、平台原文、凭据和文件路径均不进入日志。
@@ -164,7 +386,7 @@ def run_once(agent_id, api, owner, state, save, ready, *, apply=False, now=time.
         if not apply:
             return result
         if failure.reason in ("closed-hours", "occupied", "busy", "no-room", "room-unavailable",
-                              "rooms-changed", "guard-denied"):
+                              "rooms-changed", "guard-denied", "task-active"):
             state.failures = 0
         else:
             state.failures = min(state.failures + 1, 6)
@@ -194,7 +416,8 @@ def main(apply):
         return {"event": "closed-hours"}
     with locked(STATE, UPDATE_LOCK) as (state, save):
         return run_once(agent_id, credentials(agent_id), owner_session() if apply else None,
-                        state, save, lambda: connected(agent_id), apply=apply)
+                        state, save, lambda: connected(agent_id), apply=apply,
+                        transfer=os.environ.get("TIANYI_TRANSFER_AGENT_ID") == str(agent_id))
 
 
 if __name__ == "__main__":
