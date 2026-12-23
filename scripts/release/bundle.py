@@ -10,6 +10,8 @@ from pathlib import Path
 MAX_BYTES = 8 * 1024 * 1024
 SHA = re.compile(r'[0-9a-f]{40}')
 MODULE = re.compile(r'plugin/(?:core|adapters/dsh)/[a-z][a-z0-9-]*\.mjs')
+LAUNCHER = {'scripts/linux/' + name for name in (
+    'arena.py', 'auto_start.py', 'tianyi-auto-start.service', 'tianyi-auto-start.timer')}
 REQUIRED = {'REVISION', 'bin/dsh', 'scripts/linux/guard.py', 'plugin/package.json',
             'plugin/acp.patch.yml', 'plugin/acp.player.yml', 'plugin/core/engine.mjs',
             'plugin/adapters/dsh/index.mjs'}
@@ -33,9 +35,10 @@ def read_bundle(data, sha):
             name = entry.name
             require(entry.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and not entry.pax_headers
                     and 0 < entry.size <= MAX_BYTES and name not in files
-                    and (name in REQUIRED or MODULE.fullmatch(name)), '部署包含意外文件')
+                    and (name in REQUIRED or name in LAUNCHER or MODULE.fullmatch(name)), '部署包含意外文件')
             files[name] = archive.extractfile(entry).read()
     require(REQUIRED <= files.keys() and files['REVISION'] == (sha + '\n').encode(), '部署包不完整或版本不符')
+    require(not LAUNCHER.intersection(files) or LAUNCHER <= files.keys(), '自动开局文件不完整')
     return files
 
 
@@ -53,6 +56,11 @@ def build(root, sha):
     require(SHA.fullmatch(sha), '需完整提交号')
     files = {'REVISION': (sha + '\n').encode(), 'bin/dsh': (root / 'scripts/linux/dsh').read_bytes(),
              'scripts/linux/guard.py': (root / 'scripts/linux/guard.py').read_bytes()}
+    for name in LAUNCHER:
+        path = root / name
+        if path.exists():
+            require(path.is_file() and not path.is_symlink(), '开局文件必须为普通文件')
+            files[name] = path.read_bytes()
     with tempfile.TemporaryDirectory() as temp:
         filename = subprocess.check_output(['node', 'scripts/pack.mjs', temp], cwd=root, text=True).strip()
         with tarfile.open(Path(temp) / filename, 'r:gz') as plugin:

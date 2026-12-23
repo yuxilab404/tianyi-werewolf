@@ -1,6 +1,6 @@
 [Unit]
 Description=Check verified TianYi releases between games
-After=network-online.target tianyi-werewolf.service
+After=network-online.target
 Wants=network-online.target
 
 [Service]

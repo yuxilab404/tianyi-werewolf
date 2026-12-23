@@ -18,4 +18,5 @@ install -m 0644 bundle.py github_release.py seat.py update.py ready.mjs "$base/u
 install -m 0644 ready.conf "$units/tianyi-werewolf.service.d/90-tianyi-ready.conf"
 install -m 0644 tianyi-werewolf-update.service tianyi-werewolf-update.timer "$units/"
 systemctl daemon-reload
+flock -u 9
 systemctl enable --now tianyi-werewolf-update.timer

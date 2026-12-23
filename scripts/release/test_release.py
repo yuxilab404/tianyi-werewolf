@@ -48,10 +48,15 @@ class PackageTest(unittest.TestCase):
             for part in ('core', 'adapters/dsh', 'scripts/linux'):
                 shutil.copytree(source / part, root / part)
             shutil.copy(source / 'scripts/pack.mjs', root / 'scripts')
-            for file in ('arena.py', 'auto_start.py', 'tianyi-auto-start.service', 'tianyi-auto-start.timer'):
-                (root / 'scripts/linux' / file).write_text('separate-launcher')
+            launchers = {'arena.py', 'auto_start.py', 'tianyi-auto-start.service', 'tianyi-auto-start.timer'}
+            for file in launchers:
+                (root / 'scripts/linux' / file).write_text('synthetic launcher')
             first = bundle.build(root, SHA)
-            self.assertNotIn(b'separate-launcher', first)
+            self.assertTrue({'scripts/linux/' + file for file in launchers} <= bundle.read_bundle(first, SHA).keys())
+            (root / 'scripts/linux/arena.py').unlink()
+            with self.assertRaises(ValueError):
+                bundle.build(root, SHA)
+            (root / 'scripts/linux/arena.py').write_text('synthetic launcher')
             for path in ('core/weights.json', 'adapters/dsh/.env', 'scripts/linux/private.py', 'decisions.sqlite'):
                 (root / path).write_text('private-test-value')
             self.assertEqual(first, bundle.build(root, SHA))
