@@ -1,0 +1,7 @@
+{
+  "name": "tianyi-werewolf",
+  "private": true,
+  "scripts": {
+    "ci": "node scripts/check-repo.mjs && node scripts/check-deps.mjs && node --test test/*.test.mjs"
+  }
+}

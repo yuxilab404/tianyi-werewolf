@@ -1,0 +1,14 @@
+# gitleaks 配置：在默认规则上，只放过尖括号占位符（如 <YOUR_API_KEY>）。
+# .env.example 等示例文件不整体豁免：真 key 误贴进示例文件一样会被拦。
+# 扫到历史里的真密钥：先去服务商那里作废并换新 key，再考虑清理 git 历史（只删文件不够，历史里还能取到）。
+
+title = "gitleaks config"
+
+[extend]
+  useDefault = true
+
+[allowlist]
+  description = "Allow placeholder values like <YOUR_KEY>"
+  regexes = [
+    '''^<[^>]+>$''',
+  ]
