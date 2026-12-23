@@ -9,7 +9,7 @@ import { express } from './speech.mjs';
 
 const daytime = new Set(['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN']);
 
-export const versions = Object.freeze({ algorithmVersion: 'local-rules-8', strategyVersion: strategy.version });
+export const versions = Object.freeze({ algorithmVersion: 'local-rules-9', strategyVersion: strategy.version });
 
 // 替换函数仅用于受控的本地对照。任务解析、合法性、可见性和提交仍由同一条路径负责。
 export function createDecider({ algorithmVersion, strategyVersion, semanticVersion, classify, predict = forecastVotes, weigh = weight,
@@ -39,6 +39,10 @@ function visibleView(input, events) {
     privateInfo: {
       checks, teammates: role === 'WOLF' ? privateInfo.teammates : [],
       victim: role === 'WITCH' ? privateInfo.victim : null,
+      ...(role === 'WITCH' && privateInfo.potions && {
+        potions: privateInfo.potions.filter(p => p.day < day || p.day === day &&
+          !options.some(o => o.actionType.startsWith('WITCH_'))).map(({ day, seat, kind }) => ({ day, seat, kind })),
+      }),
       proposal: role === 'WOLF' ? privateInfo.proposal : null,
     } };
 }
@@ -101,6 +105,7 @@ function evaluate(input, methods) {
   const queries = {
     estimate: seat => snapshot(estimates[seat]), prediction: seat => votePredictions[seat],
     consequences: () => snapshot(selected),
+    tied: () => methods.rank === rankCandidates && alternatives[1]?.score === selected.score,
   };
   // 推测可参与加权和预测。公开举证只用规则与模型都认可的说法，不能仅据模型命中指称某人跳身份或改票。
   const publicTable = table.confirmed ?? table;

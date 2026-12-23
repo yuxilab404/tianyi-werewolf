@@ -65,8 +65,9 @@ test('只有本轮主动披露的验人能进入语言生成', () => {
   const plan = planSpeech(state, chosen, table, checks, null);
   assert.equal(plan.audience, 'table');
   assert.equal(plan.committed, false);
-  assert.deepEqual(plan.required, ['当前判断']);
-  assert.doesNotMatch(express({ fields: plan.fields, required: plan.required }, 210), /2号|不可见|预言家/);
+  assert.deepEqual(plan.required, ['身份声明', '查验结果']);
+  assert.match(express(plan, 210), /我是预言家。.*查验结果.*验2号是好人/);
+  assert.doesNotMatch(express(plan, 210), /不可见|我投3号/);
   const hit = { day: 2, seat: 3, wolf: true };
   const reveal = planSpeech({ ...state, day: 2 }, chosen, table, [...checks, hit], null);
   assert.deepEqual(reveal.report, hit);
@@ -118,7 +119,7 @@ test('替换估计函数只影响有分歧的排序，身份硬约束和合法�
 
 test('首位发言给出自己的判断和可核对的标准，纯提问不算投票承诺', () => {
   const opening = decide(view);
-  assert.match(opening.action.speech, /^【当前判断】.*没定票/);
+  assert.match(opening.action.speech, /^【身份声明】我是平民。【当前判断】.*没定票/);
   assert.doesNotMatch(opening.action.speech, /平安夜|昨晚|狼人|预言家/);
   assert.match(opening.action.speech, /记录|记下|对照/);
   assert.doesNotMatch(opening.action.speech, /我先看\d号|刀口|女巫救|我投\d号/);

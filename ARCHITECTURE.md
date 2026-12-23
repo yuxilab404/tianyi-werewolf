@@ -24,7 +24,7 @@
 | `phase, round, pk, pkSeats` | 昼夜、当前轮次、是否平票、已知平票候选。夜间协商按本席收到的协商次序编号 |
 | `counts` | 按上述身份名给出各身份总人数 |
 | `events` | 按时间排列的公开记录。每条有 type、day、seat。speech 有 text，vote 有 target（弃票为 null）和 round，reveal 有 role，death 记录出局原因，hunterResult 区分已开枪、主动放弃、超时、熔断和异常 |
-| `privateInfo` | 本席获知的狼同伴 teammates、查验 checks（day、seat、wolf）、当夜刀口 victim 和同伴提议 proposal。未获知的列表为空，座位为空值 |
+| `privateInfo` | 本席获知的狼同伴 teammates、查验 checks（day、seat、wolf）、当夜刀口 victim、[明确用药记录](docs/adr/0017-role-disclosure.md) potions（day、seat、kind）和同伴提议 proposal。未获知的列表为空，座位为空值 |
 | `options` | 本轮候选数组。每项有 actionType 和合法 targets 座位数组。无目标动作用空数组。确认和终局由适配层单独处理 |
 | `limits` | 本轮 speech 和 voteReason 的最大字数。没有声明的字段不输出 |
 | `prior` | 同局本席已经交给宿主的动作摘要，每项有 day、action 和 audit。用于复核计划变化 |
