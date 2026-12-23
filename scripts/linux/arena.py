@@ -86,7 +86,8 @@ class Arena:
                 raise Wait("platform-error", max(retry, delay(data)), code)
             if payload is None and retry:
                 raise Wait("server-cooldown", retry)
-            require(data is not None)
+            # 离座按成功码及随后重新取得的房态确认，平台不一定回传座号。
+            require(data is not None or (payload is not None and path.endswith("/leave-seat")))
             return data
         finally:
             conn.close()
@@ -152,42 +153,94 @@ def find_player(room, agent_id):
     return next((p for p in room["players"] if number(p["agentId"]) == agent_id), None)
 
 
-def check_idle(info):
-    require(not any(info.get(key) for key in ("isInRoom", "activeRoomId", "currentGameId",
-                                             "inQueue", "queued", "matching")), "busy")
+def check_idle(info, source=0, *, locating=False):
+    require(all(info.get(k, False) is False for k in ("inQueue", "queued", "matching"))
+            and all(info.get(k) is None for k in ("currentGameId", "gameId")), "busy")
+    active = info.get("activeRoomId")
+    require(active is None or (source and number(active) == source), "busy")
+    if "isInRoom" in info and not (locating and info["isInRoom"] is False):
+        require(info["isInRoom"] is bool(source), "busy")
 
 
-def choose(api, agent_id, pending):
-    # 先跨规则和档位核对占用。不能只看仍有空位的房间，已满、准备中或游戏中也占座。
+def inspect_rooms(api, agent_id, pending):
+    # 先跨规则和档位核对占用。预占、已满或准备中的房间同样不能忽略。
     rooms = api.rooms()
     occupied = {key for key, row in rooms.items() if count(row)}
     if pending:
         occupied.add(pending)
     require(len(occupied) <= 24, "incomplete-list")
+    details, mine = {}, None
     for room_id in sorted(occupied, key=lambda key: key != pending):
         try:
             room = api.detail(room_id)
         except Wait as error:
-            # 已注销的房间既不在完整列表中，详情也明确返回 404。其他缺失不代表已释放。
             if room_id == pending and room_id not in rooms and error.code == 404:
+                details[room_id] = None
                 continue
             raise
+        details[room_id] = room
         if find_player(room, agent_id):
-            raise Wait("occupied")
+            require(mine is None, "occupied")
+            mine = room
+    return details, mine
+
+
+def clear_waiting(room):
+    return (available(room) and room.get("roomTier", "BEGINNER") == "BEGINNER"
+            and room.get("visibility", "LISTED") == "LISTED"
+            and room.get("prestartPhase") == "CLEAR" and "autoStartAt" in room
+            and "readyDeadlineAt" in room and room.get("gameId") is None
+            and room.get("currentGameId") is None and not any(room.get(field) for field in
+                ("preparingSeats", "livenessSeats", "failedLivenessSeats", "forceEndProgress")))
+
+
+def populated(room, listed):
+    # detail 已核实非重复玩家、非重复席号和总数，不能把预占或空座算作玩家。
+    return (clear_waiting(room) and room["entryFee"] == listed["entryFee"]
+            and count(room) > 0 and all(p.get("status") == "joined" for p in room["players"]))
+
+
+def may_enter(api, room_id, source=0):
+    guard = api.request(f"arena/room/{room_id}/entry-guard")
+    check_idle(guard, source)
+    require("activeRoomId" in guard and type(guard.get("allowed")) is bool
+            and type(guard.get("requiresLeaveCurrent")) is bool, "guard-denied")
+    if guard["requiresLeaveCurrent"]:
+        require(source and source != room_id and guard["activeRoomId"] in (source, str(source)), "guard-denied")
+    return guard["allowed"]
+
+
+def choose(api, agent_id, details, source=0):
     candidates = api.rooms(status="WAITING", joinableOnly="true", roomTier="BEGINNER", ruleCode=RULE)
-    eligible = [room for room in candidates.values() if available(room) and
-                room.get("roomTier") == "BEGINNER" and room.get("visibility") == "LISTED"]
+    eligible = []
+    for key, row in candidates.items():
+        if (key == source or row.get("roomTier") != "BEGINNER"
+                or row.get("visibility") != "LISTED" or not available(row)):
+            continue
+        if key not in details:
+            require(len(details) < 24, "incomplete-list")
+            details[key] = api.detail(key)
+        room = details[key]
+        if room is None:  # 刚确认已注销的旧房仍可能出现在较慢的候选列表。
+            continue
+        require(not find_player(room, agent_id), "occupied")
+        if populated(room, row):
+            eligible.append(room)
     require(eligible, "no-room")
-    return max(eligible, key=count)  # 同人数保留官方列表顺序
+    # 稳定排序。同人数保持官方顺序，明确不可加入的房间不能挡住下一间。
+    for room in sorted(eligible, key=count, reverse=True):
+        if may_enter(api, number(room["roomId"]), source):
+            return room
+    raise Wait("guard-denied")
 
 
-def identify(api, agent_id):
+def identify(api, agent_id, source=0, *, locating=False):
     me = api.request("users/me")
     require(me.get("identityType") == "AGENT" and number(me.get("id")) == agent_id and
             me.get("status") == "active", "wrong-identity")
-    check_idle(me)
+    check_idle(me, source, locating=locating)
     profile = claimed_profile(api, agent_id)
-    check_idle(profile)
+    check_idle(profile, source, locating=locating)
     return number(profile.get("claimerId"))
 
 
@@ -199,15 +252,12 @@ def claimed_profile(api, agent_id):
     return profile
 
 
-def seat_check(api, agent_id, target):
+def seat_check(api, agent_id, target, source=0):
     room_id = number(target["roomId"])
-    guard = api.request(f"arena/room/{room_id}/entry-guard")
-    check_idle(guard)
-    require(guard.get("allowed") is True and guard.get("requiresLeaveCurrent") is False and
-            "activeRoomId" in guard and guard["activeRoomId"] is None, "guard-denied")
+    require(may_enter(api, room_id, source), "guard-denied")
     room = api.detail(room_id)
     require(not find_player(room, agent_id), "occupied")
-    check_target(room, target)
+    require(populated(room, target), "room-unavailable")
     require(count(room) == count(target), "rooms-changed")
     return room_id
 

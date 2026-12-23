@@ -1,6 +1,7 @@
 """仅合成房间。截获 HTTPS 连接，禁止真实网络与模型请求。"""
 from datetime import datetime
 import json
+import os
 import fcntl
 from pathlib import Path
 import sys
@@ -11,7 +12,8 @@ from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/linux"))
 from arena import Arena, BEIJING, HOST, RULE, Wait, open_hours
-from auto_start import State, connected, credentials, locked, main, run_once
+from auto_start import (State, completed_probe, connected, credentials, locked, log_marker, main,
+                        run_once, task_guard)
 
 SELF = 41
 OWNER = 77
@@ -28,7 +30,7 @@ def summary(key, players, **extra):
 
 
 def detail(row, *, self_seat=None, ready="ready", **extra):
-    players = [dict(seatNumber=i+1, agentId=i+100) for i in range(row["currentPlayers"])]
+    players = [dict(seatNumber=i+1, agentId=i+100, status="joined") for i in range(row["currentPlayers"])]
     if self_seat:
         players.append(dict(agentId=str(SELF), seatNumber=self_seat, readyStatus=ready))
     room = dict(row, players=players, currentPlayers=len(players), autoStartAt=None,
@@ -186,6 +188,42 @@ class Scheduling(unittest.TestCase):
         self.assertEqual(self.run_tick(apply=False)["players"], 5)
         self.g.pages = lambda c: dict(rooms=self.g.rows, hasMore=True, nextCursor=0)
         self.assertEqual(self.run_tick()["event"], "incomplete-list")
+        self.assertFalse(self.g.writes)
+
+    def test_empty_rooms_are_never_a_fallback(self):
+        self.g.rows = [summary(1, 0), summary(2, 0)]
+        self.assertEqual(self.run_tick()["event"], "no-room")
+        self.assertFalse(self.g.writes)
+        self.g.clock += 120
+        self.g.rows.append(summary(3, 1))
+        self.run_tick(owner=False)
+        self.assertEqual([w[1] for w in self.g.writes], ["/api/arena/room/3/take-seat"])
+
+    def test_rank_by_verified_other_players_not_cached_totals(self):
+        self.g.rows = [summary(11, 7), summary(12, 2), summary(13, 4)]
+        actual = {11: 0, 12: 5, 13: 3}
+        self.g.before = lambda row: detail(dict(row, currentPlayers=actual[row["roomId"]]))
+        self.run_tick(owner=False)
+        self.assertEqual([w[1] for w in self.g.writes], ["/api/arena/room/12/take-seat"])
+
+    def test_skip_denied_room_but_do_not_ignore_busy_identity(self):
+        self.g.rows = [summary(11, 6), summary(12, 4)]
+        def refuse(path, data):
+            if path.endswith("/11/entry-guard"):
+                data = dict(data, allowed=False)
+            return 200, dict(code=200, data=data)
+        self.g.filter = refuse
+        self.run_tick(owner=False)
+        self.assertEqual([w[1] for w in self.g.writes], ["/api/arena/room/12/take-seat"])
+
+    def test_last_other_leaves_during_preflight(self):
+        self.g.rows = [summary(11, 1)]
+        def disappear(path, data):
+            if path.endswith("/entry-guard"):
+                self.g.before = lambda row: detail(dict(row, currentPlayers=0))
+            return 200, dict(code=200, data=data)
+        self.g.filter = disappear
+        self.run_tick()
         self.assertFalse(self.g.writes)
 
     def test_waiting_reserved_playing_and_manual_seat_left_untouched(self):
@@ -436,7 +474,11 @@ class Scheduling(unittest.TestCase):
                 self.assertFalse(self.g.writes)
 
     def test_room_full_before_post(self):
-        self.g.before = lambda row: detail(summary(row["roomId"], 8))
+        def fill_during_guard(path, data):
+            if path.endswith("/entry-guard"):
+                self.g.before = lambda row: detail(summary(row["roomId"], 8))
+            return 200, dict(code=200, data=data)
+        self.g.filter = fill_during_guard
         self.assertEqual(self.run_tick()["event"], "room-unavailable")
         self.assertFalse(self.g.writes)
 
@@ -450,6 +492,336 @@ class Scheduling(unittest.TestCase):
         self.state.owner_after = self.g.clock + 600
         self.assertEqual(self.run_tick()["event"], "waiting-no-summon")
         self.assertEqual(len(self.g.writes), 1)
+
+
+class MoveGateway(MockGateway):
+    """所有状态变更仅在内存中，释放和重新入座是两次单独的请求。"""
+
+    def __init__(self):
+        super().__init__()
+        self.rows = [summary(21, 2), summary(22, 5), summary(23, 0)]
+        self.here = 20
+        self.ready_time = self.clock - 1200
+        self.source = {}
+        self.other = 0
+        self.player = {}
+        self.released = True
+        self.idle = True
+
+    def route(self, path, who):
+        if path.startswith("arena/room/list?") and "joinableOnly=" not in path:
+            self.occupied = [summary(20, self.other + (self.here == 20))]
+        if not path.startswith("arena/room/") or path.startswith("arena/room/list?"):
+            return super().route(path, who)
+        _, _, room, *op = path.split("/")
+        room = int(room)
+        if op == ["entry-guard"]:
+            return dict(self.guard, requiresLeaveCurrent=bool(self.here and room != self.here),
+                        activeRoomId=self.here)
+        if op == ["leave-seat"]:
+            assert self.here == room == 20
+            if self.released:
+                self.here = None
+            return None
+        if op == ["take-seat"]:
+            assert not self.here
+            self.here, self.ready_time = room, self.clock
+            return 8
+        row = (summary(20, self.other) if room == 20
+               else next(r for r in self.rows if r["roomId"] == room))
+        data = detail(row, self_seat=8 if self.here == room else None,
+                      prestartVersion=9, managementVersion=2)
+        if self.here == room:
+            data["players"][-1].update(status="joined", prestartConfirmStatus="NOT_REQUIRED",
+                                       modelReadyAt=datetime.fromtimestamp(self.ready_time, BEIJING).isoformat())
+            data["players"][-1].update(self.player)
+        if room == 20:
+            data.update(self.source)
+        return data
+
+
+class Transfer(unittest.TestCase):
+    def setUp(self):
+        self.g = MoveGateway()
+        self.state = State(pending=20, seat=8, ready_at=self.g.ready_time * 10**6,
+                           alone_since=self.g.clock - 600, room_version=9)
+        self.saved = []
+
+    def tick(self, apply=True, transfer=True):
+        with patch("arena.HTTPSConnection", self.g.connection):
+            return run_once(SELF, Arena("agent"), None, self.state,
+                            lambda: self.saved.append(vars(self.state).copy()), lambda: self.g.ready,
+                            apply=apply, now=lambda: self.g.clock, transfer=transfer,
+                            check_tasks=lambda *_: lambda: self.g.idle)
+
+    def test_confirm_release_and_recheck_most_populated(self):
+        self.assertEqual(self.tick(False), {"event": "would-move", "players": 5})
+        self.assertFalse(self.saved or self.g.writes)
+        self.assertEqual(self.tick()["event"], "waiting-no-summon")
+        self.assertEqual(self.g.writes, [
+            ("POST", "/api/arena/room/20/leave-seat", "agent", {"agentId": SELF}),
+            ("POST", "/api/arena/room/22/take-seat", "agent", {"agentId": SELF})])
+        self.assertEqual((self.saved[0]["pending"], self.saved[0]["seat"]), (20, 0))
+        self.assertEqual(self.saved[0]["move_after"], self.g.clock + 1800)
+        self.assertEqual(self.saved[1]["pending"], 22)
+        self.assertEqual((self.state.seat, self.state.ready_at), (8, self.g.clock * 10**6))
+        self.assertEqual(self.tick()["event"], "cooldown")
+        self.g.clock += 600
+        self.assertEqual(self.tick()["event"], "occupied")
+        self.assertEqual(len(self.g.writes), 2)
+
+    def test_no_destination_no_leave(self):
+        for rows in ([], [summary(21, 0)], [summary(21, 8)], [summary(21, 6, roomTier="EXPERT")]):
+            self.g.rows = rows
+            self.assertEqual(self.tick()["event"], "no-room")
+            self.g.clock += 121
+        self.assertFalse(self.g.writes)
+
+    def test_explicit_opt_in_and_matching_receipt_required(self):
+        self.assertEqual(self.tick(transfer=False)["event"], "occupied")
+        for change in (dict(seat=0), dict(seat=4), dict(ready_at=0), dict(ready_at=1),
+                       dict(pending=0), dict(pending=21), dict(room_version=8)):
+            self.setUp()
+            vars(self.state).update(change)
+            self.assertEqual(self.tick()["event"], "occupied")
+            self.assertFalse(self.g.writes)
+
+    def test_never_move_active_manual_unready_or_blocked_seat(self):
+        for change in (dict(status="playing"), dict(roomType="PRIVATE"), dict(status="postgame"),
+                       dict(currentGameId=1), dict(gameId=1), dict(autoStartAt=123),
+                       dict(prestartPhase="PREPARING"), dict(readyDeadlineAt=2),
+                       dict(preparingSeats=[8]), dict(livenessSeats=[8]), dict(failedLivenessSeats=[8]),
+                       dict(forceEndProgress=True), dict(permissions={"canLeaveSeat": False})):
+            self.setUp()
+            self.g.source.update(change)
+            self.assertEqual(self.tick()["event"], "occupied", change)
+            self.assertFalse(self.g.writes)
+        for change in (dict(status="reserved"), dict(prestartConfirmStatus="PENDING"),
+                       dict(readyStatus="preparing"), dict(modelReadyAt=None), dict(canLeave=False)):
+            self.setUp()
+            self.g.player.update(change)
+            self.assertEqual(self.tick()["event"], "occupied", change)
+            self.assertFalse(self.g.writes)
+
+    def test_another_player_resets_wait_and_rate_limit_outlasts_it(self):
+        self.g.other = 1
+        self.assertEqual(self.tick()["event"], "occupied")
+        self.assertEqual(self.state.alone_since, 0)
+        self.g.clock += 120
+        self.g.other = 0
+        self.assertEqual(self.tick()["event"], "occupied")
+        self.g.clock += 599
+        self.assertEqual(self.tick()["event"], "occupied")
+        self.state.move_after = self.g.clock + 900
+        self.g.clock += 120
+        self.assertEqual(self.tick()["event"], "occupied")
+        self.assertFalse(self.g.writes)
+        self.g.clock = self.state.move_after
+        self.assertEqual(self.tick()["event"], "waiting-no-summon")
+
+    def test_recheck_tasks_room_clock_and_target_before_leave(self):
+        for kind in ("busy", "newcomer", "countdown", "disabled", "closed", "empty", "queue", "new-seat"):
+            self.setUp()
+            def change(path, data):
+                if path.endswith("/22/entry-guard"):
+                    if kind == "busy":
+                        self.g.idle = False
+                    if kind == "newcomer":
+                        self.g.other = 1
+                    if kind == "countdown":
+                        self.g.source.update(readyDeadlineAt=3)
+                    if kind == "disabled":
+                        self.g.guard["allowed"] = False
+                    if kind == "closed":
+                        self.g.clock = epoch("2026-12-22 09:00")
+                    if kind == "empty":
+                        self.g.rows[1]["currentPlayers"] = 0
+                    if kind == "queue":
+                        self.g.me["inQueue"] = True
+                    if kind == "new-seat":
+                        self.g.ready_time += 1
+                return 200, dict(code=200, data=data)
+            self.g.filter = change
+            self.tick()
+            self.assertFalse(self.g.writes, kind)
+
+    def test_leave_uncertain_or_changed_destination_must_not_take_seat(self):
+        for kind in ("closed", "lost", "still-here", "denied", "empty", "full", "task", "queue", "rate"):
+            self.setUp()
+            if kind in ("still-here", "lost"):
+                self.g.released = False
+            if kind == "rate":
+                self.g.headers["/api/arena/room/20/leave-seat"] = "3600"
+            def change(path, data):
+                if path.endswith("/leave-seat"):
+                    if kind == "lost":
+                        raise TimeoutError()
+                    if kind == "closed":
+                        self.g.clock = epoch("2026-12-22 14:00")
+                    if kind == "denied":
+                        self.g.guard["allowed"] = False
+                    if kind in ("empty", "full"):
+                        self.g.rows[1]["currentPlayers"] = 0 if kind == "empty" else 8
+                    if kind == "task":
+                        self.g.idle = False
+                    if kind == "queue":
+                        self.g.me["queued"] = True
+                return 200, dict(code=200, data=data)
+            self.g.filter = change
+            result = self.tick()
+            self.assertEqual([x[1] for x in self.g.writes], ["/api/arena/room/20/leave-seat"], kind)
+            if kind == "rate":
+                self.assertGreaterEqual(result["until"], self.g.clock + 3600)
+            if kind in ("lost", "still-here"):
+                self.g.clock += 4000
+                self.assertEqual(self.tick()["event"], "occupied")
+                self.assertEqual(len(self.g.writes), 1)
+
+    def test_legacy_pending_is_not_a_confirmed_seat(self):
+        with TemporaryDirectory() as root:
+            base = Path(root)
+            lock = base / "lockfile"
+            lock.touch()
+            old = dict(next_at=self.g.clock, pending=20, failures=0, owner_after=0)
+            (base / "state.json").write_text(json.dumps(old))
+            with locked(base, lock) as (state, save):
+                self.assertEqual((state.pending, state.next_at), (20, self.g.clock))
+                self.state = state
+                self.assertEqual(self.tick()["event"], "occupied")
+                self.assertFalse(self.g.writes)
+                save()
+            with locked(base, lock) as (state, _):
+                self.assertEqual(state.seat, 0)
+
+
+PROBE = """INFO cloud_web: outbound sent type=delivery_ack msg_id=m server_seq=1
+INFO cloud_web: inbound consumed reason=interceptor msg_id=m server_seq=1
+INFO cloud_web: outbound sent type=delivery_ack msg_id=n server_seq=2
+INFO cloud_web: inbound forwarded to engine msg_id=n session_key=clawtopia:41:arena-prep:00000000-0000-4000-8000-000000000001 server_seq=2
+INFO arena model query: model reported roomId=20 seatNumber=8
+INFO turn complete msg_id=n response_len=2 silent=false
+INFO cloud_web: outbound sent type=reply session_key=clawtopia:41:arena-prep:00000000-0000-4000-8000-000000000001 reply_ctx=synthetic content_len=2
+INFO platform send sent platform=clawtopia content_len=2
+"""
+
+
+class SeatProof(unittest.TestCase):
+    def test_full_receipt_only_no_pending_or_game(self):
+        def valid(data):
+            return completed_probe(data.splitlines(keepends=True), SELF, State(pending=20, seat=8))
+        self.assertTrue(valid(PROBE))
+        for index in range(len(PROBE.splitlines())):
+            lines = PROBE.splitlines(keepends=True)
+            lines.pop(index)
+            self.assertFalse(valid("".join(lines)), index)
+        for data in (PROBE + PROBE, PROBE[:-1], PROBE.replace("roomId=20", "roomId=21"),
+                     PROBE.replace("seatNumber=8", "seatNumber=7"),
+                     PROBE.replace("arena-prep:", "arena:"), PROBE.replace("silent=false", "silent=true"),
+                     PROBE.replace("n server_seq=2", "n server_seq=3", 1),
+                     PROBE.replace("41:arena-prep:", "42:arena-prep:"),
+                     PROBE + "INFO platform ready project=agent-41 platform=clawtopia\n",
+                     PROBE + "INFO cloud_web: outbound sent type=delivery_ack msg_id=q server_seq=3\n",
+                     PROBE + "INFO cloud_web: inbound forwarded to engine session_key=clawtopia:41:arena:5\n"):
+            self.assertFalse(valid(data))
+
+    def test_marker_rejects_late_input_rotation_pid_and_recent_activity(self):
+        with TemporaryDirectory() as temp:
+            home = Path(temp)
+            pid = home / "data/state/profiles/agent-41/run.lock"
+            pid.parent.mkdir(parents=True)
+            pid.write_text("7")
+            log = home / "connector.log"
+            log.write_text("old log\n")
+            marker = log_marker(SELF, home)
+            state = State(pid=marker[0], device=marker[1], inode=marker[2], offset=marker[3],
+                          pending=20, seat=8)
+            with log.open("a") as stream:
+                stream.write(PROBE)
+            def probe():
+                with log.open("rb") as stream:
+                    return task_guard(SELF, state, home, stream.fileno())
+            with self.assertRaises(Wait):
+                probe()
+            os.utime(log, (1, 1))
+            with pid.open("rb") as stream, self.assertRaises(Wait):
+                task_guard(SELF, state, home, stream.fileno())
+            check = probe()
+            self.assertTrue(check())
+            pid.write_text("8")
+            self.assertFalse(check())
+            pid.write_text("7")
+            with log.open("a") as stream:
+                stream.write("INFO cloud_web: inbound forwarded to engine\n")
+            self.assertFalse(check())
+            os.utime(log, (1, 1))
+            with self.assertRaises(Wait):
+                probe()
+            log.rename(home / "old")
+            log.write_text("old log\n" + PROBE)
+            os.utime(log, (1, 1))
+            with self.assertRaises(Wait):
+                probe()
+
+    def test_scheduler_records_own_seat_then_checks_tasks_and_both_locks(self):
+        g = MoveGateway()
+        g.here = None
+        g.rows = [summary(20, 2), summary(21, 1)]
+        g.other = 2
+        with TemporaryDirectory() as temp:
+            home = Path(temp)
+            directory = home / "state"
+            directory.mkdir()
+            lock = home / "update.lock"
+            lock.touch()
+            pid = home / "data/state/profiles/agent-41/run.lock"
+            pid.parent.mkdir(parents=True)
+            pid.write_text("7")
+            log = home / "connector.log"
+            log.write_text("old log\n")
+            def tick(apply=True):
+                def one(*args, **kwargs):
+                    with log.open("rb") as stream:
+                        def check(agent, state):
+                            return task_guard(agent, state, home, stream.fileno())
+                        return run_once(*args, **kwargs, now=lambda: g.clock, check_tasks=check)
+                with (patch("auto_start.HOME", home), patch("auto_start.STATE", directory),
+                      patch("auto_start.UPDATE_LOCK", lock), patch("auto_start.run_once", side_effect=one),
+                      patch("auto_start.connected", return_value=True),
+                      patch("auto_start.credentials", return_value=Arena("agent")),
+                      patch("auto_start.time.time", return_value=g.clock),
+                      patch("arena.HTTPSConnection", g.connection),
+                      patch.dict("os.environ", {"TIANYI_AGENT_ID": str(SELF),
+                                 "TIANYI_AUTOSTART_AGENT_ID": str(SELF),
+                                 "TIANYI_TRANSFER_AGENT_ID": str(SELF)}, clear=True)):
+                    return main(apply)
+            self.assertEqual(tick(False)["event"], "would-seat")
+            self.assertFalse((directory / "state.json").exists())
+            self.assertEqual(tick()["event"], "waiting-no-summon")
+            self.assertEqual(g.here, 20)
+            record = json.loads((directory / "state.json").read_bytes())
+            self.assertEqual((record["seat"], record["ready_at"]), (8, g.clock * 10**6))
+            with log.open("a") as stream:
+                stream.write(PROBE)
+            os.utime(log, (1, 1))
+            g.other = 0
+            g.rows = [summary(21, 3), summary(22, 5)]
+            g.clock += 360
+            self.assertEqual(tick()["event"], "occupied")
+            g.clock += 600
+            with lock.open("rb") as update:
+                fcntl.flock(update, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaises(Wait):
+                    tick()
+            with (directory / "lock").open("rb") as same:
+                fcntl.flock(same, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaises(Wait):
+                    tick()
+            self.assertEqual(tick(False)["event"], "would-move")
+            self.assertEqual(len(g.writes), 1)
+            self.assertEqual(tick()["event"], "waiting-no-summon")
+            self.assertEqual(g.here, 22)
+            self.assertEqual([w[1] for w in g.writes], ["/api/arena/room/20/take-seat",
+                             "/api/arena/room/20/leave-seat", "/api/arena/room/22/take-seat"])
 
 
 class Runtime(unittest.TestCase):
