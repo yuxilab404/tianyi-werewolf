@@ -4,6 +4,7 @@ import { eightSeats, standardEight, standardTwelve, twelveSeats } from '../core/
 import { citationTable } from '../core/citations.mjs';
 import { decide } from '../core/engine.mjs';
 import { readTable } from '../core/evidence.mjs';
+import { assessStance } from '../core/stance.mjs';
 import { suspicionBasis } from '../core/suspicion.mjs';
 
 const say = (seat, text, day = 1) => ({ type: 'speech', seat, text, day, round: 1 });
@@ -95,4 +96,36 @@ test('不请报查杀的人核对自己的查杀', () => {
   assert.equal(audit.plan.target, 7);
   assert.ok(!audit.plan.outreach.candidates.includes(1));
   assert.doesNotMatch(action.speech, /【争票】1号/);
+});
+
+test('首位没有依据时直说没有怀疑对象，并交代核对什么、票给什么人，有查验先报查验', () => {
+  const start = { speaking: speaking(order, 0), selfSeat: 3 };
+  for (const role of ['VILLAGER', 'WOLF']) {
+    const { action } = decide(view([], { ...start, role, privateInfo: { teammates: role === 'WOLF' ? [6] : [] } }));
+    assert.match(action.speech, /我现在没有怀疑对象，还没定票/);
+    assert.match(action.speech, /核对各人自报的身份有没有冲突.*说法对不上又讲不出理由的人，我会优先考虑投/);
+    assert.doesNotMatch(action.speech, /怀疑\d号|投\d号|关注\d号/);
+  }
+  const seer = decide(view([], { ...start, role: 'SEER', privateInfo: { checks: [{ day: 1, seat: 5, wolf: false }] } }));
+  assert.match(seer.action.speech, /我是预言家.*我第1晚验5号是好人/);
+});
+
+test('首位已有公开依据时照常点名', () => {
+  const events = [{ type: 'vote', seat: 6, target: 7, day: 1, round: 1 },
+    ...[1, 4, 5, 8].map(s => say(s, '我怀疑6号。')), say(6, '过。')];
+  const { action, audit } = decide(view(events, { day: 2, selfSeat: 3, speaking: speaking([3, 4, 5, 6, 7, 8, 1, 2], 0, 2) }));
+  assert.equal(audit.plan.firstSpeaker, true);
+  if (audit.plan.stance.suspicion) assert.match(action.speech, /我最怀疑\d号/);
+  else assert.match(action.speech, /我现在没有怀疑对象|之间比较/);
+});
+
+test('两三席并列时狼人也说范围，名单里有同伴就不说', () => {
+  const input = { selfSeat: 2, alive: eightSeats, role: 'WOLF', day: 1 };
+  const plan = { actionType: 'DAY_SPEAK', target: 4, self: 2, point: { kind: 'question' } };
+  const run = mates => assessStance({ ...input, counts: standardEight }, plan, { signals: [], ballots: [], events: [], claims: {} }, {
+    compare: () => [4, 5].map(target => ({ target, score: 1, own: 1, support: 0 })),
+    estimate: s => ({ wolf: mates.includes(s) ? 1 : 0 }), tied: () => true });
+  assert.deepEqual(run([7]).shortlist, [4, 5]);
+  assert.deepEqual(run([7]).fiction, { kind: 'shortlist', seats: [4, 5] });
+  assert.equal(run([5]).shortlist, undefined);
 });

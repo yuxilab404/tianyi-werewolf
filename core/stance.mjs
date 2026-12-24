@@ -131,9 +131,13 @@ function doubt(view, plan, evidence, commits) {
 
 // 并列首位只有两三席且明显高于其他人时，说清范围。全桌都分不开时不靠轮序凑名单。
 function shortlistFor(view, plan, ties, sources) {
+  if (!Object.hasOwn(sources, 'estimate')) return;
+  const wolf = isWolf(view.role);
   const list = [plan.target, ...ties].sort((a, b) => a - b);
-  if (list.length > 3 || !Object.hasOwn(sources, 'estimate')) return;
+  if (list.length > 3) return;
   const others = view.alive.filter(s => s !== view.selfSeat && !list.includes(s));
+  // 狼人知道底牌，不能拿狼面比较。名单里有同伴就不说范围。
+  if (wolf) return others.length && list.every(s => wolfStatus(sources.estimate(s)) !== true) ? list : undefined;
   const lowest = Math.min(...list.map(s => sources.estimate(s)?.wolf ?? 0));
   if (others.length && others.every(s => lowest > sources.estimate(s)?.wolf)) return list;
 }
@@ -182,7 +186,8 @@ export function assessStance(view, plan, evidence, sources = {}) {
       ...(basis && { basis }), condition };
   }
   if (stance.ties.length || plan.tied) {
-    const shortlist = !isWolf(view.role) && shortlistFor(view, plan, stance.ties, sources);
+    const shortlist = shortlistFor(view, plan, stance.ties, sources);
+    if (shortlist && isWolf(view.role)) stance.fiction = { kind: 'shortlist', seats: shortlist };
     if (shortlist) return { ...stance, shortlist, basis: ['他们的疑点差不多，我还分不出先后。', '疑点相近，还分不开。'] };
     return { ...stance, basis: ['现有信息不足以区分并列候选。', '候选暂时难分。'] };
   }

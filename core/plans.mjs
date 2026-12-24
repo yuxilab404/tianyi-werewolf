@@ -245,8 +245,11 @@ function publicFields(plan, limit, counts) {
       fields.当前判断 = ['我还没定票。', '待定'];
       if (point?.kind === 'opening' || limit === 1) fields.当前判断.push('过');
       if (plan.tied && !basis) fields.判断依据 = '现有信息不足以区分并列候选。';
-      if (point?.kind === 'opening') {
-        fields.行动计划 = ['现在还没有可核对的发言和票型。我会先看谁说不出怀疑对象，再对照各人的发言和投票。', '我会对照大家的发言和实际投票。'];
+      if (plan.firstSpeaker) {
+        // 首位没有依据就直说，再交代能核对的事和投票标准，不凑一个怀疑对象。
+        fields.当前判断.unshift('我现在没有怀疑对象，还没定票。');
+        fields.行动计划 = ['我会核对各人自报的身份有没有冲突，再对照大家的发言和实际投票。说法对不上又讲不出理由的人，我会优先考虑投。',
+          '我会对照大家的发言和实际投票。'];
       } else if (!plan.lastSpeaker) fields.行动计划 = '我会对照大家的发言和实际投票。';
       if (point?.kind === 'opening' && !plan.reports) fields.追问 = '请说出你最怀疑的对象和理由。';
     }
@@ -307,6 +310,7 @@ export function planSpeech(view, chosen, table, checks = [], change, sources = {
       checks.some(c => c.seat === target && c.wolf === true && c.day >= 1 && c.day <= day)) plan.checkedWolf = true;
   const opening = speaking && !plan.defense && !plan.reports &&
     !evidence.events.some(e => ['speech', 'vote', 'reveal'].includes(e.type));
+  if (opening || speaking && view.speaking?.spoken.length === 0) plan.firstSpeaker = true;
   if (opening) {
     plan.point = { kind: 'opening' };
     plan.alreadySpoke = false;
