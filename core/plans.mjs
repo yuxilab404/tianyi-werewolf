@@ -6,6 +6,7 @@ import { roleFields, addressAnswer } from './role-fields.mjs';
 import { reasonText, wolfStatus } from './commitments.mjs';
 import { citationTable } from './citations.mjs';
 import { questionsFor } from './questions.mjs';
+import { assessmentsFor } from './assessment.mjs';
 import { assessStance } from './stance.mjs';
 import { appealFor } from './appeal.mjs';
 import { continuityFor } from './continuity.mjs';
@@ -203,7 +204,8 @@ function publicFields(plan, limit, counts) {
   } else {
     const basis = target && target !== self && publicBasis(point, target, self);
     const focused = plan.checkedWolf || opposedBy(plan, target);
-    if (basis && !(plan.response?.actor === target && point.kind === plan.response.kind) &&
+    const answered = plan.assessments?.some(item => item.shared);
+    if (basis && !answered && !(plan.response?.actor === target && point.kind === plan.response.kind) &&
         !(plan.rivals && point.kind === 'rival')) fields.判断依据 = basis;
     if (last) {
       fields.行动计划 = target && target !== self && (basis || focused)
@@ -239,7 +241,9 @@ function publicFields(plan, limit, counts) {
       if (point?.kind === 'opening' && !plan.reports) fields.追问 = '请说出你最怀疑的对象和理由。';
     }
   }
-  if (plan.stance?.basis) fields.判断依据 = plan.stance.basis;
+  const shared = plan.assessments?.find(item => item.field === '判断依据');
+  if (shared) fields.判断依据 = shared.text;
+  else if (plan.stance?.basis && !plan.assessments?.some(item => item.shared)) fields.判断依据 = plan.stance.basis;
   if (plan.stance?.condition && plan.lean) fields.改票条件 = plan.stance.condition;
   else if (plan.stance?.condition) fields.跟进 = plan.stance.condition;
   if (plan.outreach?.appeal) fields.争票 = plan.outreach.appeal;
@@ -324,7 +328,11 @@ export function planSpeech(view, chosen, table, checks = [], change, sources = {
   if (!ballot) {
     plan.continuity = continuityFor(view, plan, evidence);
     if (plan.continuity.change) plan.correction = plan.continuity.change;
-    if (speaking && evidence.statements) plan.outreach = appealFor(view, plan, evidence, sources);
+    if (speaking && evidence.statements) {
+      const assessments = assessmentsFor(plan, evidence);
+      if (assessments.length) plan.assessments = assessments;
+      plan.outreach = appealFor(view, plan, evidence, sources);
+    }
   }
   return { ...plan, ...publicFields(plan, view.limits?.speech, view.counts) };
 }

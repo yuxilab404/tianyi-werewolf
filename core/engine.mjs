@@ -11,7 +11,7 @@ import { deliver } from './speech.mjs';
 
 const daytime = new Set(['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN']);
 
-export const versions = Object.freeze({ algorithmVersion: 'local-rules-22', strategyVersion: strategy.version });
+export const versions = Object.freeze({ algorithmVersion: 'local-rules-23', strategyVersion: strategy.version });
 export const twelveVersions = Object.freeze({ ...versions, strategyVersion: 'twelve-seat-v1' });
 
 // 替换函数仅用于受控的本地对照。任务解析、合法性、可见性和提交仍由同一条路径负责。
@@ -133,6 +133,7 @@ function answerDelivery(plan, selected) {
     const delivered = Boolean(kept && approved.variants.includes(kept.variant));
     const result = { id: q.id, actor: q.actor, eventIndex: q.eventIndex, topic, delivered };
     if (approved) result.field = approved.field;
+    if (delivered && approved.withheld) result.withheld = true;
     if (!delivered) result.reason = !approved ? 'not-approved' : kept ? 'variant' : 'omitted';
     return result;
   }));

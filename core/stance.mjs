@@ -45,7 +45,7 @@ function claimRefs(evidence, actors) {
 function conflict(negative, positive, name) {
   const subject = name(negative.target);
   return {
-    kind: 'conflict', refs: [negative.eventIndex, positive.eventIndex],
+    kind: 'conflict', reportTarget: negative.target, refs: [negative.eventIndex, positive.eventIndex],
     basis: [`${name(negative.actor)}报${subject}查杀，${name(positive.actor)}却报同一人金水，两种说法冲突。`,
       `${name(negative.actor)}报${subject}查杀，${name(positive.actor)}报${subject}金水。`],
     condition: ['若有人撤回报验，我会重新核对另一方的说法。', '撤回报验后再核对。'],
@@ -88,7 +88,7 @@ function verifiedPoint(plan, evidence, counts) {
   const good = other && signal('checkGood', target, other);
   const vote = other && signal('vote', target, other);
   if (good && vote) return {
-    kind: 'vote-against-report', refs: [good.eventIndex, vote.eventIndex],
+    kind: 'vote-against-report', reportTarget: other, refs: [good.eventIndex, vote.eventIndex],
     basis: [`${target}号报${name(other)}金水，又说要投${name(other)}，我想核对这两句话。`,
       `${target}号报${name(other)}金水，却说要投${name(other)}。`],
     condition: ['若能解释为什么要投自己的金水，我会重新考虑。', '解释清楚我再判断。'],
@@ -163,7 +163,8 @@ export function assessStance(view, plan, evidence, sources = {}) {
     const { kind, refs, basis, condition } = proof;
     const strength = plan.lean && kind !== 'conflict' ? 'lean' : 'attention';
     return { ...stance, topicSeat: target, strength, drivers: [...drivers, kind],
-      evidenceRefs: [...new Set(refs)], ...(basis && { basis }), condition };
+      evidenceRefs: [...new Set(refs)], ...(proof.reportTarget && { reportTarget: proof.reportTarget }),
+      ...(basis && { basis }), condition };
   }
   if (stance.ties.length || plan.tied) {
     return { ...stance, basis: ['现有信息不足以区分并列候选。', '候选暂时难分。'] };
