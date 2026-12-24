@@ -36,3 +36,4 @@
 | [0026](./0026-wolf-villager-claim.md) | 狼人对外沿用平民的身份说法 | 已采纳 |
 | [0027](./0027-only-games-block-update.md) | 只有对局和在途任务阻止换版 | 已采纳 |
 | [0028](./0028-settlement-ownership.md) | 按本席账本核对赛后局号与终局名单 | 已采纳 |
+| [0029](./0029-twelve-likelihood.md) | 用真实十二人局的合计计数估计身份 | 已采纳 |

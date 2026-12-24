@@ -15,6 +15,31 @@ const events = [
   { type: 'vote', day: 1, round: 1, seat: 9, target: 10 },
 ];
 
+// 按 ADR-0029 的计数逐项重写一遍似然，不引用被测模块，防止两边一起错。
+const T = 1.6;
+const rate = (hit, total) => (hit + 0.5) / (total + 1);
+// 只列本局面出现的五种声明：[未报, 报预, 报女, 认民, 报守]，末位为样本总数。
+const said = {
+  WOLF: [232, 8, 3, 49, 1, 294], WHITE_WOLF_KING: [97, 0, 0, 2, 0, 99], SEER: [2, 109, 0, 0, 0, 111],
+  WITCH: [43, 0, 69, 2, 0, 114], HUNTER: [62, 0, 0, 3, 0, 114], GUARD: [57, 0, 0, 12, 29, 98],
+  VILLAGER: [104, 0, 0, 306, 0, 410],
+};
+const claimRate = (role, i) => (said[role][i] + 0.5) / (said[role][5] + 3);
+function claimWeight(role, i) {
+  if (i === 0 || i === 3) return claimRate(role, i);
+  const average = Object.entries(counts).reduce((sum, [r, n]) => sum + n * claimRate(r, i), 0) / 12;
+  return 0.55 * claimRate(role, i) + 0.45 * average;
+}
+const choice = {
+  trust: { ww: rate(21, 148), wg: rate(71, 516), gw: rate(36, 451), gg: rate(158, 946) },
+  vote: { ww: rate(46, 411), wg: rate(204, 1391), gw: rate(278, 1387), gg: rate(304, 2697) },
+};
+function choiceWeight(layout, kind, actor, target) {
+  const pick = s => choice[kind][(wolf(layout[actor]) ? 'w' : 'g') + (wolf(layout[s]) ? 'w' : 'g')];
+  const all = seats.filter(s => s !== actor).reduce((sum, s) => sum + pick(s), 0);
+  return (pick(target) / all) ** 0.25;
+}
+
 // 独立计算一个合成局面的逐组合真值。固定五个位置以缩小穷举规模。
 const fixed = { 1: 'VILLAGER', 2: 'WOLF', 3: 'GUARD', 4: 'VILLAGER', 5: 'HUNTER' };
 const wolf = role => role === 'WOLF' || role === 'WHITE_WOLF_KING';
@@ -26,14 +51,13 @@ function bruteForce() {
   function fill(s) {
     if (s > seats.length) {
       // 只对应上面五段话和一张票。独立核对声明、真预报验、站边和实投。
-      let weight = layout[7] === 'VILLAGER' ? 2 : 1;
-      for (const [seat, role] of [[6, 'SEER'], [10, 'WITCH'], [11, 'GUARD']]) {
-        weight *= layout[seat] === role ? 8 : wolf(layout[seat]) ? 2 : 1;
-      }
-      if (layout[6] === 'SEER') weight *= wolf(layout[11]) ? 4 : 1 / 4;
-      if (wolf(layout[8]) && wolf(layout[6])) weight *= 2 ** (1 / 8);
-      if (wolf(layout[10])) weight *= 2 ** (wolf(layout[9]) ? -1 / 2 : 1 / 4);
-      worlds.push({ roles: { ...layout }, weight });
+      let weight = 1;
+      for (const [seat, claim] of [[6, 1], [7, 3], [8, 0], [10, 2], [11, 4]]) weight *= claimWeight(layout[seat], claim);
+      const hit = wolf(layout[11]);
+      if (layout[6] === 'SEER') weight *= hit ? rate(130, 130) : 1 - rate(130, 130);
+      else weight *= wolf(layout[6]) && !hit ? rate(7, 11) : 0.5;
+      weight *= choiceWeight(layout, 'trust', 8, 6) * choiceWeight(layout, 'vote', 9, 10);
+      worlds.push({ roles: { ...layout }, weight: weight ** T });
       return;
     }
     if (fixed[s]) return fill(s + 1);
