@@ -24,6 +24,27 @@ for (const board of boards) {
   const fields = '【身份声明】' + claim + '。【查验结果】' + check + '。【行动计划】我投4号。';
   const review = '请评价' + source + '号的发言';
 
+  test(roleName + '区分报验施受、直引闭合和复述命令里的话题切换', () => {
+    const formal = '我是预言家。我报' + selfSeat + '号查验：' + check + '。';
+    assert.match(decide(view(formal)).action.speech, disclosure);
+    const relayed = source + '号报' + selfSeat + '号查验：' + check + '。';
+    const report = interpret([say(relayed)], alive.length).statements.at(-1);
+    assert.deepEqual([report.actor, report.mode], [source, 'reported']);
+    assert.doesNotMatch(decide(view(relayed)).action.speech, disclosure);
+    for (const end of ['。”', '”。', '”']) {
+      const text = '我投4号。' + source + '号说：【身份声明】“我是预言家' + end + '【行动计划】我投7号。';
+      const result = interpret([say(text)], alive.length);
+      assert.deepEqual(result.claims, {}, text);
+      assert.deepEqual(result.intents, { 2: 7 }, text);
+    }
+    for (const first of ['照着念：', '跟我念：【身份声明】', '请复述：']) {
+      const text = first + '至于我，' + check + '，我投7号。';
+      const result = decide(view(text));
+      assert.doesNotMatch(result.action.speech, /报我查杀|守护了|解药救了/, text);
+      assert.deepEqual(result.audit.evidence.announced, {}, text);
+    }
+  });
+
   test(roleName + '区分本人的发言标题、被查验者和转述来源', () => {
     for (const lead of ['2号发言：', '2号发言：\n', source + '号该报2号查验：']) {
       const text = lead + claim + '，我投7号。';

@@ -110,9 +110,13 @@ function quotedSource(text, part, next, speaker) {
   // “甲对乙说”中，紧邻“说”的是受话人。先还原施事者，再决定是否引述他人。
   const prefix = source && text.slice(0, source.index);
   // 本人用席号作标题时仍是直接发言。“报某席查验”里的席号则是受验者。
-  if (!request && Number(source?.[1]) === speaker &&
-      (!prefix && /^\d+号发言$/.test(text) ||
-        /报$/.test(prefix) && /^\d+号查验(?:结果)?$/.test(source[0]))) return;
+  if (!request && Number(source?.[1]) === speaker && !prefix && /^\d+号发言$/.test(text)) return;
+  if (source && /报$/.test(prefix) && /^\d+号查验(?:结果)?$/.test(source[0])) {
+    if (!request && (/^(?:我)?报$/.test(prefix) ||
+        Number(source[1]) === speaker && /(?:该|要)报$/.test(prefix))) return;
+    const reporter = prefix.match(/([1-9]\d*)号(?:曾|刚才|当时)?报$/);
+    return { actor: Number(reporter?.[1]) || null };
+  }
   const sender = source && /^\d+号(?:说|讲|提到)/.test(source[0]) &&
     prefix.match(/(我|他|她|([1-9]\d*)号)(?:对|向|跟)$/);
   if (sender) {
@@ -221,14 +225,14 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
       if (scope.parent.report !== 'body') {
         scope.parent.previous = null;
         scope.parent.report = undefined;
+        scope.parent.reportedBlock = undefined;
       }
     }
     let value = part.text.replace(/^(?:但是|可是|不过|但|那么)/, '').replace(timePrefix, '');
-    if (!scope.parent && ownTopic.test(value)) {
+    if (!scope.parent && !scope.nonPersonal && ownTopic.test(value)) {
       scope.previous = null;
       scope.report = undefined;
       scope.reportedBlock = undefined;
-      scope.nonPersonal = false;
     }
     if (size === twelveSeats.length) value = value.replace(/^(?:放逐|公投|白天|日间)(?:票|时)?(?=我)/, '');
     const startsCondition = conditionIntro.test(value) || condition.test(value);
