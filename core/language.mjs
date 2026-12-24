@@ -266,7 +266,7 @@ const speechNoun = /(?:原话|原句|话|发言|说法|意思|报验|查验结�
 const relay = /复述|转述|引用|模仿|模拟/u;
 const quoteCue = text => quotation.test(text) && !/失实|误解|不准确|不成立/u.test(text);
 
-function attribution(part, speaker, continuation, next) {
+function attribution(part, speaker, continuation, next, roles) {
   const { text } = part;
   if (part.colon || part.question || /[吗呢吧]$|是否|是不是/u.test(text)) return;
   const pointer = retrospective.exec(text);
@@ -295,7 +295,12 @@ function attribution(part, speaker, continuation, next) {
     return;
   }
   const sender = owner.replace(speechVerb, '');
-  const actor = speechActor(senderOf(sender), speaker);
+  const subject = senderOf(sender);
+  const actor = speechActor(subject, speaker);
+  // “的话”也可以结束条件从句。没有回指时，须能找到说话人或引述动作，才据此撤销前文。
+  if (!pointer && !continuation && !origin && !part.end && next && predicate.endsWith('的话') &&
+      sender === owner && actor === 'unknown' && !roles.has(subject) &&
+      !/(?:号|人|位|玩家|牌手|队友|对手|警长|本人)$/u.test(subject)) return;
   if (!origin && actor === 'unknown' && phrase === predicate && sender === owner) return;
   // 明确否认他人来源保留已有依据。来源不清的引文不能授权公开。
   const confirms = actor === 'self' ? !negative : actor === 'other' && negative;
@@ -323,7 +328,7 @@ function citationFrames(parts, roles, speaker) {
       block = [];
     }
     const demo = affirmativeCue(part, illustration.exec(text));
-    const source = attribution(part, speaker, continuation, next);
+    const source = attribution(part, speaker, continuation, next, roles);
     if (source && (block.length || part.end || !next)) {
       if (source.exclude) {
         // “那句”只指最后一句。“以上”可以跨栏目、句号和插入的提问。

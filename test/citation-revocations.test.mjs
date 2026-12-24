@@ -44,6 +44,18 @@ test('同一席先后给同一目标报两种结果，任一顺序均停用，�
   }
 });
 
+test('没有说话人和回指的条件从句不撤回前一句身份，明确引语仍限制公开依据', () => {
+  for (const [counts, seat] of [[standardEight, 1], [standardTwelve, 11]]) {
+    const claims = tail => shown([say('我是平民。' + tail, seat)], counts).claims;
+    for (const tail of ['是当选的话，先看票型。', '是算站边的话，我会问清理由。', '是直接放逐的话，先听他说明。']) {
+      assert.deepEqual(claims(tail), { [seat]: 'VILLAGER' }, tail);
+    }
+    for (const tail of ['是2号说的话，再听一次。', '是他的话，你听清楚。', '是另一个人的话，听仔细。', '这是上一位的话。']) {
+      assert.deepEqual(claims(tail), {}, tail);
+    }
+  }
+});
+
 test('十二人警上的查杀在白天否认后不能触发守卫和猎人披露，保留其他席位和目标', () => {
   const first = say('我验十一号是狼。我验9号是好人。', 1, { sheriff: true });
   const events = [first, say('我验11号是好人。', 2), say('１１号不是我的查杀。')];
