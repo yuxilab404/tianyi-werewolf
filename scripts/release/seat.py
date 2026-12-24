@@ -133,13 +133,21 @@ def no_occupancy(data):
             and data.get('activeRoomName', '') == '')
 
 
-def guard_matches(data, room):
-    return all(key not in data or (type(data[key]) is type(room.get(key)) and data[key] == room.get(key))
-               for key in ('roomId', 'ruleCode', 'maxPlayers', 'entryFee', 'roomTier'))
+def guard_matches(data, *rooms):
+    # 档位可能只随列表下发。各来源只补充缺失值，不能覆盖另一处明确给出的属性。
+    for key in ('roomId', 'ruleCode', 'maxPlayers', 'entryFee', 'roomTier'):
+        values = [room[key] for room in rooms if key in room]
+        if key in data:
+            if not values:
+                return False
+            values.append(data[key])
+        if any(type(v) is not type(values[0]) or v != values[0] for v in values[1:]):
+            return False
+    return True
 
 
-def clear_guard(data, room):
-    return (guard_matches(data, room) and no_occupancy(data)
+def clear_guard(data, *rooms):
+    return (guard_matches(data, *rooms) and no_occupancy(data)
             and data.get('allowed') is True and data.get('requiresLeaveCurrent') is False
             and data.get('reasonCode') == '' and all(k in data for k in
                 ('activeRoomId', 'activeRoomOwner', 'activeEpoch', 'activeRoomName')))
@@ -267,7 +275,7 @@ class Lobby(Arena):
             return None
         guard = self.request(f'arena/room/{target}/entry-guard')
         if (busy(guard) or 'activeRoomId' not in guard
-                or not guard_matches(guard, details.get(target) or rows[target])):
+                or not guard_matches(guard, rows.get(target, {}), details.get(target, {}))):
             return None
         if guard['activeRoomId'] is not None:
             active = number(guard['activeRoomId'])
@@ -292,7 +300,7 @@ class Lobby(Arena):
             # 已有座位时 entry-guard 也可能返回空房号，空房号本身不足以排除隐藏占用。
             if me.get('isInRoom') is False or guard.get('isInRoom') is False:
                 return ('unseated',) if no_occupancy(me) and no_occupancy(guard) else None
-            if not no_occupancy(me) or not clear_guard(guard, rows[target]):
+            if not no_occupancy(me) or not clear_guard(guard, rows[target], details.get(target, {})):
                 return None
             return self.released(agent, hint, last_game, rows, details, later)
         return mine if waiting(self.detail(mine[0]), agent) == mine else None

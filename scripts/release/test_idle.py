@@ -519,6 +519,27 @@ class IdleTest(unittest.TestCase):
                     with self.subTest(seated=seated, change=change), patch.dict(self.guard, change):
                         self.assertIsNone(self.player.idle())
 
+    def test_list_can_supply_tier_omitted_from_detail_but_must_not_conflict(self):
+        self.write_log(READY)
+        self.details[12].update(roomTier='BEGINNER', entryFee=70)
+        self.guard.update(roomId=12, roomTier='BEGINNER', entryFee=70)
+
+        def get(path):
+            data = self.get(path)
+            if path == 'arena/room/12':
+                del data['roomTier']
+            return data
+
+        self.client.return_value = get
+        self.assertEqual(self.player.idle().location[:2], (12, 1))
+        with patch.dict(self.guard, roomTier='OTHER'):
+            self.assertIsNone(self.player.idle())
+        # 即使详情与入场检查相同，也不能覆盖列表里的不同费用或档位。
+        self.client.return_value = lambda path: (
+            dict(self.get(path), entryFee=80) if path == 'arena/room/12' else self.get(path))
+        with patch.dict(self.guard, entryFee=80):
+            self.assertIsNone(self.player.idle())
+
     def test_hidden_room_recheck_keeps_first_guard_occupancy_signal(self):
         self.write_log(READY)
         self.details[12] = room(players=[], currentPlayers=0)
