@@ -63,7 +63,7 @@ function checkResult({ camps, roles }, rows) {
 function twelveStage(view, name) {
   if (name === 'SHERIFF_JOIN') return [1, 0];
   if (name === 'SHERIFF_ORDER') return [6, 0];
-  const sheriff = name.startsWith('SHERIFF_') || view.windowKey?.startsWith('sheriff-');
+  const sheriff = name.startsWith('SHERIFF_') || Boolean(view.windowKey?.startsWith('sheriff-'));
   const base = (sheriff ? 2 : 7) + (view.round === 2 ? 2 : 0);
   if (name === 'SHERIFF_VOTE' || name === 'DAY_VOTE') return [base + 1, 0];
   if (name.endsWith('_SPEAK') || name === 'WOLF_KING') {

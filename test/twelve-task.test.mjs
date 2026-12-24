@@ -245,6 +245,10 @@ test('白天发言只合并同轮完整顺位，同日警上发言不算白天�
     `- 当天发言顺序：${pending}；当天已发言：4号；当天尚未发言：${pending}。`;
   const history = election + '\n' + campaign + '\n### 第1天白天公开发言原文\n- 第1天 4号公开发言原文：“我再讲一点。”';
   assert.deepEqual(read(guard, '第1天白天发言', say, { board, history }).speaking.spoken, [4]);
+  const remaining = board.replace('第2位发言', '第1位发言');
+  assert.deepEqual(read(guard, '第1天白天发言', say, { board: remaining, history }).speaking?.spoken, [4]);
+  const full = remaining.replace('当天发言顺序：', '当天发言顺序：4号、');
+  assert.equal(read(guard, '第1天白天发言', say, { board: full, history }).speaking, undefined);
   assert.equal(read(guard, '第1天白天发言', say, { board: board.replace('已发言：4号', '已发言：8号'), history }).speaking, undefined);
 });
 

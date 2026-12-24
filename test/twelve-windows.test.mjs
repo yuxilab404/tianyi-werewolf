@@ -87,6 +87,21 @@ test('同一发言进度不能同时生成白狼王独立询问和本人发言',
   }
 });
 
+test('独立询问后有新发言才轮到白狼王，随后可继续接收其他席位的自爆窗口', t => {
+  const { send, rows } = session(t, king);
+  const ask = history => turn(king, '第1天白狼王自爆判断窗口',
+    { WOLF_KING_PASS: [], WOLF_KING_EXPLODE: [1, 12] },
+    { history, board: '- 此刻处于普通白天发言阶段，可以发动自爆。\n- 可带走目标：1号、12号。' });
+  assert.equal(send(ask('')).actionType, 'WOLF_KING_PASS');
+  const history = '### 第1天白天公开发言原文\n- 第1天 4号公开发言原文：“我想先问清楚。”';
+  const speak = turn(king, '第1天白天发言', { DAY_SPEAK: [], WOLF_KING_EXPLODE: [1, 12] }, { history });
+  assert.equal(send(speak).actionType, 'DAY_SPEAK');
+  assert.equal(send(speak), null);
+  assert.throws(() => send(ask(history)), /STALE_TASK/);
+  assert.equal(send(ask(history + '\n- 第1天 11号公开发言原文：“这轮再听一下。”')).actionType, 'WOLF_KING_PASS');
+  assert.equal(rows().length, 4);
+});
+
 test('同一死亡窗口的警徽可纠错，身份恢复不能修改开局', t => {
   const { send, rows } = session(t, guard);
   send(turn(guard, '第1天警长归票定向', { SHERIFF_ORDER: [] }, { history: elected }));

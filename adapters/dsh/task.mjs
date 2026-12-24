@@ -42,12 +42,15 @@ function speakingOrder(board, view, speakers) {
   let [order, spoken, pending] = match.slice(1).map(s => optionalSeats(s, twelve ? twelveSeats : seats));
   if (!order || !spoken || !pending) return;
   // 十二人局的第一列有时只列剩余队列。先核对顺序，再让核心检查三份名单与发言记录。
-  if (twelve && order.length === pending.length && order.every((s, i) => s === pending[i])) {
+  const remaining = twelve && order.length === pending.length && order.every((s, i) => s === pending[i]);
+  if (remaining) {
     order = [...spoken, ...pending];
   }
   if (speakers.length) {
     const current = `- 当前发言座位：${view.selfSeat}号。`;
-    if (speakers[0][0] !== current && speakers[0][0] !== current + `你是当天第${spoken.length + 1}位发言。`) return;
+    // 仅列剩余队列时，当前席位也可能按该队列重新编号为第一位。
+    if (speakers[0][0] !== current && speakers[0][0] !== current + `你是当天第${spoken.length + 1}位发言。` &&
+        !(remaining && speakers[0][0] === current + '你是当天第1位发言。')) return;
   }
   return confirmedSpeaking({ ...view, speaking: {
     day: view.day, round: view.round, channel: 'day', order, spoken, pending, source: 'board', complete: true,

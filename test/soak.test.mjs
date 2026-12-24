@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
+import { soakGame } from '../evaluation/soak-games.mjs';
 import { verifySoak } from '../evaluation/verify-soak.mjs';
 
 test('短时合成回放完成牌局并跨进程恢复去重记录', () => {
@@ -22,6 +23,69 @@ test('短时合成回放完成牌局并跨进程恢复去重记录', () => {
   assert.equal(summary.actionTypes.POSTGAME_REVIEW_SPEAK, 2);
   assert.equal(summary.duplicates, summary.actions);
   assert(summary.workerPeakRssMiB > 0 && summary.parentPeakRssMiB > 0);
+});
+
+test('双板型轮换保留原八人五角色、席位和种子序列', () => {
+  const config = { mixed: true, seed: 0xffffffff };
+  for (let i = 0; i < 10; i++) {
+    assert.deepEqual(soakGame(config, 2 * i), {
+      seats: 8, seed: (config.seed + i) >>> 0, selfSeat: 1 + i % 8,
+      role: ['WOLF', 'SEER', 'WITCH', 'HUNTER', 'VILLAGER'][i % 5],
+    });
+    assert.deepEqual(soakGame(config, 2 * i + 1), { seats: 12, selfSeat: 12, role: 'GUARD' });
+  }
+});
+
+test('跨板型短测覆盖同库隔离、子进程崩断、重投去重、按批清理及日志完整性', () => {
+  const result = spawnSync(process.execPath, ['scripts/soak.mjs', '--mixed', '--seconds', '0.001',
+    '--interval-seconds', '0', '--progress-seconds', '0.001', '--batch-games', '2'],
+    { encoding: 'utf8', timeout: 30000 });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  const rows = result.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+  const report = verifySoak(rows);
+  assert.equal(report.games, 2);
+  assert.equal(report.restarts, 2);
+  assert.equal(report.isolationChecks, 1);
+  assert.equal(report.duplicates, report.actions);
+  assert.equal(report.batchCleanups, 1);
+  assert.equal(report.checkpoints, 2);
+  assert.equal(report.boards[8].games, 1);
+  assert.equal(report.boards[12].games, 1);
+  assert.equal(report.boards[12].actionTypes.POSTGAME_REVIEW_SPEAK, 2);
+  assert.equal(report.boards[12].actionTypes.DAY_SPEAK, 4);
+  const [start, eight, twelve, end] = rows;
+  assert.deepEqual(eight.lastGame, { seats: 8, seed: 127, selfSeat: 1, role: 'WOLF' });
+  assert.deepEqual(twelve.lastGame, { seats: 12, selfSeat: 12, role: 'GUARD' });
+  assert.throws(() => verifySoak([start, { ...eight, type: 'summary', status: 'passed', batchCleanups: 1 }]), /双板型/);
+  assert.throws(() => verifySoak([start, { ...end, boards: undefined }]), /双板型/);
+  assert.throws(() => verifySoak([start, { ...end, isolationChecks: 0 }]), /隔离/);
+  assert.throws(() => verifySoak([start, { ...end, batchCleanups: 0 }]), /清理/);
+  assert.throws(() => verifySoak([start, { ...end, roles: { WOLF: 1, SEER: 1 } }]), /轮换/);
+  assert.throws(() => verifySoak([start, { ...twelve, lastGame: eight.lastGame }, end]), /局序/);
+  assert.throws(() => verifySoak([{ ...start, config: { ...start.config, mixed: 'true' } }, end]), /配置/);
+  const wrong = structuredClone(end);
+  wrong.boards[12].games++;
+  assert.throws(() => verifySoak([start, wrong]), /轮换/);
+  // 保持动作数、重投数、跨板合计都正确，将关键窗口换成另一类合法动作。
+  const types = end.boards[12].actionTypes;
+  for (const key of Object.keys(types).filter(k => k.startsWith('SHERIFF_') || k.startsWith('GUARD_') ||
+    k.startsWith('DAY_') || k === 'POSTGAME_REVIEW_SPEAK')) {
+    const changed = structuredClone(end);
+    const other = key === 'DAY_SPEAK' ? 'GUARD_ACT' : 'DAY_SPEAK';
+    for (const counts of [changed.actionTypes, changed.boards[12].actionTypes]) {
+      counts[other] = (counts[other] ?? 0) + counts[key];
+      delete counts[key];
+    }
+    assert.throws(() => verifySoak([start, changed]), key);
+  }
+  const shifted = structuredClone(end);
+  const guard = types.GUARD_ACT ? 'GUARD_ACT' : 'GUARD_PASS';
+  shifted.boards[8].actionTypes[guard] = 1;
+  shifted.boards[12].actionTypes[guard]--;
+  assert.throws(() => verifySoak([start, shifted]), /非法动作/);
+  const mismatched = structuredClone(end);
+  mismatched.boards[8].actionTypes.WOLF_KILL++;
+  assert.throws(() => verifySoak([start, mismatched]), /分项之和/);
 });
 
 function run() {
