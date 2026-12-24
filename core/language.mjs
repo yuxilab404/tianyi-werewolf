@@ -37,8 +37,10 @@ function fragments(text, size, sheriff) {
     if (piece.startsWith('【') && piece.endsWith('】') &&
         !(size === twelveSeats.length && ballotTopic(piece))) {
       if (!quotes.length) {
-        // 栏目紧跟在引述提示之后时，沿用提示中的说话人。
+        // 栏目间沿用外层语境。紧邻闭引号时，最后一片正文仍在引号内。
+        const from = scope;
         if (field || !last || last.end) scope = {};
+        if (last) last.fieldBoundary = { from, to: scope };
         field = piece.slice(1, -1);
       }
     } else if (piece === quotes.at(-1)?.end) {
@@ -52,7 +54,11 @@ function fragments(text, size, sheriff) {
         // 换行先分开席号。是否结束引述要等到识别出说话人和正文才能确定。
         if (piece === '\n' && !(size === twelveSeats.length && last.colon)) last.lineEnd = true;
         if (/[:：]/.test(piece)) last.colon = true;
-        if (/[。！!？?；;]/.test(piece)) last.end = true;
+        if (/[。！!？?；;]/.test(piece)) {
+          last.end = true;
+          // 闭引号外的句末也结束外层转述，内引号中的句末只管内层。
+          if (!scope.parent && last.scope !== scope) scope = {};
+        }
       }
     } else if (!/^[”’」』]$/.test(piece)) {
       let start = offset + piece.length - piece.trimStart().length;
@@ -90,6 +96,52 @@ const instruction = /照着念|照着说|跟我念|跟我说|请你?(?:回答|�
 const indirect = /^(?:上轮|上一轮|昨天|刚才|我没(?:有)?说|(?:你|他|她|有人|别人)(?:表示|说过?|提到))$/;
 const address = /^(?:各位|大家|你们|你|[1-9]\d*号)$/;
 
+// 评价请求的宾语可以引出原话。只认紧邻发言名词或转述动词的来源，不把句首被问席当来源。
+const speechSource = /(?:([1-9]\d*)号|他|她|有人|别人)(?:刚才|之前|昨天)?(?:(?:说|讲|提到)(?:过)?的?|(?:(?:说|讲)的|的)?(?:这|那)?(?:段|句)?(?:发言|原话|话|陈述|说法|报验|查验)(?:结果)?)(?:是|如下)?$/;
+const evaluation = /(?:^|你们?|请|麻烦)(?:怎么看|如何看待|评价|点评)(?=.)/;
+const ownTopic = /^(?:至于|说到|轮到|回到)我(?:自己|本人)?$/;
+
+function quotedSource(text, part, next, speaker) {
+  if (part.end || !next) return;
+  const request = evaluation.test(text);
+  if (!part.colon && !part.lineEnd && !request) return;
+  const source = text.match(speechSource);
+  if (!source && !request) return;
+  // “甲对乙说”中，紧邻“说”的是受话人。先还原施事者，再决定是否引述他人。
+  const prefix = source && text.slice(0, source.index);
+  // 本人用席号作标题时仍是直接发言。“报某席查验”里的席号则是受验者。
+  if (!request && Number(source?.[1]) === speaker && !prefix && /^\d+号发言$/.test(text)) return;
+  if (source && /报$/.test(prefix) && /^\d+号查验(?:结果)?$/.test(source[0])) {
+    if (!request && (/^(?:我)?报$/.test(prefix) ||
+        Number(source[1]) === speaker && /(?:该|要)报$/.test(prefix))) return;
+    const reporter = prefix.match(/([1-9]\d*)号(?:曾|刚才|当时)?报$/);
+    return { actor: Number(reporter?.[1]) || null };
+  }
+  const sender = source && /^\d+号(?:说|讲|提到)/.test(source[0]) &&
+    prefix.match(/(我|他|她|([1-9]\d*)号)(?:对|向|跟)$/);
+  if (sender) {
+    if (sender[1] === '我' && !request) return;
+    return { actor: Number(sender[2]) || null };
+  }
+  // 只提到席号、并列来源或省略主语时，不能把随后的第一人称断言归给任一席。
+  if (!source?.[1] || /\d号?[、和与及跟]$/.test(prefix)) return { actor: null };
+  return { actor: +source[1] };
+}
+
+// 引文可连续包含多个栏目。未完句的条件约束下一栏，来源还可覆盖整份带栏目的引文。
+function carrySource({ scope, fieldBoundary }, introduction) {
+  if (!fieldBoundary) return;
+  const { from, to } = fieldBoundary;
+  if (from.pendingCondition) to.pendingCondition = true;
+  const framing = from.report ? { actor: from.previous } : from.nonPersonal ? { actor: null } : undefined;
+  const origin = (from === scope ? introduction : undefined) ?? from.reportedBlock ?? framing;
+  if (!origin) return;
+  to.reportedBlock = origin;
+  to.previous = origin.actor;
+  to.report = origin.actor !== null ? 'lead' : undefined;
+  to.nonPersonal = origin.actor === null;
+}
+
 function attribute(text, speaker, scope, roles) {
   const report = text.match(/^(?:我听|听|据)?([1-9]\d*)号?(?:上一轮|昨天|刚才|第(?:[一二三四五六七八九十]+|\d+)天)?(?:说过|说|表示|声称|自称|提到|建议|认为|觉得|报过)(.*)$/);
   if (report) {
@@ -99,7 +151,7 @@ function attribute(text, speaker, scope, roles) {
   const other = text.match(/^([1-9]\d*)号?((?:怀疑|相信|认定|倾向|想投|要投|投|跳|验|给|认|改投|要出|自爆).*)$/);
   if (other) return { actor: +other[1], body: other[2], reported: true };
   const previous = scope.previous;
-  if (previous && (scope.introducing || !text.startsWith('我') && !rejection.test(text))) {
+  if (previous && (scope.report || !text.startsWith('我') && !rejection.test(text))) {
     return { actor: previous, body: text, reported: true };
   }
   if (scope.parent) return { actor: scope.quotedActor ?? null, body: text, reported: !!scope.quotedActor };
@@ -169,23 +221,35 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
     const { field, scope } = part;
     if (scope.parent && !Object.hasOwn(scope, 'quotedActor')) {
       scope.quotedActor = scope.parent.previous ?? scope.parent.quotedActor;
-      scope.parent.previous = null;
-      scope.parent.introducing = false;
+      // 紧接引导语的引号包住整段直引。已进入转述正文时，内引号不消费外层来源。
+      if (scope.parent.report !== 'body') {
+        scope.parent.previous = null;
+        scope.parent.report = undefined;
+        scope.parent.reportedBlock = undefined;
+      }
     }
     let value = part.text.replace(/^(?:但是|可是|不过|但|那么)/, '').replace(timePrefix, '');
+    if (!scope.parent && !scope.nonPersonal && ownTopic.test(value)) {
+      scope.previous = null;
+      scope.report = undefined;
+      scope.reportedBlock = undefined;
+    }
     if (size === twelveSeats.length) value = value.replace(/^(?:放逐|公投|白天|日间)(?:票|时)?(?=我)/, '');
     const startsCondition = conditionIntro.test(value) || condition.test(value);
     if (startsCondition) scope.reference = Number(value.match(/(?<!\d)([1-9]\d*)(?!\d)/)?.[1]) || scope.reference;
     const main = value
       .replace(conditionIntro, '')
       .replace(/^[1-9]\d*号?(?:再不|还不|不|没|再没)解释(?:的话)?/, '');
-    const { actor, body, reported } = attribute(main, speaker, scope, roles);
+    const next = parts[i + 1];
+    const source = quotedSource(main, part, next, speaker);
+    const { actor, body, reported } = source?.actor
+      ? { actor: source.actor, body: '', reported: true }
+      : attribute(main, speaker, scope, roles);
     const { kind, target = null, role, scope: subject, leaning } =
       classify(body, scope.reference ?? null, actor, field, roles, part.ballot);
-    const next = parts[i + 1];
-    const lead = instruction.test(value) || indirect.test(value);
+    const lead = instruction.test(value) || indirect.test(value) || source?.actor === null && !next.scope.parent;
     const introducing = reported && !body;
-    if (part.lineEnd && !introducing && !lead) part.end = true;
+    if (part.lineEnd && !introducing && !lead && !(part.colon && startsCondition)) part.end = true;
     const conditional = scope.pendingCondition || startsCondition || field === '改票条件'
       || (kind === 'vote' && !part.end && next?.scope === scope && conditionIntro.test(next.text));
     scope.nonPersonal ||= lead;
@@ -212,17 +276,12 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
     if (target) scope.reference = target;
     scope.previous = reported && !part.end ? actor : null;
     scope.pendingCondition = conditional && !part.end;
+    scope.report = scope.previous && (scope.report || introducing) ? (introducing ? 'lead' : 'body') : undefined;
+    const introduction = part.end ? undefined : introducing ? { actor } : lead ? { actor: null } : undefined;
     if (part.end) scope.nonPersonal = false;
-    // 无正文的引导语延续到下一片。另起栏目时也只传递归属，不继承上一栏的结论。
-    scope.introducing = !!scope.previous && (scope.introducing || introducing);
-    if (introducing && scope.previous && next) {
-      const continuation = next.scope.parent ?? next.scope;
-      if (!scope.parent && continuation !== scope) {
-        continuation.previous = actor;
-        continuation.introducing = true;
-      }
-      continue;
-    }
+    carrySource(part, introduction);
+    if (part.end) scope.reportedBlock = undefined;
+    if (introducing && scope.previous && next) continue;
     const statement = { day, eventIndex, speaker, actor, target, kind, mode, source: part.source };
     if (part.ballot && (vote || kind === 'pastVote')) statement.ballot = part.ballot;
     if (reported && denial.test(body) && !['reject', 'withdraw', 'unknown'].includes(kind)) statement.negated = true;
