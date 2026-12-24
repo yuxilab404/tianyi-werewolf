@@ -7,10 +7,11 @@ import { performance } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { soakGame } from '../evaluation/soak-games.mjs';
+import { twelveTable } from '../evaluation/twelve-table.mjs';
 import { table } from '../evaluation/table.mjs';
 
 const filename = fileURLToPath(import.meta.url);
-const roles = ['WOLF', 'SEER', 'WITCH', 'HUNTER', 'VILLAGER'];
 const maxRssMiB = () => Math.round(process.resourceUsage().maxRSS / 1024);
 
 // 独立进程加载真实的本地插件逻辑。渠道只传合成任务与动作，不经过网络。
@@ -75,31 +76,46 @@ function configuration() {
     'progress-seconds': { type: 'string', default: '60' },
     'batch-games': { type: 'string', default: '10' },
     seed: { type: 'string', default: '127' },
+    mixed: { type: 'boolean' },
     help: { type: 'boolean' },
   } });
   if (values.help) {
-    console.log('node scripts/soak.mjs [--seconds 10] [--interval-seconds 3] [--progress-seconds 60] [--batch-games 10] [--seed 127]');
+    console.log('node scripts/soak.mjs [--mixed] [--seconds 10] [--interval-seconds 3] [--progress-seconds 60] [--batch-games 10] [--seed 127]');
     return null;
   }
-  const config = Object.fromEntries(Object.entries(values).map(([name, v]) => [name, Number(v)]));
+  const { mixed, ...numbers } = values;
+  const config = Object.fromEntries(Object.entries(numbers).map(([name, v]) => [name, Number(v)]));
   for (const key of ['seconds', 'progress-seconds', 'interval-seconds'])
     assert(Number.isFinite(config[key]) && config[key] >= 0 && (key === 'interval-seconds' || config[key] > 0), `无效参数 --${key}`);
   assert(Number.isSafeInteger(config['batch-games']) && config['batch-games'] > 0, '无效参数 --batch-games');
   assert(Number.isSafeInteger(config.seed) && config.seed >= 0 && config.seed <= 0xffffffff, '无效参数 --seed');
+  if (mixed) config.mixed = true;
   return config;
+}
+
+async function checkLedger(directory, expected) {
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(join(directory, 'decisions.sqlite'), { readOnly: true });
+  try {
+    const rows = db.prepare('SELECT COUNT(*) AS actions FROM decisions GROUP BY session ORDER BY MIN(id)').all();
+    assert.deepEqual(rows.map(row => row.actions), expected, 'SQLite 会话数或各局动作数不符');
+  } finally {
+    db.close();
+  }
 }
 
 async function run(config) {
   const started = performance.now();
   const report = { games: 0, actions: 0, duplicates: 0, restarts: 0, isolationChecks: 0,
     batchCleanups: 0, workerPeakRssMiB: 0, maxActionMs: 0, errors: 0, roles: {}, actionTypes: {} };
+  if (config.mixed) report.boards = { 8: { games: 0, actionTypes: {} }, 12: { games: 0, actionTypes: {} } };
   const elapsed = () => (performance.now() - started) / 1000;
   const emit = (type, extra = {}) => console.log(JSON.stringify({ type, elapsedSeconds: +elapsed().toFixed(3),
     ...report, parentPeakRssMiB: maxRssMiB(), ...extra }));
   let directory;
   let current;
   let previousPrompt;
-  let batchGames = 0;
+  const batchActions = [];
   let stopSignal;
   let gameOptions;
   let nextProgress = config['progress-seconds'];
@@ -111,11 +127,15 @@ async function run(config) {
     await stopWorker(current);
     current = null;
     if (directory) {
-      rmSync(directory, { recursive: true, force: true });
-      directory = null;
-      batchGames = 0;
-      previousPrompt = null;
-      report.batchCleanups++;
+      try {
+        if (config.mixed && batchActions.length) await checkLedger(directory, batchActions);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+        directory = null;
+        batchActions.length = 0;
+        previousPrompt = null;
+        report.batchCleanups++;
+      }
     }
   }
 
@@ -140,8 +160,7 @@ async function run(config) {
         directory = mkdtempSync(join(tmpdir(), 'tianyi-soak-'));
         current = startWorker(directory);
       }
-      gameOptions = { seed: (config.seed + report.games) >>> 0, selfSeat: 1 + report.games % 8,
-        role: roles[report.games % roles.length] };
+      gameOptions = soakGame(config, report.games);
       const sessionId = `synthetic-${report.games}`;
       // 上一局保存的任务在同一数据库的新会话中不得借用旧身份信息。
       if (previousPrompt) {
@@ -150,7 +169,8 @@ async function run(config) {
         report.isolationChecks++;
       }
 
-      const match = table(gameOptions);
+      const match = gameOptions.seats === 12 ? twelveTable() : table(gameOptions);
+      const board = report.boards?.[gameOptions.seats];
       let step = match.next();
       let actionCount = 0;
       while (!step.done) {
@@ -171,23 +191,31 @@ async function run(config) {
         report.actions++;
         const type = reply.action.actionType;
         report.actionTypes[type] = (report.actionTypes[type] ?? 0) + 1;
+        if (board) board.actionTypes[type] = (board.actionTypes[type] ?? 0) + 1;
         actionCount++;
       }
       assert.equal(step.value.summary.accepted, actionCount);
       assert.equal(step.value.summary.reviews, 2);
+      const { seats, selfSeat, role } = step.value.summary;
+      assert.deepEqual({ seats, selfSeat, role }, {
+        seats: gameOptions.seats ?? 8, selfSeat: gameOptions.selfSeat, role: gameOptions.role,
+      }, '裁判的板型、席位或身份与轮换计划不符');
+      if (board) board.games++;
       report.games++;
       report.roles[gameOptions.role] = (report.roles[gameOptions.role] ?? 0) + 1;
-      batchGames++;
-      if (batchGames >= config['batch-games']) await cleanup();
+      batchActions.push(actionCount);
+      if (batchActions.length >= config['batch-games']) await cleanup();
       if (elapsed() >= nextProgress) {
         emit('progress', { lastGame: gameOptions });
         nextProgress = elapsed() + config['progress-seconds'];
       }
+      // 短测也要完成一次双板切换，首对之间省去等待。
+      if (config.mixed && report.games === 1) continue;
       if (!stopSignal && elapsed() < config.seconds) {
         const seconds = Math.min(config['interval-seconds'], config.seconds - elapsed());
         if (seconds > 0) await sleep(seconds * 1000);
       }
-    } while (!stopSignal && elapsed() < config.seconds);
+    } while (!stopSignal && (elapsed() < config.seconds || config.mixed && report.games < 2));
   } catch (error) {
     report.errors++;
     failure = error.message;

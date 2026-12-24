@@ -88,13 +88,15 @@ TIANYI_SEMANTIC_FILE="$PRIVATE/cnn12.json" TIANYI_SEMANTIC_SHA256="$CNN_SHA" \
 
 ## 核验长测
 
-把一次运行的标准输出单独保存为 UTF-8 JSONL，保留开头、所有进度和结束记录。下面示范十秒短测。验收一天时将两行中的 `10` 都换成 `86400`。
+把一次运行的标准输出单独保存为 UTF-8 JSONL，保留开头、所有进度和结束记录。下面示范十秒双板型短测。验收一天时将两行中的 `10` 都换成 `86400`。
 
 ```bash
 mkdir -p .local
-node scripts/soak.mjs --seconds 10 --interval-seconds 1 --progress-seconds 5 > .local/soak.jsonl
+node scripts/soak.mjs --mixed --seconds 10 --interval-seconds 1 --progress-seconds 5 > .local/soak.jsonl
 node scripts/verify-soak.mjs .local/soak.jsonl 10
 ```
+
+默认只跑八人。`--mixed` 交替使用八人裁判和[十二人守卫裁判](twelve-table.mjs)，至少完成各一局。八人独立轮换角色、席位和种子。十二人固定 12 号守卫，核对四夜守护、警长竞选、四轮白天发言与放逐、两轮赛后。每局首次局内动作后重建子进程并重投。同批换板时先用新会话重投上一局任务，核对拒绝原因，清理前再核对每个会话的 SQLite 行数。要验证同库隔离，`--batch-games` 至少设为 2。
 
 [核验器](verify-soak.mjs)检查计划与实际时长、分项计数、轮换、恢复、去重、跨局隔离、分批清理和最终状态。第二个参数为最少秒数，省略时只按日志里的计划时长检查。`longestGapSeconds` 是相邻记录的最大时间差。结束记录缺失、异常中断或拼接两段运行时，命令以非零状态退出。分段补跑另行统计重复种子，不能充作连续运行。
 
