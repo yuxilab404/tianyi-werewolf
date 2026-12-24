@@ -71,6 +71,10 @@ jobs:
         run: python scripts/linux/probe.py "$RUNNER_TEMP/ty" --game --reconnect --prep-wait 14 --bundle dist/release.tar
       - name: 十二人单席警选、夜间技能、重连与赛后
         run: python scripts/linux/probe.py "$RUNNER_TEMP/ty" --game --twelve --reconnect --prep-wait 14 --bundle dist/release.tar
+      - name: 双板型合成权重同载与逐局核验
+        run: |
+          python -B test/test_linux_twelve.py
+          python -B test/twelve_models_loopback.py "$RUNNER_TEMP/ty" dist/release.tar --prep-wait 14
       - name: 保存已验收制品
         id: upload
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'yuxilab404/tianyi-werewolf'
