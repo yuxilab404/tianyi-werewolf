@@ -8,6 +8,7 @@ import { createEnsemble, formats } from '../../core/ensemble.mjs';
 import { createClassifier } from '../../core/cnn.mjs';
 import { createSequence } from '../../core/sequence.mjs';
 import { splitClaims } from '../../core/split-claims.mjs';
+import { remapSeats } from '../../core/seat-remap.mjs';
 import { createDecider, decide, versions, twelveVersions } from '../../core/engine.mjs';
 
 const eightRules = Object.freeze({ versions, decide });
@@ -77,8 +78,7 @@ export function loadClassifier(env, size) {
   }, 'INVALID_SEMANTIC_MODEL');
 }
 
-function loadEight(env) {
-  const model = loadClassifier(env, eightSeats.length);
+function loadEight(env, model) {
   const { TIANYI_PAIR_FILE: file, TIANYI_PAIR_SHA256: sha } = env;
   if (file !== undefined || sha !== undefined) {
     if (!model || typeof file !== 'string' || !isAbsolute(file) ||
@@ -97,10 +97,18 @@ function loadEight(env) {
   return Object.freeze({ versions: selected, decide: createDecider({ ...selected, classify }) });
 }
 
-function loadTwelve(env) {
+// 没有十二人专用权重时，借用八人组合模型换席号来听。只对实测过的第三版开放，其余版本仍走规则。
+function borrowEight(model) {
+  if (!model?.semanticVersion.startsWith('seat-ensemble-v3:')) return twelveRules;
+  const selected = Object.freeze({ ...twelveVersions, semanticVersion: 'seat-remap-v1:' + model.semanticVersion });
+  return Object.freeze({ versions: selected,
+    decide: createDecider({ ...selected, classify: remember(remapSeats(model.classify)) }) });
+}
+
+function loadTwelve(env, model) {
   const { TIANYI_TWELVE_CNN_FILE: cnn, TIANYI_TWELVE_CNN_SHA256: a,
     TIANYI_TWELVE_SEQUENCE_FILE: sequence, TIANYI_TWELVE_SEQUENCE_SHA256: b } = env;
-  if ([cnn, a, sequence, b].every(v => v === undefined)) return twelveRules;
+  if ([cnn, a, sequence, b].every(v => v === undefined)) return borrowEight(model);
   if (![cnn, sequence].every(v => typeof v === 'string' && isAbsolute(v)) ||
       ![a, b].every(v => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v))) throw new Error('TWELVE_CONFIG');
   const load = (file, sha, format, create) => readVerified(file, sha, 8 * 1024 * 1024, data => {
@@ -114,7 +122,9 @@ function loadTwelve(env) {
 }
 
 export function loadPlayer(env) {
-  const eight = loadEight(env);
-  const twelve = loadTwelve(env);
+  // 两种板型共用同一份八人权重，不重复占内存。
+  const model = loadClassifier(env, eightSeats.length);
+  const eight = loadEight(env, model);
+  const twelve = loadTwelve(env, model);
   return eight === eightRules && twelve === twelveRules ? rules : select(eight, twelve);
 }

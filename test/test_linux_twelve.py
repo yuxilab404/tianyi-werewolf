@@ -104,7 +104,7 @@ class SemanticProbe(unittest.TestCase):
                 self.select({**config, key: ''}, '--twelve', '--twelve-semantic')
             with self.subTest(key=key), self.assertRaisesRegex(ProbeError, '^invalid local model configuration$'):
                 self.select({**config, key: 'malformed'}, '--twelve', '--twelve-semantic')
-        for flags in [('--semantic', '--twelve'), ('--twelve-semantic',), ('--twelve-semantic', '--twelve', '--pairs')]:
+        for flags in [('--twelve-semantic',), ('--twelve-semantic', '--twelve', '--pairs')]:
             with self.subTest(flags=flags), patch('sys.stderr', io.StringIO()), self.assertRaises(SystemExit):
                 self.select(config, *flags)
 

@@ -315,7 +315,10 @@ def semantic_summary(game, env):
     records = [json.loads(row[2]) for row in rows]
     version = records[0]['versions'].get('semanticVersion') if records else None
     if game.twelve:
-        expected = 'twelve-split-v1:' + env['TIANYI_TWELVE_CNN_SHA256'] + ':' + env['TIANYI_TWELVE_SEQUENCE_SHA256']
+        # 没有专用权重时，十二人借用八人第三版组合。
+        expected = ('twelve-split-v1:' + env['TIANYI_TWELVE_CNN_SHA256'] + ':' + env['TIANYI_TWELVE_SEQUENCE_SHA256']
+                    if 'TIANYI_TWELVE_CNN_SHA256' in env else
+                    'seat-remap-v1:seat-ensemble-v3:' + env['TIANYI_SEMANTIC_SHA256'])
         require(version == expected, 'unexpected twelve-seat semantic model')
     else:
         require(version in {f"{kind}:{env['TIANYI_SEMANTIC_SHA256']}"
@@ -369,8 +372,6 @@ def parse_args(argv=None):
     if args.semantic or args.twelve_semantic:
         if not args.game:
             parser.error('speech models require --game')
-        if args.twelve and not args.twelve_semantic:
-            parser.error('twelve-seat model check requires --twelve-semantic')
         if not args.twelve and not args.semantic:
             parser.error('eight-seat model check requires --semantic')
     if args.reconnect and not args.game:
