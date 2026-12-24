@@ -237,3 +237,91 @@ test('明确否认本人的引语收回同一主张，假设、转述和其他�
   assert.deepEqual(shown([hit, say('我没有说过“我验8号是狼”。我验8号是好人。')])
     .signals.map(s => s.kind), ['checkGood']);
 });
+
+for (const { counts, role, selfSeat, name } of [
+  { counts: standardEight, role: 'WITCH', selfSeat: 8, name: '女巫' },
+  { counts: standardTwelve, role: 'GUARD', selfSeat: 12, name: '守卫' },
+]) {
+  const check = '我验' + selfSeat + '号是狼';
+  const claim = '我是' + name;
+  const run = text => decide(view([say(text)], counts, role, selfSeat));
+
+  test(name + '的身份和技能不会因前置设例或后置引文而公开', () => {
+    for (const shape of [
+      line => '假定我是预言家，' + line + '。',
+      line => '我做个假设：' + line + '。',
+      line => '这只是一个例子，' + line + '。',
+      line => '我只是打个比方，' + line + '。',
+      line => '我先听。只是假设，' + line + '。',
+      line => '我举个例子，' + line + '。',
+      line => '比如说：\n' + line + '。',
+      line => '我从来没说，' + line + '。',
+      line => line + '。这是2号的原话。',
+      line => line + '。这是2号的原话',
+      line => line + '。这不是我说的。',
+      line => line + '。你信吗？以上是2号的原话。',
+      line => line + '。这是2号的原话，我不认同。',
+      line => '假定“我是预言家”，' + line + '。',
+      line => '有人这样说：【身份声明】我是预言家。【查验结果】' + line + '。',
+      line => '假如我是预言家，我是预言家。' + line + '。',
+      line => line + '，以上都是2号说的。',
+      line => line + '。刚才只是在复述2号的发言。',
+      line => line + '。这只是个假设。',
+      line => '【身份声明】我是预言家。【查验结果】' + line + '。【当前判断】以上是2号的原话。',
+    ]) {
+      for (const statement of [claim, '我是预言家，' + check]) {
+        const text = shape(statement);
+        const { action, audit } = run(text);
+        assert.equal(audit.plan.identity, undefined, text);
+        assert.doesNotMatch(action.speech, /女巫|救了|解药|守卫|守护|报我查杀|对跳/, text);
+      }
+    }
+    // 只管公开引用，保留理解层读到的候选和原始输入。
+    const result = run('假定我是预言家，' + check + '。');
+    assert.ok(result.audit.evidence.signals.some(s => s.kind === 'checkWolf' && s.target === selfSeat));
+    const events = [say('假定我是预言家，' + check + '。')];
+    const original = readTable(view(events, counts, role, selfSeat));
+    const snapshot = structuredClone(original);
+    citationTable(original, counts);
+    assert.deepEqual(original, snapshot);
+  });
+
+  test(name + '核对后续撤回，归属存疑不能让已失效的查杀重新生效', () => {
+    const hit = check + '。';
+    const withdraw = '我撤回对' + selfSeat + '号的查杀。';
+    for (const ending of ['我澄清：' + withdraw, '别做假设。' + withdraw, '刚才只是个假设。' + withdraw,
+      '我强调：我从没说过“' + hit + '”']) {
+      concealed(view([say(hit), say(ending)], counts, role, selfSeat));
+      concealed(view([say(hit + ending)], counts, role, selfSeat));
+    }
+    const revised = run(hit + '我更正：我验' + selfSeat + '号是好人。');
+    assert.deepEqual(revised.audit.evidence.signals.map(s => s.kind), ['checkGood']);
+    assert.equal(revised.audit.plan.identity, undefined);
+    assert.doesNotMatch(revised.action.speech, /女巫|守卫|查杀|用药|守护/);
+    for (const quote of ['2号说：“' + withdraw + '”', '假设' + withdraw + '你信吗？']) {
+      assert.equal(decide(view([say(hit), say(quote)], counts, role, selfSeat)).audit.plan.identity, role);
+    }
+  });
+
+  test(name + '按说话人和陈述边界恢复直接表态', () => {
+    const direct = '我是预言家，' + check + '。';
+    for (const line of [direct, '我对2号说：' + direct, direct + '这是我说的。', '我明确声明：' + direct,
+      '2号的假设不成立。' + direct, '1号发言：' + direct, '假定我是平民，你信吗？' + direct,
+      '比如说：“我投5号。”至于我，' + direct, '他原话是：“我不投5号。”' + direct, '我是平民。这是2号的原话。' + direct,
+      '我报' + selfSeat + '号查验：' + check + '。']) {
+      assert.equal(run(line).audit.plan.identity, role, line);
+    }
+  });
+}
+
+test('后置来源同时约束引文中的身份、放逐票、立场和改票指控', () => {
+  const source = say('我是预言家。我投3号，我怀疑5号。以上是2号的原话。');
+  const proof = citationTable(readTable({ ...view([source, vote(1, 4)]), day: 2 }), standardEight);
+  assert.deepEqual(proof.claims, {});
+  assert.deepEqual(proof.signals, []);
+  assert.equal(proof.ballots[0].promised, null);
+  const own = shown([say('我是预言家。这是2号的原话。我投3号，我怀疑5号。')]);
+  assert.deepEqual(own.announced, { 1: 3 });
+  assert.deepEqual(own.signals.map(s => s.kind), ['suspect']);
+  assert.ok(own.statements.some(s => s.kind === 'vote' && s.mode === 'direct' && s.target === 3));
+});

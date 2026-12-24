@@ -57,7 +57,10 @@ function fragments(text, size, sheriff) {
         if (/[。！!？?；;]/.test(piece)) {
           last.end = true;
           // 闭引号外的句末也结束外层转述，内引号中的句末只管内层。
-          if (!scope.parent && last.scope !== scope) scope = {};
+          if (!scope.parent && last.scope !== scope) {
+            last.outerEnd = true;
+            scope = {};
+          }
         }
       }
     } else if (!/^[”’」』]$/.test(piece)) {
@@ -213,9 +216,68 @@ function classify(body, reference, actor, field, roles, ballot) {
   return { kind: 'unknown', target: who ? +who : null };
 }
 
+// 引语既可能先交代来源，也可能在说完几个栏目后才给出来源。只给举证用的分句标注作用域。
+// 冒号只拆分句子。说话人可以用“我澄清：”撤销查杀，也可以用它重申本人判断。
+const illustration = /假定|假设|假使|设想|想象|试想|换位想|比如|例如|示例|例子|举例|打个比方|模仿|模拟|推演/u;
+const quotation = /原话|原句|(?:说|讲)过?的(?!是)|复述|转述|引用|来自\d+号|(?:他|她|别人|某人|有人|\d+号)的(?:话|意思|说法|发言|报验)/u;
+const retrospective = /^(?:这|那|此|刚才|前面|上面|以上|上述|上文|刚刚|前一|说的是)/u;
+const deniedSpeech = /^(?:我)?(?:并)?(?:(?:从来?)?没(?:有)?|从未|不曾)(?:这么|这样)?(?:说|讲|表示|声称|承诺|提到|表述)过?$/u;
+const ownSpeech = /^(?:我|本人)(?:(?:对|向|跟)(?:你|他|她|\d+号))?(?:说|讲|表述)过?$/u;
+const otherVoice = /(?:他|她|有人|别人|某人|\d+号|这样|这么|让我|口气)(?:刚才|昨天|也|会|想|曾经|曾|才|还|这样|这么)*(?:说|讲|表述)过?$/u;
+
+function citationFrames(parts, roles, speaker) {
+  let block = [];
+  let example = false;
+  let introduced = false;
+  for (const [i, part] of parts.entries()) {
+    if (part.scope.parent) {
+      if (part.outerEnd) introduced = false;
+      continue;
+    }
+    const next = parts[i + 1];
+    const text = part.text;
+    if (ownTopic.test(text)) {
+      example = false;
+      introduced = false;
+      block = [];
+    }
+    const demo = illustration.test(text) && !/(?:别|不用|不要|无需|不必|没|没有)(?:做|作)?(?:假|举|设|模|推)|不成立/u.test(text);
+    const pointer = retrospective.test(text) || /^我(?:刚才|只|在)/u.test(text) && (part.end || !next);
+    const confirmed = /(?<!不|非)是我(?:自己|本人)?(?:(?:说|讲)的|的原话)$/u.test(text);
+    const quote = quotation.test(text) && !confirmed && !/失实|误解|不准确|不成立/u.test(text);
+    if (pointer && (demo || quote) && !part.question && !part.colon && (block.length || part.end)) {
+      // 问句可以结束前面的假设，同时也可以是“以上原话”所指的一部分。
+      for (const prior of block) prior.framed = true;
+      block = [];
+      part.framed = true;
+      example = false;
+      introduced = false;
+      continue;
+    }
+    if (demo || /^(?:我)?(?:如果|假如|要是|倘若|若)(?:$|我(?:是|说|讲))/u.test(text)) example = true;
+    const linked = deniedSpeech.test(text) || otherVoice.test(text) && !ownSpeech.test(text) ||
+      quote && (part.colon || /(?:是|如下|原话|说的|一句|念|一下|转述|复述)$/u.test(part.source)) || part.colon && /说话|复读/u.test(text);
+    if (linked && !part.end && !next?.scope.parent) introduced = true;
+    // 转述里的身份和下一句查验常属同一份报验，栏目和换行都不单独改变说话人。
+    const extendsReport = (example || introduced) && part.end &&
+      classify(text, null, speaker, part.field, roles, part.ballot).kind === 'claim';
+    if (example || introduced) part.framed = true;
+    block.push(part);
+    if (part.end && !part.fieldBoundary && !extendsReport) {
+      introduced = false;
+      if (!demo) example = false;
+    }
+    if (part.question) {
+      example = false;
+      introduced = false;
+    }
+  }
+}
+
 function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eventIndex, size, inspect) {
   const roles = claimRoles(size).includes('GUARD') ? guardRoles : basicRoles;
   const parts = fragments(text, size, sheriff);
+  if (inspect) citationFrames(parts, roles, speaker);
   const statements = [];
   for (const [i, part] of parts.entries()) {
     const { field, scope } = part;
@@ -250,7 +312,7 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
     const { kind, target = null, role, scope: subject, leaning } =
       classify(body, scope.reference ?? null, actor, field, roles, part.ballot);
     // 否认说过某句话时，后接的内容属于被否认的引文。只在核对公开依据时收紧范围。
-    const deniedQuote = inspect && /^(?:我)?(?:并)?(?:没(?:有)?|从未|不曾)(?:说|讲|表示|声称|承诺|提到)过?$/.test(value);
+    const deniedQuote = inspect && deniedSpeech.test(value);
     const lead = instruction.test(value) || indirect.test(value) || deniedQuote || source?.actor === null && !next.scope.parent;
     const introducing = reported && !body;
     if (part.lineEnd && !introducing && !lead && !(part.colon && startsCondition)) part.end = true;
@@ -281,13 +343,17 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
     else if (kind === 'claim' && field !== '身份声明' && !/^(?:我|跳|认|底牌|身份|[1-9]\d*号)/.test(main)) mode = 'uncertain';
 
     // 公开引用核对时复用完整分句、票种、归属和否定作用域。原始识别输出不增加字段。
-    if (inspect && !(introducing && !part.end && next)) inspect({
-      ...(part.disavowed && !conditional && !reported && !part.question && !denial.test(body) &&
-        (actor === speaker || actor == null) && { mention: { kind, target, role, denied: true } }),
-      body, ballot: part.ballot, actor, kind, mode, target, tentative, role, scope: subject,
-      personal: actor === speaker && !reported && !conditional && !scope.parent && !scope.nonPersonal &&
-        !directed && !part.question && field !== '追问' && field !== '争票'
-    });
+    if (inspect && !(introducing && !part.end && next)) {
+      const personal = actor === speaker && !reported && !conditional && !scope.parent && !scope.nonPersonal &&
+        !directed && !part.question && field !== '追问' && field !== '争票';
+      inspect({
+        ...(part.disavowed && !conditional && !reported && !part.question && !denial.test(body) &&
+          (actor === speaker || actor == null) && { mention: { kind, target, role, denied: true } }),
+        body, ballot: part.ballot, actor, kind, mode, target, tentative, role, scope: subject,
+        personal: personal && !part.framed,
+        ...(personal && part.framed && { revokeOnly: true }),
+      });
+    }
     if (target) scope.reference = target;
     scope.previous = reported && !part.end ? actor : null;
     scope.pendingCondition = conditional && !part.end;
@@ -314,7 +380,7 @@ export function citationClauses(event, size) {
   const clauses = [];
   const roles = claimRoles(size).includes('GUARD') ? guardRoles : basicRoles;
   parseSpeech(event, 0, size, c => {
-    if (c.personal && (c.kind === 'unknown' || c.kind === 'vote' && c.mode === 'uncertain')) {
+    if ((c.personal || c.revokeOnly) && (c.kind === 'unknown' || c.kind === 'vote' && c.mode === 'uncertain')) {
       c.mention = citationMention(c.body, c.actor, roles);
     }
     clauses.push(c);
