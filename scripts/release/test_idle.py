@@ -130,7 +130,8 @@ class IdleTest(unittest.TestCase):
         return self.room
 
     def test_sitting_in_a_room_is_not_a_game(self):
-        for change in (dict(), dict(currentPlayers=8), dict(prestartPhase='READY', autoStartAt=1),
+        full = [dict(agentId=41 + i, seatNumber=i) for i in range(1, 9)]
+        for change in (dict(), dict(currentPlayers=8, players=full), dict(prestartPhase='READY', autoStartAt=1),
                        dict(readyDeadlineAt=1), dict(preparingSeats=[1]), dict(players=[], currentPlayers=0)):
             with self.subTest(change=change):
                 self.room = room(**change)
@@ -157,6 +158,24 @@ class IdleTest(unittest.TestCase):
                 self.assertIn('开局', self.player.reason)
         # 同一房间换了别人在打，与本席无关。
         self.room = room(status='playing', gameId=456, players=[dict(agentId=41, seatNumber=1)])
+        self.assertIsNotNone(self.player.idle())
+
+    def test_unconfirmed_roster_is_not_proof_of_idle(self):
+        seats = [dict(agentId=100 + n, seatNumber=n) for n in range(1, 13)]
+        present = [dict(agentId=42, seatNumber=1), *seats[1:]]
+        for change in (dict(players=[]), dict(players=[], currentPlayers=0), dict(roomId=13),
+                       dict(players=seats[:-1]),
+                       dict(players=seats[:-1] + [dict(agentId=101, seatNumber=12)]),
+                       dict(players=seats[:-1] + [dict(agentId=600, seatNumber=1)]),
+                       dict(players=seats[:-1] + [dict(agentId=600, seatNumber=13)]),
+                       dict(status='', players=present), dict(status='unknown', players=present)):
+            with self.subTest(change=change):
+                self.room = room(**({'maxPlayers': 12, 'currentPlayers': 12, 'status': 'playing',
+                                    'players': seats} | change))
+                self.assertIsNone(self.player.idle())
+        self.room = room(maxPlayers=12, currentPlayers=12, status='waiting', players=present)
+        self.assertIsNotNone(self.player.idle())
+        self.room = room(maxPlayers=12, currentPlayers=12, status='playing', players=seats)
         self.assertIsNotNone(self.player.idle())
 
     def test_missing_room_is_not_a_game_but_other_errors_wait(self):

@@ -124,15 +124,19 @@ class Arena:
         return rows
 
     def detail(self, room_id):
-        room = self.request(f"arena/room/{room_id}")
-        require(isinstance(room, dict) and number(room.get("roomId")) == room_id)
-        players = room.get("players")
-        require(isinstance(players, list) and count(room) == len(players), "rooms-changed")
-        ids = {number(p.get("agentId")) for p in players if isinstance(p, dict)}
-        seats = {number(p.get("seatNumber")) for p in players if isinstance(p, dict)}
-        require(len(ids) == len(seats) == len(players) and
-                all(seat <= room["maxPlayers"] for seat in seats))
-        return room
+        return checked_detail(room_id, self.request(f"arena/room/{room_id}"))
+
+
+def checked_detail(room_id, room):
+    """入座和换版按相同条件确认房间与在座名单。"""
+    require(isinstance(room, dict) and number(room.get("roomId")) == room_id)
+    players = room.get("players")
+    require(isinstance(players, list) and count(room) == len(players), "rooms-changed")
+    ids = {number(p.get("agentId")) for p in players if isinstance(p, dict)}
+    seats = {number(p.get("seatNumber")) for p in players if isinstance(p, dict)}
+    require(len(ids) == len(seats) == len(players) and
+            all(seat <= number(room["maxPlayers"]) for seat in seats))
+    return room
 
 
 def count(room):
