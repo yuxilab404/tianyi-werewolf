@@ -2,20 +2,21 @@
 const names = { SEER: '预言家', WITCH: '女巫', VILLAGER: '平民', HUNTER: '猎人', GUARD: '守卫' };
 
 function checks({ reports, report }, space) {
-  if (!report) return ['目前没有可报告的查验结果。', '暂无查验'];
+  if (!report) return ['目前没有可报告的查验结果。', '暂无查验'].map(text => ({ text, included: [], dated: false }));
   const result = c => c.seat + '号' + (c.wolf ? '查杀' : '金水');
+  const variant = (text, included = reports, dated = false) => ({ text, included, dated });
   const choices = [
-    reports.map(c => `我第${c.day}晚验${c.seat}号是${c.wolf ? '狼' : '好人'}。`).join(''),
-    reports.map(c => `第${c.day}晚验${result(c)}。`).join(''),
+    variant(reports.map(c => `我第${c.day}晚验${c.seat}号是${c.wolf ? '狼' : '好人'}。`).join(''), reports, true),
+    variant(reports.map(c => `第${c.day}晚验${result(c)}。`).join(''), reports, true),
   ];
   // 仅当省去标签与称呼后仍无法交代全部夜次，才允许省略时间。
-  if (choices.at(-1).length <= space) return choices;
-  choices.push(reports.map(result).join('。'));
+  if (choices.at(-1).text.length <= space) return choices;
+  choices.push(variant(reports.map(result).join('。')));
   // 先保全部结果，再保最新结果和承诺对象。标签不能挤掉本来放得下的查验。
-  if (choices.at(-1).length > space) {
+  if (choices.at(-1).text.length > space) {
     const recent = reports.at(-1);
-    if (recent !== report) choices.push([report, recent].map(result).join('。'));
-    if (choices.at(-1).length > space) choices.push(result(report));
+    if (recent !== report) choices.push(variant([report, recent].map(result).join('。'), [report, recent]));
+    if (choices.at(-1).text.length > space) choices.push(variant(result(report), [report]));
   }
   return choices;
 }
@@ -27,7 +28,7 @@ function medicines(potions) {
   return [used + warning, used, potions.map(p => `${p.day}晚${p.kind === 'save' ? '救' : '毒'}${p.seat}号`).join('、')];
 }
 
-function respond({ rivalRole, rivals, challenges, contrary }) {
+function respond({ rivalRole, rivals, challenges, contrary, assessments }) {
   const parts = [];
   if (rivals) {
     const role = names[rivalRole];
@@ -35,7 +36,9 @@ function respond({ rivalRole, rivals, challenges, contrary }) {
   }
   if (contrary) {
     const { actor, target, kind } = contrary;
-    parts.push(`${actor}号报${target}号${kind === 'checkWolf' ? '查杀' : '金水'}，与我的查验冲突。`);
+    const conflict = assessments?.find(a => a.field === '回应质疑');
+    if (conflict) parts.push(conflict.text[0]);
+    else parts.push(`${actor}号报${target}号${kind === 'checkWolf' ? '查杀' : '金水'}，与我的查验冲突。`);
   }
   for (const kind of new Set(challenges?.map(issue => issue.kind))) {
     const by = challenges.filter(issue => issue.kind === kind).map(issue => issue.actor + '号').join('、');
@@ -53,12 +56,41 @@ function respond({ rivalRole, rivals, challenges, contrary }) {
 const address = actors => '回应' + [...new Set(actors)].join('号、') + '号';
 const options = field => Array.isArray(field) ? field : [field];
 
+// 多人问同一件事时合答。每个版本保留若干完整的答复及对应题号，裁短时整项取舍。
+function combineAssessments(items, limit) {
+  const groups = new Map();
+  for (const item of items) {
+    if (item.field) continue;
+    const key = item.text[0];
+    if (!groups.has(key)) groups.set(key, { text: item.text, actors: new Set(), ids: [] });
+    const group = groups.get(key);
+    group.actors.add(item.actor);
+    group.ids.push(item.id);
+  }
+  const choices = [];
+  const ids = new Set();
+  let full = '', short = '', plain = '';
+  for (const group of groups.values()) {
+    const prefix = address(group.actors) + '，';
+    full += prefix + group.text[0];
+    short += prefix + group.text.at(-1);
+    plain += group.text.at(-1);
+    for (const id of group.ids) ids.add(id);
+    if ([...plain].length > limit && choices.length) break;
+    for (const text of [plain, short, full]) choices.push({ text, ids: new Set(ids) });
+  }
+  return choices.reverse();
+}
+
 export function addressAnswer(plan, fields, required, limit) {
   const questions = plan.questions ?? [];
   const asks = topic => questions.filter(q => q.topics.includes(topic));
   const answers = [];
   const recipients = new Map();
-  const note = (q, topic, field) => answers.push({ id: q.id, actor: q.actor, topic, field });
+  const note = (q, topic, field) => {
+    const withheld = topic === 'checks' && !plan.report || topic === 'identity' && !plan.identity;
+    answers.push({ id: q.id, actor: q.actor, topic, field, ...(withheld && { withheld: true }) });
+  };
   let suspicion;
   const current = fields.当前判断 ? '当前判断' : '行动计划';
   const reply = (topic, field, refusal, requests = asks(topic)) => {
@@ -79,7 +111,21 @@ export function addressAnswer(plan, fields, required, limit) {
     }
   };
   reply('identity', '身份声明', fields.身份声明 ? null : ['我暂不公开具体身份。', '我暂不亮身份。']);
-  reply('checks', '查验结果', fields.查验结果 ? null : ['我没有可以公开的查验结果。', '暂无查验可报。']);
+  // 只称呼本版报验实际能回答的人。裁掉某一晚的结果时也撤销对应答复。
+  const checkOptions = fields.查验结果 ? checks(plan, 0) : [];
+  const checkSlots = fields.查验结果?.length;
+  const checkCovers = (id, i) => {
+    const q = questions.find(q => q.id === id);
+    // 没有可公开结果时，明确说明这项限制。它不能代替任何一次获准的查验。
+    if (!plan.report) return true;
+    const { included, dated } = checkOptions[i % checkSlots];
+    // 省略夜次的短句只能回答对象，不能在审计中冒领某一晚的结果。
+    if (q.checkDay != null && (!dated || !included.some(c => c.day === q.checkDay))) return false;
+    return !q.about || q.about.every(seat => included.some(c => c.seat === seat &&
+      (q.checkDay == null || c.day === q.checkDay)));
+  };
+  reply('checks', '查验结果', fields.查验结果 ? null : ['我没有可以公开的查验结果。', '暂无查验可报。'],
+    asks('checks').filter(q => checkCovers(q.id, 0)));
   reply('plan', current);
   const matches = (q, seat) => !q.about || q.about.length === 1 && q.about[0] === seat;
   const byCheck = q => plan.livingHit && matches(q, plan.livingHit);
@@ -109,7 +155,23 @@ export function addressAnswer(plan, fields, required, limit) {
   }
   const reason = plan.checkedWolf ? '查验结果' : fields.判断依据 ? '判断依据' :
     plan.rivals || plan.contrary || plan.response?.kind === 'checkWolf' ? '回应质疑' : undefined;
+  const assessments = plan.assessments ?? [];
+  const choices = combineAssessments(assessments, limit);
+  if (choices.length) fields.回应提问 = choices.map(c => c.text);
+  for (const item of assessments) {
+    const q = questions.find(q => q.id === item.id);
+    if (item.field) {
+      if (!recipients.has(item.field)) recipients.set(item.field, new Set());
+      recipients.get(item.field).add(q.actor);
+    }
+    for (const topic of q.topics) {
+      if (['assessment', 'suspicion', 'basis'].includes(topic)) note(q, topic, item.field ?? '回应提问');
+    }
+  }
   for (const q of asks('basis')) {
+    // 公开结果不含选验理由，投票依据也不能解释为什么查某人或声明身份。
+    if (q.topics.some(t => ['assessment', 'checks', 'identity'].includes(t)) ||
+        assessments.some(a => a.id === q.id)) continue;
     const field = q.topics.includes('suspicion') && byCheck(q) ? '查验结果' :
       matches(q, plan.target) ? reason : undefined;
     if (q.topics.includes('history') || !fields[field]) continue;
@@ -135,18 +197,28 @@ export function addressAnswer(plan, fields, required, limit) {
     degraded = { field: '当前判断', reason: 'limit', strength: plan.stance?.strength };
     fields.当前判断 = ['待定', '过'];
   }
+  const covers = ({ id, field, topic }, text, i) => {
+    if (degraded?.field === field) return false;
+    if (field === '查验结果') return checkCovers(id, i);
+    if (field === '回应提问') return choices[i].ids.has(id);
+    if (field === '回应质疑') {
+      const proof = assessments.find(a => a.id === id && a.field === field);
+      return !proof || text.includes(proof.text[0]);
+    }
+    return topic !== 'suspicion' || field !== current || text.includes(suspicion);
+  };
   for (const [key, actors] of recipients) {
     const texts = options(fields[key]);
-    fields[key] = [...texts.map(text => address(actors) + '。' + text), ...texts];
+    const addressed = texts.map((text, i) => {
+      const named = [...actors].filter(actor =>
+        answers.some(a => a.field === key && a.actor === actor && covers(a, text, i)));
+      return named.length ? address(named) + '。' + text : text;
+    });
+    fields[key] = [...addressed, ...texts];
   }
   // 同一栏目内可能只留下票向。记录可回答各问题的实际变体，裁短后不冒记已答。
   for (const item of answers) {
-    const { field, topic } = item;
-    item.variants = options(fields[field]).flatMap((text, i) => {
-      if (topic === 'suspicion' && field === current && !text.includes(suspicion)) return [];
-      if (degraded?.field === field) return [];
-      return [i];
-    });
+    item.variants = options(fields[item.field]).flatMap((text, i) => covers(item, text, i) ? [i] : []);
   }
   const priority = [...new Set(['改票说明', '票型核对', '回应质疑', current,
     ...answers.map(a => a.field), '判断依据', '身份声明', '改票条件', '争票', '跟进', '追问'])].filter(k => fields[k]);
@@ -159,7 +231,7 @@ export function roleFields(plan, limit, action) {
   if (identity) fields.身份声明 = [`我是${names[identity]}。`, names[identity]];
   if (reports) {
     const reserve = action ? 1 + Math.min(...action.map(s => [...s].length)) : 0;
-    fields.查验结果 = checks(plan, limit - names[identity].length - 1 - reserve);
+    fields.查验结果 = checks(plan, limit - names[identity].length - 1 - reserve).map(c => c.text);
   }
   if (potions) fields.用药记录 = medicines(potions);
   if (guards) fields.守护记录 = [
@@ -171,6 +243,8 @@ export function roleFields(plan, limit, action) {
   if (hunt?.outcome === 'timeout') fields.开枪结果 = '开枪窗口超时，未开枪。';
   if (hunt?.outcome === 'circuit' || hunt?.outcome === 'error') fields.开枪结果 = '本次开枪未执行。';
   const reply = respond(plan);
-  if (reply) fields.回应质疑 = reply;
+  // 引用其他报验来答问时，保留只反驳与本人查验冲突的短版。短版不算回答了额外的问题。
+  if (reply) fields.回应质疑 = plan.assessments?.some(a => a.field === '回应质疑')
+    ? [reply, respond({ ...plan, assessments: [] })] : reply;
   return fields;
 }

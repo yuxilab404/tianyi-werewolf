@@ -1,5 +1,5 @@
 const columns = ['身份声明', '查验结果', '用药记录', '守护记录', '开枪结果', '回应质疑', '改票说明',
-  '票型核对', '当前判断', '判断依据', '行动计划', '改票条件', '争票', '追问', '跟进'];
+  '票型核对', '回应提问', '当前判断', '判断依据', '行动计划', '改票条件', '争票', '追问', '跟进'];
 const reversedColumns = columns.toReversed();
 const lengthOf = text => [...text].length;
 const endsSentence = text => /[。！？.!?]$/.test(text);

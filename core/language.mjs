@@ -22,7 +22,7 @@ function normalize(text, size) {
 
 // 分句保留引号层级和栏目。引文中的句号只结束内层句子，不结束引述。
 const pairs = new Map([['“', '”'], ['‘', '’'], ['「', '」'], ['『', '』'], ['"', '"'], ["'", "'"]]);
-const separators = /(【(?:身份声明|查验结果|用药记录|守护记录|开枪结果|回应质疑|改票说明|票型核对|当前判断|判断依据|行动计划|改票条件|争票|追问|跟进)】|[，,](?!\s*(?:结果)?(?:是|为)?(?:好人|狼|查杀|金水))|[。！!？?；;：:\n“”‘’「」『』"'])/;
+const separators = /(【(?:身份声明|查验结果|用药记录|守护记录|开枪结果|回应质疑|回应提问|改票说明|票型核对|当前判断|判断依据|行动计划|改票条件|争票|追问|跟进)】|[，,](?!\s*(?:结果)?(?:是|为)?(?:好人|狼|查杀|金水))|[。！!？?；;：:\n“”‘’「」『』"'])/;
 function fragments(text, size, sheriff) {
   const parts = [];
   const quotes = [];
@@ -235,7 +235,9 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
       scope.reportedBlock = undefined;
     }
     if (size === twelveSeats.length) value = value.replace(/^(?:放逐|公投|白天|日间)(?:票|时)?(?=我)/, '');
-    const startsCondition = conditionIntro.test(value) || condition.test(value);
+    // “刚才投”中的“才”是时间词的一部分。仅在举证时消歧，保留原始估计的分句和审计。
+    const startsCondition = conditionIntro.test(value) || !!inspect && value.startsWith('我') && conditionIntro.test(value.slice(1))
+      || condition.test(inspect ? value.replace(/刚才/g, '刚刚') : value);
     if (startsCondition) scope.reference = Number(value.match(/(?<!\d)([1-9]\d*)(?!\d)/)?.[1]) || scope.reference;
     const main = value
       .replace(conditionIntro, '')
@@ -262,7 +264,7 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
     else if (conditional) mode = 'conditional';
     else if (scope.parent || scope.nonPersonal || directed || part.question || kind === 'unknown'
       || kind === 'roleGuess' || kind === 'vote' && /他|她/.test(body)
-      || ['追问', '争票', '跟进', '票型核对', '判断依据', '回应质疑', '改票说明', '用药记录', '守护记录', '开枪结果'].includes(field)
+      || ['追问', '争票', '跟进', '票型核对', '判断依据', '回应质疑', '回应提问', '改票说明', '用药记录', '守护记录', '开枪结果'].includes(field)
       || field === '查验结果' && !['checkWolf', 'checkGood'].includes(kind) || (lastWord && vote)) mode = 'uncertain';
     else if (leaning) {
       tentative = !denial.test(body);
@@ -275,7 +277,7 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
 
     // 公开引用核对时复用完整分句、票种、归属和否定作用域。原始识别输出不增加字段。
     if (inspect && !(introducing && !part.end && next)) inspect({
-      body, ballot: part.ballot, actor, kind, mode, target, tentative,
+      body, ballot: part.ballot, actor, kind, mode, target, tentative, role, scope: subject,
       personal: actor === speaker && !reported && !conditional && !scope.parent && !scope.nonPersonal &&
         !directed && !part.question && field !== '追问' && field !== '争票'
     });
@@ -303,8 +305,41 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
 
 export function citationClauses(event, size) {
   const clauses = [];
-  parseSpeech(event, 0, size, c => clauses.push(c));
+  const roles = claimRoles(size).includes('GUARD') ? guardRoles : basicRoles;
+  parseSpeech(event, 0, size, c => {
+    if (c.personal && (c.kind === 'unknown' || c.kind === 'vote' && c.mode === 'uncertain')) {
+      c.mention = citationMention(c.body, c.actor, roles);
+    }
+    clauses.push(c);
+  });
   return clauses;
+}
+
+// 对本人说法拆出否定的宾语，仍按原来的主张语法识别。这里只能阻止引用，
+// 不能凭“没说要投”反推投票方向，或把多识别的报验加入原始证据表。
+function citationMention(body, actor, roles) {
+  if (/[吗呢吧]$/.test(body)) return;
+  const text = body.replace(/^(?:我(?!的))?(?:刚才|之前|刚刚|现在|目前|已经|从来?)?(?:我(?!的))?(?:并(?!非))?/, '')
+    .replace(/^([1-9]\d*号?)我(没(?:有)?|不再)(查验|验|查|报|投)过?(查杀|金水)?$/, '$2$3$1$4');
+  const content = text
+    .replace(/^(?:没(?:有)?|不再|并非|否认|不是我)(?:说过?|表示过?|承诺过?|讲过?)?(?:我(?!的)|自己)?/, '')
+    .replace(/(^[1-9]\d*号?|^我的(?:查杀|金水)|^(?:查验|验|查|报|给)了?[1-9]\d*号?)(?:不是|并非)/, '$1是');
+  const denied = content !== text;
+  // 同一动作可以把受验席放在动词前后。归一化后仍要求整句符合单一主张。
+  const normalized = content.replace(/^(?:报|发|给)(?:了|过)?(?=[1-9])/, '验')
+    .replace(/^([1-9]\d*号?)是我(?:查验|验|报|发)的/, '验$1')
+    .replace(/([1-9]\d*号?)发的/, '$1发')
+    .replace(/^(?:报|发)(?=查杀|金水)/, '')
+    .replace(/^(?:验|查验|查)过/, '验')
+    .replace(/^(?:我的)?(查杀|金水)给/, '$1是')
+    .replace(/(改投|改票)给?了?(?=[1-9])/, '$1');
+  const mention = classify(normalized, null, actor, null, roles);
+  if (denied && /^(?:验|查验|查|报)了?([1-9]\d*)号?$/.test(normalized)) {
+    return { kind: 'check', target: mention.target, denied };
+  }
+  if (mention.kind === 'unknown') return;
+  const changed = !denied && mention.kind === 'vote' && /^(?:这票|这一票|的票)?改(?:投|票)/.test(normalized);
+  return { ...mention, denied, changed };
 }
 
 export function interpret(events, size = eightSeats.length) {
