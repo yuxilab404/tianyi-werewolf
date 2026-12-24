@@ -85,8 +85,17 @@ function nameText(name) {
   return name.replace(/\\\|/g, "|");
 }
 
-// 只在指定的席位表内取数据。昵称不进入输出。
-function roster(block, review) {
+function checkReviewWinner(alive, winner) {
+  const wolvesGone = !alive.some(isWolf);
+  const sideGone = !alive.includes("VILLAGER") || !alive.some(role => !isWolf(role) && role !== "VILLAGER");
+  // 终局表没有死亡次序。双方同时达成或都未达成胜利条件时，不能据此推断胜方。
+  if (wolvesGone !== sideGone) check(winner === (wolvesGone ? "GOOD" : "WOLF"), "postgame-winner");
+}
+
+// 只有复盘任务的「本局玩家」表提供终局存活状态。战报席位表另有列定义。
+function roster(block, reviewWinner = null) {
+  const review = reviewWinner !== null;
+  const alive = [];
   const players = new Map();
   const ids = new Set();
   for (const { line } of outsideFences(block)) {
@@ -104,6 +113,7 @@ function roster(block, review) {
       (role === "WHITE_WOLF_KING" && side === "好人阵营"));
     if (review) {
       check(/^[012]$/.test(result) && ["存活", "已出局"].includes(cells[4]));
+      if (cells[4] === "存活") alive.push(role);
     } else {
       check(/^\d+$/.test(id) && !ids.has(id), "postgame-id");
       ids.add(id);
@@ -114,6 +124,7 @@ function roster(block, review) {
   check(seatsFor(standard).every(seat => players.has(seat)), "postgame-roster");
   check(Object.entries(standard).every(([role, count]) =>
     [...players.values()].filter(player => player.role === role).length === count), "postgame-roster");
+  if (review && isTwelve(standard)) checkReviewWinner(alive, reviewWinner);
   return players;
 }
 
@@ -136,7 +147,7 @@ function revealedPlayers(report, required) {
     check(!/^#{2,4} 二、玩家席位/m.test(authoritativeText(header)), "postgame-section");
     return null;
   }
-  return roster(table, false);
+  return roster(table);
 }
 
 function briefPlayers(brief) {
@@ -449,7 +460,7 @@ function review(text, brief) {
   const side = one(intro, /^> - 阵营：\*\*(好人|狼人)阵营\*\*$/gm)[1] === "好人" ? "GOOD" : "WOLF";
   const winner = one(intro, /^> - 对局结果：\*\*(好人|狼人)阵营获胜\*\*$/gm)[1] === "好人" ? "GOOD" : "WOLF";
   const round = one(intro, /^这是你的第(一|二)次赛后发言/gm)[1] === "一" ? 1 : 2;
-  const players = roster(table, true);
+  const players = roster(table, winner);
   const revealed = revealedPlayers(report, false);
   check(!revealed || revealed.size === players.size, "postgame-roster");
   for (const player of players.values()) {

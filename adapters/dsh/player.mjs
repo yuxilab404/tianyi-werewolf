@@ -169,6 +169,9 @@ function respond(db, session, input, agentId, now, signal, previousText, player)
       const prior = earlier.map(r => ({ day: r.view.day, ...(isTwelve(view.counts) && { round: r.view.round }),
         action: r.action, audit: r.audit }));
       const { action, audit } = decide({ ...view, prior });
+      // 十二人推理按本窗口的存活名单计数，常规夜间技能用结算前名单。
+      // 若所有相容分配都缺少存活的狼、民或神，保留的推理结果只供诊断。
+      if (isTwelve(view.counts)) check(!audit.phaseConflict, 'PHASE_CONFLICT');
       record.action = validateAction(view, action);
       record.audit = audit;
       record.view = view;
