@@ -303,6 +303,28 @@ for (const { counts, role, selfSeat, name } of [
     }
   });
 
+  test(name + '核对独立引文的边界、本人确认和被否定的设例', () => {
+    const direct = '我是预言家。' + check + '。';
+    for (const text of [
+      direct + '2号说：“我投3号。”这是2号的原话。',
+      direct + '请评价2号的发言：「我投3号」。刚才是2号的原话。',
+      direct + '这就是我说的原话。',
+      direct + '这是我刚才的原话。',
+      direct + '这段是我本人讲的。',
+      '不做假设。' + direct,
+      '我不是在举例，' + direct,
+      '这不是假设。' + direct,
+    ]) assert.equal(run(text).audit.plan.identity, role, text);
+    for (const text of [
+      direct + '这不是我说的原话。',
+      direct + '这是我转述2号的原话。',
+      direct + '这是我刚才模拟他说的话。',
+      '不做假设。比如说，' + direct,
+      '假设2号说：“我是平民”，' + check + '。',
+    ]) assert.equal(run(text).audit.plan.identity, undefined, text);
+    assert.deepEqual(shown([say('不做假设。我投3号。')], counts).announced, { 1: 3 });
+  });
+
   test(name + '按说话人和陈述边界恢复直接表态', () => {
     const direct = '我是预言家，' + check + '。';
     for (const line of [direct, '我对2号说：' + direct, direct + '这是我说的。', '我明确声明：' + direct,

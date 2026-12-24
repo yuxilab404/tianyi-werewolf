@@ -225,6 +225,19 @@ const deniedSpeech = /^(?:我)?(?:并)?(?:(?:从来?)?没(?:有)?|从未|不曾)
 const ownSpeech = /^(?:我|本人)(?:(?:对|向|跟)(?:你|他|她|\d+号))?(?:说|讲|表述)过?$/u;
 const otherVoice = /(?:他|她|有人|别人|某人|\d+号|这样|这么|让我|口气)(?:刚才|昨天|也|会|想|曾经|曾|才|还|这样|这么)*(?:说|讲|表述)过?$/u;
 
+// 在引导词处判断否定，不能用句子中与设例无关的否定排除整个假设。
+function opensExample(text) {
+  const cue = illustration.exec(text);
+  if (!cue) return false;
+  const before = text.slice(0, cue.index);
+  const after = text.slice(cue.index + cue[0].length);
+  return !/(?:别|不|没|并非|无需|不必)(?:用|要|有|是|需要)?(?:再|在)?(?:做|作|说|举)?(?:个)?$/u.test(before) &&
+    !/^(?:并)?不成立/u.test(after);
+}
+
+// 确认来源要求主语和谓语都指向本人。“这是我转述的原话”不能凭“我”字确认。
+const confirmedBySpeaker = /^(?:这|那|以上|上述|刚才)(?:些|段|句|话|说的)*(?:就|正)?是(?:我(?:本人|自己)?|本人)(?:刚才|刚刚|之前)?(?:(?:说|讲)过?)?的(?:原话|原句)?$/u;
+
 function citationFrames(parts, roles, speaker) {
   let block = [];
   let example = false;
@@ -241,9 +254,9 @@ function citationFrames(parts, roles, speaker) {
       introduced = false;
       block = [];
     }
-    const demo = illustration.test(text) && !/(?:别|不用|不要|无需|不必|没|没有)(?:做|作)?(?:假|举|设|模|推)|不成立/u.test(text);
+    const demo = opensExample(text);
     const pointer = retrospective.test(text) || /^我(?:刚才|只|在)/u.test(text) && (part.end || !next);
-    const confirmed = /(?<!不|非)是我(?:自己|本人)?(?:(?:说|讲)的|的原话)$/u.test(text);
+    const confirmed = confirmedBySpeaker.test(text);
     const quote = quotation.test(text) && !confirmed && !/失实|误解|不准确|不成立/u.test(text);
     if (pointer && (demo || quote) && !part.question && !part.colon && (block.length || part.end)) {
       // 问句可以结束前面的假设，同时也可以是“以上原话”所指的一部分。
@@ -257,6 +270,8 @@ function citationFrames(parts, roles, speaker) {
     if (demo || /^(?:我)?(?:如果|假如|要是|倘若|若)(?:$|我(?:是|说|讲))/u.test(text)) example = true;
     const linked = deniedSpeech.test(text) || otherVoice.test(text) && !ownSpeech.test(text) ||
       quote && (part.colon || /(?:是|如下|原话|说的|一句|念|一下|转述|复述)$/u.test(part.source)) || part.colon && /说话|复读/u.test(text);
+    // 另起的有主引文有自己的来源。末尾对这段引文的说明不能追溯到先前本人的报验。
+    if (next?.scope.parent === part.scope && (linked || quotedSource(text, part, next, speaker))) block = [];
     if (linked && !part.end && !next?.scope.parent) introduced = true;
     // 转述里的身份和下一句查验常属同一份报验，栏目和换行都不单独改变说话人。
     const extendsReport = (example || introduced) && part.end &&
