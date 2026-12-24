@@ -206,6 +206,134 @@ class IdleTest(unittest.TestCase):
         self.client.return_value = get
         self.assertFalse(self.player.idle())
 
+    def postgame_probe(self):
+        self.released()
+        self.details[78] = room(roomId=78, roomType='PUBLIC', players=[], currentPlayers=0,
+                                maxPlayers=12, ruleCode=TWELVE)
+        self.enterContext(patch.object(seat, 'seating_target', return_value=56))
+        self.prior = READY + task(PREP) + MODEL + task(GAME) + READY + task(GAME, 'replay', silent=True)
+        self.next_probe = self.report(3)
+        self.later = task(PREP, 'new') + self.next_probe
+        self.write_log(self.prior + self.later)
+
+    def report(self, seq):
+        return (MODEL.replace('roomId=12 seatNumber=1', 'roomId=78 seatNumber=11')
+                .replace('msg_id=m', f'msg_id=m{seq}').replace('server_seq=1', f'server_seq={seq}'))
+
+    def test_replayed_reports_do_not_confirm_another_preparation(self):
+        self.postgame_probe()
+        other = task(PREP[:-1] + '2', 'other')
+        for replay in (self.next_probe, self.next_probe.replace('msg_id=m3', 'msg_id=different'),
+                       self.next_probe.replace('server_seq=3', 'server_seq=5')):
+            self.write_log(self.prior + self.later + other + replay)
+            self.assertFalse(self.player.idle())
+
+    def test_guards_must_match_the_checked_rooms(self):
+        self.postgame_probe()
+        for key, conflict in ((78, dict(ruleCode=RULE)), (78, dict(maxPlayers=8)),
+                              (34, dict(ruleCode=TWELVE)), (78, dict(roomId=34))):
+            def changed(path):
+                return dict(self.guard, **conflict) if path == f'arena/room/{key}/entry-guard' else self.get(path)
+            self.client.return_value = changed
+            self.assertFalse(self.player.idle())
+
+    def test_pending_report_from_before_game_cannot_confirm_later_probe(self):
+        self.postgame_probe()
+        receipt, report = self.next_probe.split('INFO arena model')
+        self.write_log(READY + task(PREP) + MODEL + receipt + task(GAME) + task(PREP, 'other')
+                       + 'INFO arena model' + report)
+        self.assertFalse(self.player.idle())
+        second, final = self.report(4).split('INFO arena model')
+        self.write_log(self.prior + receipt + task(PREP, 'one') + second + task(PREP[:-1] + '2', 'two')
+                       + 'INFO arena model' + report + 'INFO arena model' + final + self.report(5))
+        self.assertIsNotNone(self.player.idle())
+
+    def test_preparation_requires_consistent_game_roster_and_room_list(self):
+        self.postgame_probe()
+        with patch.dict(self.page['records'][0], playerAgentIds=[41, 43]):
+            self.assertFalse(self.player.idle())
+        def moving(path):
+            response = self.get(path)
+            if path.startswith('arena/room/list?'):
+                response = deepcopy(response)
+                for row in response['rooms']:
+                    if row['roomId'] == 78:
+                        row.update(prestartPhase='READY', autoStartAt=123)
+            return response
+        self.client.return_value = moving
+        self.assertFalse(self.player.idle())
+
+    def test_optional_version_is_read_from_detail_and_conflicts_block(self):
+        self.postgame_probe()
+        def listed(path):
+            response = self.get(path)
+            if path.startswith('arena/room/list?'):
+                response = deepcopy(response)
+                for row in response['rooms']:
+                    row['managementVersion'] = version
+            return response
+        self.client.return_value = listed
+        version = None
+        first = self.player.idle()
+        self.assertIsNotNone(first)
+        self.details[78]['managementVersion'] += 1
+        self.assertNotEqual(first, self.player.idle())
+        version = 77
+        self.assertFalse(self.player.idle())
+        self.client.return_value = self.get
+        with patch.dict(self.details[12], ruleCode=TWELVE, maxPlayers=12):
+            self.assertFalse(self.player.idle())
+
+    def test_drained_preparation_in_a_different_room_rechecks_all_rooms(self):
+        self.postgame_probe()
+        proof = self.player.idle()
+        self.assertIsNotNone(proof)
+        self.assertIn('已核实', proof.describe())
+        for key in (12, 34, 56, 78):
+            self.assertIn(f'arena/room/{key}', self.requests)
+        for key in (34, 78):
+            self.assertIn(f'arena/room/{key}/entry-guard', self.requests)
+        self.assertEqual(proof, self.player.idle())
+        self.write_log(self.prior + self.later + task(PREP, 'twice') + self.report(4) + self.report(5))
+        mark = self.player.marker()
+        self.assertIsNotNone(self.player.idle())
+        self.write_log(self.player.log.read_text() + READY)
+        self.assertIsNotNone(self.player.idle(mark))
+        self.game['result'] = None
+        self.assertFalse(self.player.idle(mark))
+
+    def test_postgame_probe_requires_independent_unchanged_evidence(self):
+        self.postgame_probe()
+        proof = self.player.idle()
+        for key in (12, 34, 56, 78):
+            with patch.dict(self.details[key], managementVersion=8):
+                self.assertNotEqual(proof, self.player.idle())
+            for change in (dict(prestartPhase='READY'), dict(readyDeadlineAt='later'),
+                           dict(gameId=456), dict(roomType='PRIVATE'), dict(visibility='HIDDEN')):
+                with patch.dict(self.details[key], change):
+                    self.assertFalse(self.player.idle())
+        for key in (34, 78):
+            def changed(path):
+                if path == f'arena/room/{key}/entry-guard':
+                    return dict(self.guard, requiresLeaveCurrent=True)
+                return self.get(path)
+            self.client.return_value = changed
+            self.assertFalse(self.player.idle())
+        self.client.return_value = self.get
+        del self.details[34]
+        self.assertFalse(self.player.idle())
+
+    def test_no_release_on_ambiguous_or_incomplete_later_probe(self):
+        self.postgame_probe()
+        for later in (task(PREP), self.next_probe, task(PREP) + MODEL,
+                      self.later + task(GAME, 'stale', silent=True), self.later + task(PREP, 'again'),
+                      self.later + MODEL, self.later + self.next_probe.replace('=11', '=10'),
+                      self.later.replace('seatNumber=11', 'seatNumber=13'),
+                      self.later.replace('seatNumber=11', ''), self.later[:-2]):
+            with self.subTest(later=later):
+                self.write_log(self.prior + later)
+                self.assertFalse(self.player.idle())
+
     def test_recheck_last_release_across_checkpoint_and_replay(self):
         self.released()
         marker = self.player.marker()

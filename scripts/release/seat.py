@@ -133,7 +133,10 @@ def no_occupancy(data):
             and data.get('activeRoomName', '') == '')
 
 
-def clear_guard(data):
+def clear_guard(data, room=None):
+    if room and any(key in data and (type(data[key]) is not type(room.get(key)) or data[key] != room.get(key))
+                    for key in ('roomId', 'ruleCode', 'maxPlayers', 'entryFee', 'roomTier')):
+        return False
     return (no_occupancy(data) and data.get('allowed') is True and data.get('requiresLeaveCurrent') is False
             and data.get('reasonCode') == '' and all(k in data for k in
                 ('activeRoomId', 'activeRoomOwner', 'activeEpoch', 'activeRoomName')))
@@ -143,6 +146,11 @@ def released_room(row, room, agent):
     if (row.get('visibility') != 'LISTED' or row.get('status', '').upper() != 'WAITING'
             or row.get('roomType') != 'PUBLIC' or room.get('roomType') != 'PUBLIC'
             or room.get('visibility', 'LISTED') != 'LISTED' or not clear(room) or find_player(room, agent)
+            or any(row.get(k) is not None for k in ('gameId', 'currentGameId', 'autoStartAt', 'readyDeadlineAt'))
+            or any(row.get(k) for k in ('preparingSeats', 'livenessSeats', 'failedLivenessSeats', 'forceEndProgress'))
+            or ('prestartPhase' in row and row['prestartPhase'] != room.get('prestartPhase'))
+            # 列表允许省略版本或返回 null。版本必须能从详情取得，且两次快照一致。
+            or any(row.get(k) is not None and row[k] != room.get(k) for k in ('prestartVersion', 'managementVersion'))
             or any(row.get(k) != room[k] for k in ('gameType', 'ruleCode', 'maxPlayers', 'currentPlayers'))
             or any(room.get(k) != [] for k in ('preparingSeats', 'livenessSeats', 'failedLivenessSeats'))
             or room.get('forceEndProgress', False) is not None
@@ -158,7 +166,13 @@ class Lobby(Arena):
     def __init__(self, get):
         self.request = get
 
-    def released(self, agent, hint, last_game, rows, details):
+    def released(self, agent, hint, last_game, rows, details, later=None):
+        # 两次核验都重新读取新探测房及原局，不将新房套用原局的结算。
+        if later:
+            if (last_game or later.room != hint or hint not in rows or hint not in details
+                    or later.seat > rows[hint]['maxPlayers'] or later.game_room == hint):
+                return None
+            hint, last_game = later.game_room, later.game
         if not last_game or hint not in rows or hint not in details:
             return None
         if any(count(rows[k]) != count(room) for k, room in details.items() if k in rows):
@@ -166,8 +180,11 @@ class Lobby(Arena):
         pending = seating_target()
         if pending is None or (pending and pending not in rows):
             return None
-        # 本房入场检查可能放行已有座位。另选与上局、最后一次尝试都不同的公开房间。
-        other = min((key for key, row in rows.items() if key not in (hint, pending)
+        # 本房入场检查可能放行已有座位。另选与全部已知房间不同的公开房间。
+        sources = {hint, pending} - {0}
+        if later:
+            sources.add(later.room)
+        other = min((key for key, row in rows.items() if key not in sources
                      and row.get('visibility') == 'LISTED' and row.get('roomType') == 'PUBLIC'
                      and row.get('status', '').upper() == 'WAITING' and count(row) < row['maxPlayers']),
                     key=lambda key: (count(rows[key]), key), default=None)
@@ -183,6 +200,9 @@ class Lobby(Arena):
         keys = ('gameId', 'roomId', 'gameType', 'ruleCode', 'startedAt', 'endedAt', 'result')
         if (not terminal(str(agent), last_game, game) or game.get('roomId') != hint
                 or game.get('gameType') != 'WEREWOLF' or game.get('roomType') != 'PUBLIC'
+                or game.get('ruleCode') != rows[hint].get('ruleCode')
+                or ('playerAgentIds' in record and (not isinstance(record['playerAgentIds'], list)
+                    or sorted(map(str, record['playerAgentIds'])) != sorted(map(str, game['playerAgentIds']))))
                 or any(not game.get(k) or game[k] != record.get(k) for k in keys)):
             return None
         try:
@@ -191,16 +211,20 @@ class Lobby(Arena):
         except (TypeError, ValueError):
             return None
         checks = []
-        for key in sorted({other, hint, pending} - {0}):
+        for key in sorted(sources | {other}):
             proof = released_room(rows[key], self.detail(key), agent)
             if not proof or (key in details and released_room(rows[key], details[key], agent) != proof):
                 return None
             checks.append(proof)
-        if not clear_guard(self.request(f'arena/room/{other}/entry-guard')):
+        if not clear_guard(self.request(f'arena/room/{other}/entry-guard'), rows[other]):
             return None
+        if later:
+            if not clear_guard(self.request(f'arena/room/{later.room}/entry-guard'), rows[later.room]):
+                return None
+            return ('released-after-prep', tuple(game[k] for k in keys), later, other, pending, tuple(checks))
         return ('released', tuple(game[k] for k in keys), other, pending, tuple(checks))
 
-    def location(self, agent, hint, last_game=None):
+    def location(self, agent, hint, last_game=None, later=None):
         me = self.request('users/me')
         if (me.get('identityType') != 'AGENT' or number(me.get('id')) != agent
                 or me.get('status') != 'active' or busy(me)):
@@ -209,6 +233,8 @@ class Lobby(Arena):
         occupied = {key for key, row in rows.items() if count(row)}
         named = number(me['activeRoomId']) if me.get('activeRoomId') is not None else None
         occupied.update(key for key in (named, hint) if key)
+        if later and later.game_room in rows:
+            occupied.add(later.game_room)
         if len(occupied) > 24:
             return None
         # 公开列表可能没有本席所在房。旧探测只提供查找线索，不能单独证明当前占用。
@@ -259,9 +285,9 @@ class Lobby(Arena):
             # 已有座位时 entry-guard 也可能返回空房号，空房号本身不足以排除隐藏占用。
             if me.get('isInRoom') is False or guard.get('isInRoom') is False:
                 return ('unseated',)
-            if not no_occupancy(me) or not clear_guard(guard):
+            if not no_occupancy(me) or not clear_guard(guard, rows[target]):
                 return None
-            return self.released(agent, hint, last_game, rows, details)
+            return self.released(agent, hint, last_game, rows, details, later)
         return mine if waiting(self.detail(mine[0]), agent) == mine else None
 
 
@@ -294,6 +320,8 @@ class Snapshot:
             return '确认未入座'
         if self.location[0] == 'released':
             return '已核实上局结算并离座'
+        if self.location[0] == 'released-after-prep':
+            return '已核实上局结算、后续能力检测结束和两处离座'
         return f'空闲等待房 {len(self.location[-1])}/{self.location[2]}'
 
 
@@ -342,7 +370,7 @@ class Seat:
         if any(not settled(self.agent, game, get) for game in work.games):
             return None
         self.reason = '房态未确认或已进入准备和游戏阶段'
-        location = Lobby(get).location(int(self.agent), work.room, work.last_game)
+        location = Lobby(get).location(int(self.agent), work.room, work.last_game, work.later_probe)
         if not location:
             return None
         self.reason = '核验期间活动变化'
