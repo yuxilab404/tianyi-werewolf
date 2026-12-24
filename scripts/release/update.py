@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from bundle import require, unpack
+from bundle import REQUIRED, digest, require, unpack
 from github_release import latest, verified_release
 from seat import Seat
 
@@ -73,9 +73,26 @@ class Updater:
             unpack(files, stage)
             (stage / 'node_modules').symlink_to(modules)
             save(stage / 'release.json', meta)
+            save(stage / 'files.json', {name: digest(data) for name, data in files.items()})
             stage.chmod(0o755)
             stage.rename(target)
             sync_dir(self.releases)
+        return target.name
+
+    def prepare(self, candidate):
+        """备好的版本按验收时的清单重核全部文件，不重复下载。"""
+        target = self.releases / ('main-' + candidate['sha'])
+        manifest = target / 'files.json'
+        if not manifest.exists():
+            return self.stage(*verified_release(candidate))
+        self.directory(target.name)
+        meta = json.loads((target / 'release.json').read_text())
+        files = json.loads(manifest.read_text())
+        require(all(meta.get(key) == value for key, value in candidate.items())
+                and (target / 'node_modules').readlink() == self.root / 'runtimes/host/node_modules'
+                and REQUIRED <= files.keys()
+                and all(not (target / name).is_symlink() and digest((target / name).read_bytes()) == expected
+                        for name, expected in files.items()), '备好的版本与验收内容不符')
         return target.name
 
     def point(self, name):
@@ -152,16 +169,18 @@ class Updater:
         candidate = latest()
         if candidate['number'] <= self.state['number']:
             return '没有更新的成功发布'
-        proof = self.seat.idle(self.state.get('checked'))
-        if not proof:
-            return '等待服务在线且空闲，' + self.seat.reason
-        meta, files = verified_release(candidate)
         if mode == 'check':
-            return f'已核验，未切换，{proof.describe()} ' + json.dumps(meta)
-        new = self.stage(meta, files)
+            meta, _ = verified_release(candidate)
+            proof = self.seat.idle(self.state.get('checked'))
+            return f'已核验，未切换，{proof.describe() if proof else self.seat.reason} ' + json.dumps(meta)
+        # 忙的时候先把新版备好，空闲后直接换，不再受下载影响。
+        new = self.prepare(candidate)
         if old == new:
             return '已运行目标版本'
-        return self.switch(old, new, meta['number'], proof)
+        proof = self.seat.idle(self.state.get('checked'))
+        if not proof:
+            return '新版已备好，等待空闲，' + self.seat.reason
+        return self.switch(old, new, candidate['number'], proof)
 
 
 def run_locked(root, mode):
