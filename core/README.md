@@ -6,7 +6,7 @@
 2. [身份枚举](worlds.mjs)按角色配额、翻牌、狼同伴、本席查验和死亡时间线排除冲突。每个合法组合保留正权重。即使估计接近 0 或 1，也要检查是否还有反例。
 3. [票向预测](forecast.mjs)逐人给出依据，只在复投且没有新表态时参考当日首轮实际选择。未知、弃票、已经投过分别处理。
 4. [候选评分](candidates.mjs)列出合法操作。[投票推演](consequences.mjs)按目标得票数分组枚举未定票，统计每种出局、平票和直接终局的分支。估值按局面分排序。
-5. [发言规划](plans.mjs)先选听众和目的，按需查证、复核先前承诺。[披露选择](disclosure.mjs)按[身份和发言窗口](../docs/adr/0017-role-disclosure.md)选择身份、查验及用药。[改票说明](commitments.mjs)只对外引用已核实的本席票型。[表达函数](speech.mjs)只接收获准的栏目、必选项和当轮长度上限。
+5. [发言规划](plans.mjs)先选听众和目的，按需查证、复核先前承诺。[披露选择](disclosure.mjs)按[身份和发言窗口](../docs/adr/0017-role-disclosure.md)选择身份、查验及用药。狼人只在公开记录容得下时[认民](../docs/adr/0026-wolf-villager-claim.md)。[改票说明](commitments.mjs)只对外引用已核实的本席票型。[表达函数](speech.mjs)只接收获准的栏目、必选项和当轮长度上限。
 
 八人局的毒药候选在女巫确知刀口时按狼刀、毒药依次判胜，`goodFinish` 与 `wolfFinish` 只计该目标额外触发的终局。被刀者不因此锁定阵营。详见[技能事实与回合边界](../docs/adr/0018-confirmed-turn-facts.md)。
 
