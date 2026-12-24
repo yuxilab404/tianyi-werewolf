@@ -240,7 +240,7 @@ for (const [label, counts] of [['八人', standardEight], ['十二人', standard
   });
 
   test(label + '只收到公开表态时，不能把提问者的怀疑当成本席的判断', () => {
-    const claim = talk(5, '我投7号。');
+    const claim = talk(5, '我是平民。我投7号。');
     const direct = decide(state([claim, ask('你为什么怀疑5号？')], {}, counts));
     assert.ok(replies(direct).every(a => a.delivered));
     assert.match(direct.action.speech, /5号说要投7号.*还不能把5号认作狼/);

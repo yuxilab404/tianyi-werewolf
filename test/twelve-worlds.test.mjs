@@ -22,7 +22,7 @@ test('十二人满场七种本席，组合数、阵营、神职与白狼王边�
   const totals = { wolf: 4, king: 1, seer: 1, witch: 1, hunter: 1, guard: 1, villager: 4 };
   for (const [role, count] of Object.entries(counts)) {
     const { estimates, worlds, phaseConflict, inferenceMethod } = run({ role });
-    assert.equal(inferenceMethod, 'twelve-factorized-v1');
+    assert.equal(inferenceMethod, 'twelve-factorized-v2');
     assert.equal(worlds, 3326400 * count / 12);
     assert.equal(phaseConflict, false);
     const own = role === 'WHITE_WOLF_KING' ? 'king' : role.toLowerCase();

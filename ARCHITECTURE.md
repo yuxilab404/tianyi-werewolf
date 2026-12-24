@@ -51,6 +51,8 @@
 
 [ADR-0021](docs/adr/0021-claim-likelihood.md) 规定默认声明估计。每次从可见证据重建有效声明和先后关系，按候选身份计算条件似然。审计的 `claimEvidence` 只供复核，公开表达仍按原有举证边界。显式替换权重时不再乘声明似然。
 
+[ADR-0028](docs/adr/0028-twelve-likelihood.md) 规定十二人的声明、报验、站边和银水似然。计数只在 `core/twelve-likelihood.mjs` 保存一份，分组枚举只读取因子。
+
 [ADR-0020](docs/adr/0020-verified-report-conflicts.md) 规定本席预言家如何核对对跳报验。可核实的冲突只影响默认手写估值，出处单列在 `audit.reportConflicts`，所有反例继续参与身份枚举。
 
 - 平台事件决定合法动作和已公布事实。引擎的概率、计划和公开说法分别保存，不能把发言当成已证实的身份。

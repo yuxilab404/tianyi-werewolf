@@ -1,9 +1,11 @@
 import { standardTwelve as counts, twelveSeats as seats, isWolf, wolfCount } from './board.mjs';
+import { twelveEvidence, twelveLikelihood } from './twelve-likelihood.mjs';
 
 const roles = Object.keys(counts);
 const gods = roles.filter(r => !isWolf(r) && r !== 'VILLAGER');
 const godKeys = gods.map(r => r.toLowerCase());
 const seerIndex = gods.indexOf('SEER');
+const witchIndex = gods.indexOf('WITCH');
 const keys = ['wolf', 'king', ...godKeys, 'villager', 'goodFinish', 'wolfFinish'];
 const bit = s => 1 << (s - 1);
 const maskOf = list => list.reduce((mask, s) => mask | bit(s), 0);
@@ -30,55 +32,8 @@ function allowedSeats(constraints) {
   return allowed;
 }
 
-// 独立的十二人手写对照，尚未按实战校准。只为相容组合分配正权重。
-// 认民给同身份两倍，跳神给本人八倍、狼队两倍。相同声明只取当前有效值。
-function weights({ claims, signals, ballots }, self) {
-  const claim = s => s === self ? undefined : claims[s];
-  const villagers = maskOf(seats.filter(s => claim(s) === 'VILLAGER'));
-  const special = maskOf(seats.filter(s => gods.includes(claim(s))));
-  const reports = [];
-  const stances = [];
-  for (const item of signals) {
-    if (item.actor === self || !item.target || item.actor === item.target) continue;
-    if (item.kind === 'checkWolf' || item.kind === 'checkGood') reports.push(item);
-    else if (['trust', 'suspect', 'vote'].includes(item.kind)) stances.push(item);
-  }
-  const votes = ballots.filter(b => b.actor !== self && b.target && b.actor !== b.target);
-  return {
-    god: (s, role) => claim(s) === role ? 8 : 1,
-    villager: mask => 2 ** countBits(mask & villagers),
-    reporters: maskOf(reports.map(r => r.actor)),
-    pack(mask) {
-      // 同阵营互推权重较低，实投比口头立场更强。本席行动不返作证据。
-      let score = 0;
-      for (const { actor, target, kind } of stances) {
-        if (!(bit(target) & mask)) continue;
-        const ally = bit(actor) & mask;
-        score += kind === 'trust' ? (ally ? 1 : 0) : (ally ? -2 : 1);
-      }
-      for (const { actor, target } of votes) {
-        if (bit(target) & mask) score += bit(actor) & mask ? -4 : 2;
-      }
-      const mass = 2 ** (countBits(mask & special) + Math.max(-8, Math.min(8, score / 8)));
-      // 报验真伪同时依赖两席。先固定狼队，再按每一位可能的真预单独加权。
-      const checks = new Int16Array(seats.length + 1);
-      for (const { actor, target, kind } of reports) {
-        checks[actor] += Boolean(bit(target) & mask) === (kind === 'checkWolf') ? 1 : -1;
-      }
-      const seer = Array.from(checks, n => 4 ** Math.max(-2, Math.min(2, n)));
-      return { mass, seer };
-    },
-  };
-}
-
-function countBits(mask) {
-  let n = 0;
-  for (; mask; mask &= mask - 1) n++;
-  return n;
-}
-
-// 最多 12×11×10×9 种神职位次。按四神集合归并，有报验时再按真预分组。
-// 同组内狼队、平民、报验和终局因素完全相同，保留各具体神职的边际。
+// 最多 12×11×10×9 种神职位次。按四神集合归并，有报验或救人时再按真预、真女巫分组。
+// 同组内狼队、平民、报验、救人和终局因素完全相同，保留各具体神职的边际。
 function godGroups(allowed, weight, possibleDeaths) {
   const byMask = new Map();
   const layout = [];
@@ -99,12 +54,14 @@ function godGroups(allowed, weight, possibleDeaths) {
     if (!byMask.has(mask)) byMask.set(mask, { mask, ways: 0, groups: new Map() });
     const row = byMask.get(mask);
     row.ways++;
-    // 没有报验的真预，组合权重不再依赖狼队，合在同一组。
+    // 没有报验的真预、没有报过救人的真女巫，组合权重不再依赖狼队，合在同一组。
     const seer = weight.reporters & bit(order[seerIndex]) ? order[seerIndex] : 0;
-    if (!row.groups.has(seer)) {
-      row.groups.set(seer, { seer, mass: 0, assignments: [], partnerWays: 0, partnerMass: 0 });
+    const witch = weight.savers & bit(order[witchIndex]) ? order[witchIndex] : 0;
+    const key = seer * 16 + witch;
+    if (!row.groups.has(key)) {
+      row.groups.set(key, { seer, witch, mass: 0, assignments: [], partnerWays: 0, partnerMass: 0 });
     }
-    const group = row.groups.get(seer);
+    const group = row.groups.get(key);
     // 每行存一个权重和按 gods 排列的四个席号，避免为上万个排列分别建对象。
     group.assignments.push(mass, ...order);
     group.mass += mass;
@@ -117,7 +74,7 @@ function totals() {
   return Object.fromEntries(seats.map(s => [s, Object.fromEntries(keys.map(key => [key, 0]))]));
 }
 
-function summarize({ groups, teams, allowed, live, weight }, filter) {
+function summarize({ groups, teams, allowed, live }, filter) {
   const support = totals();
   const estimates = totals();
   let worlds = 0;
@@ -134,7 +91,7 @@ function summarize({ groups, teams, allowed, live, weight }, filter) {
 
   for (const team of teams) {
     const wolves = team.mask & live;
-    const nKings = team.nKings;
+    const nKings = team.kings.length;
     for (const row of groups) {
       if (row.mask & team.mask) continue;
       const villagers = full ^ (row.mask | team.mask);
@@ -147,19 +104,18 @@ function summarize({ groups, teams, allowed, live, weight }, filter) {
         excluded += n;
         continue;
       }
-      const base = team.mass * weight.villager(villagers);
       let perKing = 0;
       for (const group of row.groups.values()) {
-        const factor = base * team.seer[group.seer];
+        const factor = team.mass * team.seer[group.seer] * team.witch[group.witch];
         group.partnerWays += nKings;
-        group.partnerMass += nKings * factor;
+        group.partnerMass += team.kingMass * factor;
         perKing += group.mass * factor;
       }
-      const w = nKings * perKing;
+      const w = team.kingMass * perKing;
       worlds += n;
       mass += w;
       add(team.mask, 'wolf', n, w);
-      add(team.kingsMask, 'king', row.ways, perKing);
+      for (const king of team.kings) add(king.mask, 'king', row.ways, king.weight * perKing);
       add(villagers, 'villager', n, w);
       // 只计算该席直接出局的后果，刀口可能被守，不把已选刀口当成既成死亡。
       if (!ongoing) continue;
@@ -196,21 +152,27 @@ function summarize({ groups, teams, allowed, live, weight }, filter) {
 
 export function inferTwelve(view, evidence, constraints, dayAction, possibleDeaths) {
   const allowed = allowedSeats(constraints);
-  const weight = weights(evidence, view.selfSeat);
+  const items = twelveEvidence(view, evidence);
+  const weight = twelveLikelihood(items);
   const groups = godGroups(allowed, weight, possibleDeaths);
   const teams = [];
   for (const { mask, members } of packs) {
-    const kings = members.filter(s => (allowed.WHITE_WOLF_KING & bit(s)) && !((mask ^ bit(s)) & ~allowed.WOLF));
-    if (kings.length) teams.push({ mask, nKings: kings.length, kingsMask: maskOf(kings), ...weight.pack(mask) });
+    const kings = members.filter(s => (allowed.WHITE_WOLF_KING & bit(s)) && !((mask ^ bit(s)) & ~allowed.WOLF))
+      .map(s => ({ mask: bit(s), weight: weight.king(s) }));
+    if (!kings.length) continue;
+    teams.push({ mask, kings, kingMass: kings.reduce((sum, k) => sum + k.weight, 0), ...weight.pack(mask) });
   }
+  // 先减去最大的对数权重，长局累积的选择项不会溢出。
+  const largest = Math.max(...teams.map(team => team.log));
+  for (const team of teams) team.mass = Math.exp(team.log - largest);
   const action = view.options?.[0]?.actionType;
   const skillWindow = action === 'SHERIFF_BADGE' ||
     view.phase === 'night' && /^(WOLF|WITCH|SEER|GUARD|HUNTER)_|^LAST_WORD$/.test(action) ||
     view.phase === 'day' && /^(HUNTER_|LAST_WORD$|WOLF_KING_|SHERIFF_)/.test(action);
   const filter = Boolean(dayAction || skillWindow);
-  const factors = { groups, teams, allowed, live: maskOf(view.alive), weight };
+  const factors = { groups, teams, allowed, live: maskOf(view.alive) };
   const result = summarize(factors, filter);
   if (filter) constraints.push({ source: dayAction ? 'dayAction' : 'skillWindow', applied: Boolean(result) });
   return { ...(result ?? summarize(factors, false)), constraints, phaseConflict: !result,
-    inferenceMethod: 'twelve-factorized-v1' };
+    claimEvidence: items.claims, inferenceMethod: 'twelve-factorized-v2' };
 }
