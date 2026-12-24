@@ -358,3 +358,75 @@ test('后置来源同时约束引文中的身份、放逐票、立场和改票�
   assert.deepEqual(own.signals.map(s => s.kind), ['suspect']);
   assert.ok(own.statements.some(s => s.kind === 'vote' && s.mode === 'direct' && s.target === 3));
 });
+
+test('来源的肯否按实际发言人判断，不能把否定他人来源当作本人撤回', () => {
+  for (const [counts, actor, self, role] of [[standardEight, 1, 8, 'WITCH'], [standardTwelve, 10, 12, 'GUARD']]) {
+    const claim = '我是预言家。我验' + self + '号是狼。';
+    const vote = '我投3号。';
+    const speaker = text => say(text, actor);
+    for (const [owner, personal] of [['我', true], ['本人', true], [actor + '号', true], ['2号', false], ['他', false]]) {
+      for (const [copula, positive] of [['是', true], ['不是', false], ['并非', false]]) {
+        for (const predicate of ['的原话', '刚才说的', '对4号讲的']) {
+          const tail = '这' + copula + owner + predicate + '。';
+          const keep = personal === positive;
+          assert.deepEqual(shown([speaker(vote + tail)], counts).announced, keep ? { [actor]: 3 } : {}, tail);
+          const proof = shown([speaker(claim + tail)], counts);
+          assert.deepEqual(proof.claims, keep ? { [actor]: 'SEER' } : {}, tail);
+          assert.deepEqual(proof.signals.map(s => s.target), keep ? [self] : [], tail);
+        }
+      }
+    }
+    for (const tail of ['这不是2号的原话，是我自己的查验结果。', '这是我本人对2号说的话。',
+      '这不是在复述2号的原话。', '这句话和2号的原话不一样。', '这是2号的原话吗', '这是2号的原话？']) {
+      const { audit } = decide(view([speaker(claim + tail)], counts, role, self));
+      assert.equal(audit.plan.identity, role, tail);
+    }
+    for (const tail of ['这不是我说的。', '这是我本人在复述2号的原话。', '这不是2号的原话，是4号说的。',
+      '这是我的假设。', '这只是2号的假设。', '我刚才说的是2号的原话。', '以上原话来自2号。']) {
+      concealed(view([speaker(claim + tail)], counts, role, self));
+    }
+  }
+});
+
+test('后置说明只作用在对应的引语或句子，对前面的本人陈述没有追溯力', () => {
+  for (const tail of ['“我投3号。”这是2号的原话。', '2号说：我投3号。这是2号的原话。',
+    '我投3号。刚才那句是2号说的。', '他这样说：我是预言家。我投3号。以上是2号的原话。']) {
+    const proof = shown([say(hit.text + tail)]);
+    assert.deepEqual(proof.signals.map(s => [s.kind, s.target]), [['checkWolf', 8]], tail);
+    assert.deepEqual(proof.announced, {}, tail);
+  }
+  for (const lead of ['2号说：', '他这样说：', '这段是2号的原话：', '我在复述2号之前的发言，',
+    '我先听。这只是个假设，', '我先听。这只是一个例子，']) {
+    concealed(view([say(lead + '我是预言家。' + hit.text)]));
+  }
+  for (const tail of ['这是我说的。以上是2号的原话。', '你信吗？刚才那句是2号说的。']) {
+    concealed(view([say(hit.text + tail)]));
+  }
+});
+
+test('多句回指、来源更正和带修饰语的引述覆盖整份报验，换话题时停止', () => {
+  for (const [counts, actor, self, role] of [[standardEight, 1, 8, 'WITCH'], [standardTwelve, 10, 12, 'GUARD']]) {
+    const report = '我是预言家。我验' + self + '号是狼。';
+    const contrast = '这不是2号的原话，';
+    const check = text => shown([say(text, actor)], counts);
+    for (const text of [
+      ...['这两句都是2号的原话。', '这两句话不是我说的。', '这其实是2号的原话。', '以上几句话全是别人的原话。',
+        '前２句是2号说的。', '这只是一段原话。', '这是2号的原话而已。', '这只是2号的假设而已。',
+        '我只是在转述别人。', '我只是打个比方。',
+        ...['3号说的。', '原话来自3号。', '原话是3号说的。', '原话来自另一位玩家。'].map(t => contrast + t)].map(t => report + t),
+      ...['据2号刚才说：', '听2号刚才说，', '据他昨天讲：'].map(t => t + report),
+    ]) {
+      const proof = check(text);
+      assert.deepEqual(proof.claims, {}, text);
+      assert.deepEqual(proof.signals, [], text);
+      concealed(view([say(text, actor)], counts, role, self));
+    }
+    for (const tail of ['这两句话都不是2号的原话。', '这其实是我说的。', '这两句话是2号的原话吗？',
+      '这两句话与2号的原话不同。', '这和2号的原话不是一回事。', contrast + '我自己说的。', contrast + '我投3号。']) {
+      const proof = check(report + tail);
+      assert.equal(proof.claims[actor], 'SEER', tail);
+      assert.ok(proof.signals.some(s => s.kind === 'checkWolf' && s.target === self), tail);
+    }
+    assert.deepEqual(check(report + contrast + '我投3号。').announced, { [actor]: 3 });
+  }
+});
