@@ -22,6 +22,7 @@
 | --- | --- |
 | `day, selfSeat, role, alive` | 天数从 1 起，座位用 1 至 8 的整数，存活列表为座位数组。身份为 WOLF、SEER、WITCH、HUNTER 或 VILLAGER |
 | `phase, round, pk, pkSeats` | 昼夜、当前轮次、是否平票、已知平票候选。夜间协商按本席收到的协商次序编号 |
+| `speaking` | 可选。普通日间发言时，平台顺位与同轮记录相符才有值。`order` 是完整顺序，`spoken` 为已发言者，`pending` 从本席开始列出待发言者。另记日、轮、渠道、来源和完整性 |
 | `counts` | 按上述身份名给出各身份总人数 |
 | `publicHunter` | 可选。只有开局规则确认猎人天亮公开询问、被毒不能开枪时为 true。缺省时兼容旧版私下技能窗口 |
 | `events` | 按时间排列的公开记录。每条有 type、day、seat。speech 有 text，vote 有 target（弃票为 null）和 round，reveal 有 role，death 记录出局原因，hunterResult 区分已开枪、主动放弃、超时、熔断和异常 |
@@ -32,7 +33,7 @@
 
 ## 证据如何进入决策
 
-[发言规划提案](docs/adr/0022-speech-planning.md)说明后续如何识别问题、核对主张授权和实际交付。当前运行路径仍按下文及 [ADR-0003](docs/adr/0003-structured-speech.md) 执行。
+[发言规划](docs/adr/0022-speech-planning.md)先从适配器接收顺位。核心在过滤不可见事件后复核，缺失时保留未知。发言组织沿用 [ADR-0003](docs/adr/0003-structured-speech.md)。
 
 `core/board.mjs` 统一维护当前八人标准板角色和开局席次。发言、训练与证据汇总按角色总数识别座位，席位集合不从存活名单反推。`core/seat-text.mjs` 用完整席号和原文位置连接训练与推理。[发言模型的角色与标注范围](docs/adr/0008-claim-coverage.md)由模型布局和样本共同限定。十二席的守卫自称单独评测，发言标签不改变实际角色配置。八人专用的身份枚举、票权、重投、技能与赛后协议单独验收。
 

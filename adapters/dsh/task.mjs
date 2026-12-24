@@ -1,5 +1,6 @@
 import { eightSeats as seats, standardEight as standard } from '../../core/board.mjs';
 import { resolveBallot } from '../../core/consequences.mjs';
+import { confirmedSpeaking } from '../../core/speaking.mjs';
 import { readPotions } from './potions.mjs';
 import { check, one, readContract, sameSet } from './contract.mjs';
 
@@ -14,10 +15,33 @@ function parts(text, headings) {
   return headers.map((h, i) => text.slice(h.index + h[0].length, headers[i + 1]?.index).trim());
 }
 
-function seatList(value) {
+function optionalSeats(value) {
   if (value === '无') return [];
-  check(/^[1-8]号(?:、[1-8]号)*$/.test(value), 'SEAT_LIST');
+  if (!/^[1-8]号(?:、[1-8]号)*$/.test(value)) return;
   return value.split('、').map(s => Number(s.slice(0, -1)));
+}
+
+function seatList(value) {
+  const list = optionalSeats(value);
+  check(list, 'SEAT_LIST');
+  return list;
+}
+
+// 顺位只读当前局面。三份名单残缺或冲突时仍按原行动契约交卷。
+function speakingOrder(board, view, speakers) {
+  const rows = board.split('\n').filter(line => /当天(?:发言顺序|已发言|尚未发言)/.test(line));
+  if (rows.length !== 1) return;
+  const match = rows[0].match(/^- 当天发言顺序：([^；]+)；当天已发言：([^；]+)；当天尚未发言：([^；]+)。$/);
+  if (!match) return;
+  const [order, spoken, pending] = match.slice(1).map(optionalSeats);
+  if (!order || !spoken || !pending) return;
+  if (speakers.length) {
+    const current = `- 当前发言座位：${view.selfSeat}号。`;
+    if (speakers[0][0] !== current && speakers[0][0] !== current + `你是当天第${spoken.length + 1}位发言。`) return;
+  }
+  return confirmedSpeaking({ ...view, speaking: {
+    day: view.day, round: view.round, channel: 'day', order, spoken, pending, source: 'board', complete: true,
+  } });
 }
 
 function teammate(text, role, selfSeat) {
@@ -469,11 +493,14 @@ function readTurn(text, title, brief, previous) {
   const deadlineMs = deadlines.length ? +deadlines[0][1] : null;
   check(deadlines.length <= 1 && (deadlineMs === null || Number.isSafeInteger(deadlineMs)), 'DEADLINE');
   check(events.every(e => e.type !== 'death' || dead.includes(e.seat)), 'DEATH_CONFLICT');
-  return { type: 'turn', deadlineMs, view: {
+  const view = {
     selfSeat, role, counts, day, phase, round, pk, pkSeats, lastWordNight: phaseName === '夜出局遗言',
     ...(brief.publicHunter && { publicHunter: true }),
     alive, options, limits, events, privateInfo, prior: [],
-  } };
+  };
+  const speaking = phaseName === '天白天发言' && speakingOrder(board, view, speakers);
+  if (speaking) view.speaking = speaking;
+  return { type: 'turn', deadlineMs, view };
 }
 
 export function parseTask(input, brief, previous) {
