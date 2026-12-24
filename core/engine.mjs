@@ -12,7 +12,7 @@ import { deliver } from './speech.mjs';
 
 const daytime = new Set(['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN']);
 
-export const versions = Object.freeze({ algorithmVersion: 'local-rules-25', strategyVersion: strategy.version });
+export const versions = Object.freeze({ algorithmVersion: 'local-rules-26', strategyVersion: strategy.version });
 export const twelveVersions = Object.freeze({ ...versions, strategyVersion: 'twelve-seat-v2' });
 
 // 替换函数仅用于受控的本地对照。任务解析、合法性、可见性和提交仍由同一条路径负责。
@@ -206,6 +206,7 @@ function evaluate(input, methods) {
     ...(claimEvidence && { claimEvidence }),
     ...(reportConflicts && { reportConflicts }),
     evidence: { ballots, signals, statements, claims, announced, tentative, cast,
+      ...(table.voteSource && { voteSource: table.voteSource }),
       ...(table.sheriffBallots && { sheriffBallots: table.sheriffBallots }),
       ...(confirmed && { confirmed: { ballots: confirmed.ballots, signals: confirmed.signals, claims: confirmed.claims,
         announced: confirmed.announced, tentative: confirmed.tentative } }) },

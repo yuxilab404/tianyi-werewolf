@@ -329,12 +329,21 @@ def semantic_summary(game, env):
     audits = [r['audit'] for r in records if r['type'] == 'turn']
     require(audits and all(a.get('semanticVersion') == version for a in audits), 'semantic replay mismatch')
     statements = [s for a in audits for s in a['evidence']['statements']]
-    # 规则只补充明确的身份声明、退水、弃票和撤票，其余条目都须来自模型。
+    algorithm = records[0]['versions']['algorithmVersion']
+    require(all(r['versions']['algorithmVersion'] == algorithm for r in records) and
+            all(a['algorithmVersion'] == algorithm for a in audits), 'algorithm version mismatch')
+    # 十二人序列模型停用整组票向时，已绑定的算法与每轮审计都必须标明规则来源。
+    rule_votes = game.twelve and algorithm.endswith('-rule-votes')
+    require(all(a['evidence'].get('voteSource') == ('rules' if rule_votes else None) for a in audits),
+            'unexpected vote source')
+    allowed = {'claim', 'withdraw', 'abstain'}
+    if rule_votes:
+        allowed.update({'vote', 'pastVote'})
     supplements = [s for s in statements if 'estimate' not in s]
-    require(all(s['kind'] in {'claim', 'withdraw', 'abstain'} for s in supplements), 'unexpected statement source')
+    require(all(s['kind'] in allowed for s in supplements), 'unexpected statement source')
     info = dict(seats=12 if game.twelve else 8, loaded_eight='TIANYI_SEMANTIC_SHA256' in env,
                 loaded_twelve='TIANYI_TWELVE_CNN_SHA256' in env, loaded_pairs='TIANYI_PAIR_SHA256' in env,
-                pinned_records=len(rows), audited_turns=len(audits),
+                pinned_records=len(rows), audited_turns=len(audits), rule_votes=rule_votes,
                 estimates=len(statements) - len(supplements), rule_supplements=len(supplements))
     if not game.twelve and 'TIANYI_PAIR_SHA256' in env:
         expected = 'pair-logit-v2:' + env['TIANYI_PAIR_SHA256']

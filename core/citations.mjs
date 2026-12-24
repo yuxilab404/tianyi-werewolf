@@ -122,7 +122,8 @@ export function citationTable(table, counts = table.counts) {
     for (const [at, clause] of clauses.entries()) {
       const recent = previous.get(actor);
       previous.delete(actor);
-      if (!clause.personal && !clause.mention?.denied) continue;
+      // 归属存疑只能收紧引用。仍核对原先生效的否认和冲突，避免挡住撤回后又允许公开旧查杀。
+      if (!clause.personal && !clause.revokeOnly && !clause.mention?.denied) continue;
       // 规则层已经处理明确的身份撤销；只同步报验比对范围，退选不撤身份。
       if (clause.scope === 'claim' && clause.mode === 'direct' ||
           clause.kind === 'claim' && clause.mode === 'denied' && clause.role === 'SEER') checks.clear();

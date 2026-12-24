@@ -57,7 +57,10 @@ function fragments(text, size, sheriff) {
         if (/[。！!？?；;]/.test(piece)) {
           last.end = true;
           // 闭引号外的句末也结束外层转述，内引号中的句末只管内层。
-          if (!scope.parent && last.scope !== scope) scope = {};
+          if (!scope.parent && last.scope !== scope) {
+            last.outerEnd = true;
+            scope = {};
+          }
         }
       }
     } else if (!/^[”’」』]$/.test(piece)) {
@@ -99,6 +102,7 @@ const address = /^(?:各位|大家|你们|你|[1-9]\d*号)$/;
 // 评价请求的宾语可以引出原话。只认紧邻发言名词或转述动词的来源，不把句首被问席当来源。
 const speechSource = /(?:([1-9]\d*)号|他|她|有人|别人)(?:刚才|之前|昨天)?(?:(?:说|讲|提到)(?:过)?的?|(?:(?:说|讲)的|的)?(?:这|那)?(?:段|句)?(?:发言|原话|话|陈述|说法|报验|查验)(?:结果)?)(?:是|如下)?$/;
 const evaluation = /(?:^|你们?|请|麻烦)(?:怎么看|如何看待|评价|点评)(?=.)/;
+const clauseBody = text => text.replace(/^(?:但是|可是|不过|但|那么)/, '').replace(timePrefix, '');
 const ownTopic = /^(?:至于|说到|轮到|回到)我(?:自己|本人)?$/;
 
 function quotedSource(text, part, next, speaker) {
@@ -213,9 +217,170 @@ function classify(body, reference, actor, field, roles, ballot) {
   return { kind: 'unknown', target: who ? +who : null };
 }
 
+// 引语既可能先交代来源，也可能在说完几个栏目后才给出来源。只给举证用的分句标注作用域。
+// 冒号只拆分句子。说话人可以用“我澄清：”撤销查杀，也可以用它重申本人判断。
+const illustration = /假定|假设|假使|设想|想象|试想|换位想|比如|例如|示例|例子|举例|打个比方|模仿|模拟|推演/u;
+const quotation = /原话|原句|(?:说|讲)过?的(?!是)|复述|转述|引用|来自\d+号|(?:他|她|别人|某人|有人|\d+号)的(?:话|意思|说法|发言|报验)/u;
+// 只在明确说“一句”时缩小范围。多句、数量不明或夹有修饰语时仍核对整个引述。
+const retrospective = /^(?:这|這|那|此|我?刚才|前面|上面|以上|上述|上文|我?刚刚|前|上|说的|原话|原句)(?:这|那)?((?:1|一)?句)?/u;
+const deniedSpeech = /^(?:我)?(?:并)?(?:(?:从来?)?没(?:有)?|从未|不曾)(?:这么|这样)?(?:说|讲|表示|声称|承诺|提到|表述)过?$/u;
+// 先取施事者，再解析受话人和修饰语。“我对他这样说”和“他对我这样说”的末尾相同。
+const speechVerb = /所?(?:说|讲|表述)过?$/u;
+const addressee = /(?:对|向|跟)(?:我|你|他|她|大家|你们|\d+号)$/u;
+const manner = /(?:刚才|刚刚|之前|昨天|也|会|想|曾经|曾|才|还|亲口|这样|这么)+$/u;
+
+function senderOf(phrase) {
+  return phrase.replace(timePrefix, '').replace(manner, '').replace(addressee, '').replace(manner, '');
+}
+
+function speechActor(actor, speaker) {
+  if (/^(?:我(?:本人|自己)?|本人)$/u.test(actor) || actor === speaker + '号') return 'self';
+  if (/^(?:你|他|她|有人|别人|某人|\d+号)$/u.test(actor)) return 'other';
+  return 'unknown';
+}
+
+function otherVoice({ text, colon }, speaker) {
+  if (!speechVerb.test(text)) return false;
+  const phrase = text.replace(speechVerb, '');
+  const sender = senderOf(phrase);
+  const actor = speechActor(sender, speaker);
+  if (actor !== 'unknown') return actor === 'other';
+  return colon && !/^(?:我|本人)/u.test(sender) ||
+    /(?:他|她|有人|别人|某人|\d+号|让我|口气)$/u.test(sender) || /(?:这样|这么)$/u.test(phrase);
+}
+
+// 在引导词处判断否定，不能用句子中与设例无关的否定排除整个假设。
+function affirmativeCue({ text, colon }, cue, identifying = false) {
+  if (!cue) return false;
+  const before = text.slice(0, cue.index);
+  const after = text.slice(cue.index + cue[0].length);
+  // 所属短语把假设当成讨论对象。若后面直接引出正文，仍按引语核对。
+  if (!colon && !identifying && /(?:他|她|你|我|本人|别人|某人|\d+号)的$/u.test(before) &&
+      !/^(?:是|如下)$/u.test(after)) return false;
+  return !/(?:别|不|没|并非|无需|不必)(?:用|要|有|是|需要)?(?:再|在)?(?:做|作|说|举)?(?:个)?$/u.test(before) &&
+    !/^(?:并)?不成立/u.test(after);
+}
+
+// 后置说明先拆出所指、系词和来源。只有断言来源时才回看前文，问句和对原话的评价没有归属效力。
+const attributionVerb = /不是|并非|是|属于|来自|出自|纯属/u;
+// 单独的“话”须有领属结构。“实话”等评价或强调不提供说话人。
+const speechNoun = /(?:原话|原句|(?<=的)话|发言|说法|意思|报验|查验结果)$/u;
+const relay = /复述|转述|引用|模仿|模拟/u;
+const quoteCue = text => quotation.test(text) && !/失实|误解|不准确|不成立/u.test(text);
+
+function attribution(part, speaker, continuation, next, roles) {
+  const { text } = part;
+  if (part.colon || part.question || /[吗呢吧]$|是否|是不是/u.test(text)) return;
+  // 时间前缀限定后面的条件，不回指刚才的独立声明。
+  if (conditionIntro.test(clauseBody(text))) return;
+  const pointer = retrospective.exec(text);
+  const selfReport = /^我(?:只|在)/u.test(text) && (part.end || !next);
+  // 以来源谓语为界，前面的数量、程度和语气修饰语不参与人称判断。
+  // 更正同一段的来源时可以直接接“某人说的”，新话题则必须重新匹配引述语法。
+  const description = text.slice(pointer?.[0].length ?? 0).replace(/(?:啊|呀|啦|哦|没错)$/u, '');
+  const verb = attributionVerb.exec(description);
+  if (!pointer && !selfReport && !continuation && verb?.index !== 0) return;
+  const predicate = verb ? description.slice(verb.index + verb[0].length) : description;
+  const negative = verb?.[0] === '不是' || verb?.[0] === '并非';
+  const single = pointer ? !!pointer[1] : !!continuation?.single;
+  // 转述的施事者不等于原话的作者。否认自己在转述，也不能据此肯定原话来自他人。
+  const cue = relay.exec(text) ?? illustration.exec(text);
+  if (cue) {
+    // 没有回指对象且还未收句时，设例词引出下文。
+    if (!pointer && !continuation && next && !part.end) return;
+    return { single, exclude: !negative && affirmativeCue(part, cue, !!verb) };
+  }
+  const phrase = predicate.replace(speechNoun, '');
+  const owner = phrase.replace(/的$/u, '');
+  const origin = verb?.[0] === '来自' || verb?.[0] === '出自';
+  if (!origin && owner === predicate) {
+    // 句尾有未识别的成分时，仍保留原有的引述限制，不能凭解析失败放行。
+    if (verb && quoteCue(predicate)) return { single, exclude: true };
+    return;
+  }
+  const sender = owner.replace(speechVerb, '');
+  const subject = senderOf(sender);
+  const actor = speechActor(subject, speaker);
+  // “的话”也可以结束条件从句。没有回指时，须能找到说话人或引述动作，才据此撤销前文。
+  if (!pointer && !continuation && !origin && !part.end && next && predicate.endsWith('的话') &&
+      sender === owner && actor === 'unknown' && !roles.has(subject) &&
+      !/\d+号|(?:人|位|玩家|牌手|队友|对手|警长|本人)$/u.test(subject)) return;
+  if (!origin && actor === 'unknown' && phrase === predicate && sender === owner) return;
+  // 明确否认他人来源保留已有依据。来源不清的引文不能授权公开。
+  const confirms = actor === 'self' ? !negative : actor === 'other' && negative;
+  return { single, exclude: !confirms };
+}
+
+function citationFrames(parts, roles, speaker) {
+  let block = [];
+  let example = false;
+  let introduced = false;
+  let continuation;
+  for (const [i, part] of parts.entries()) {
+    if (part.scope.parent) {
+      // 独立引号是新的引述范围。嵌在设例中的引号仍受外层条件约束。
+      if (parts[i - 1]?.end) block = [];
+      continuation = undefined;
+      if (part.outerEnd) introduced = false;
+      continue;
+    }
+    const next = parts[i + 1];
+    const text = part.text;
+    if (ownTopic.test(clauseBody(text))) {
+      example = false;
+      introduced = false;
+      block = [];
+    }
+    const demo = affirmativeCue(part, illustration.exec(text));
+    const source = attribution(part, speaker, continuation, next, roles);
+    if (source && (block.length || part.end || !next)) {
+      if (source.exclude) {
+        // “那句”只指最后一句。“以上”可以跨栏目、句号和插入的提问。
+        let content = false;
+        for (let j = block.length - 1; j >= 0; j--) {
+          block[j].framed = true;
+          content ||= !block[j].question;
+          if (source.single && content && block[j - 1]?.end) break;
+        }
+      }
+      // “不是甲说的，是乙说的”共享同一个指代范围。
+      continuation = source;
+      part.framed = true;
+      // 同一句设例或转述的正文仍可能在逗号后。句末才结束这个范围。
+      example = source.exclude && demo && !part.end;
+      introduced = source.exclude && relay.test(text) && !part.end && !next?.scope.parent;
+      continue;
+    }
+    if (continuation) block = [];
+    continuation = undefined;
+    if (demo || /^(?:我)?(?:如果|假如|要是|倘若|若)(?:$|我(?:是|说|讲))/u.test(text)) example = true;
+    const linked = quotedSource(text, part, next, speaker) || deniedSpeech.test(text) ||
+      otherVoice(part, speaker) || affirmativeCue(part, relay.exec(text)) ||
+      quoteCue(text) && (part.colon || /(?:是|如下|原话|说的|一句|念|一下|转述|复述)$/u.test(part.source)) ||
+      part.colon && /说话|复读/u.test(text);
+    // 另起的有主引文有自己的来源。末尾对这段引文的说明不能追溯到先前本人的报验。
+    if (!part.end && next && linked) block = [];
+    if (linked && !part.end && !next?.scope.parent) introduced = true;
+    // 转述里的身份和下一句查验常属同一份报验，栏目和换行都不单独改变说话人。
+    const extendsReport = (example || introduced) && part.end &&
+      classify(text, null, speaker, part.field, roles, part.ballot).kind === 'claim';
+    if (example || introduced) part.framed = true;
+    block.push(part);
+    if (part.end && !part.fieldBoundary && !extendsReport) {
+      introduced = false;
+      if (!demo) example = false;
+    }
+    if (part.question) {
+      example = false;
+      introduced = false;
+    }
+  }
+}
+
 function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eventIndex, size, inspect) {
   const roles = claimRoles(size).includes('GUARD') ? guardRoles : basicRoles;
   const parts = fragments(text, size, sheriff);
+  if (inspect) citationFrames(parts, roles, speaker);
   const statements = [];
   for (const [i, part] of parts.entries()) {
     const { field, scope } = part;
@@ -228,7 +393,7 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
         scope.parent.reportedBlock = undefined;
       }
     }
-    let value = part.text.replace(/^(?:但是|可是|不过|但|那么)/, '').replace(timePrefix, '');
+    let value = clauseBody(part.text);
     if (!scope.parent && !scope.nonPersonal && ownTopic.test(value)) {
       scope.previous = null;
       scope.report = undefined;
@@ -250,7 +415,7 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
     const { kind, target = null, role, scope: subject, leaning } =
       classify(body, scope.reference ?? null, actor, field, roles, part.ballot);
     // 否认说过某句话时，后接的内容属于被否认的引文。只在核对公开依据时收紧范围。
-    const deniedQuote = inspect && /^(?:我)?(?:并)?(?:没(?:有)?|从未|不曾)(?:说|讲|表示|声称|承诺|提到)过?$/.test(value);
+    const deniedQuote = inspect && deniedSpeech.test(value);
     const lead = instruction.test(value) || indirect.test(value) || deniedQuote || source?.actor === null && !next.scope.parent;
     const introducing = reported && !body;
     if (part.lineEnd && !introducing && !lead && !(part.colon && startsCondition)) part.end = true;
@@ -281,13 +446,17 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
     else if (kind === 'claim' && field !== '身份声明' && !/^(?:我|跳|认|底牌|身份|[1-9]\d*号)/.test(main)) mode = 'uncertain';
 
     // 公开引用核对时复用完整分句、票种、归属和否定作用域。原始识别输出不增加字段。
-    if (inspect && !(introducing && !part.end && next)) inspect({
-      ...(part.disavowed && !conditional && !reported && !part.question && !denial.test(body) &&
-        (actor === speaker || actor == null) && { mention: { kind, target, role, denied: true } }),
-      body, ballot: part.ballot, actor, kind, mode, target, tentative, role, scope: subject,
-      personal: actor === speaker && !reported && !conditional && !scope.parent && !scope.nonPersonal &&
-        !directed && !part.question && field !== '追问' && field !== '争票'
-    });
+    if (inspect && !(introducing && !part.end && next)) {
+      const personal = actor === speaker && !reported && !conditional && !scope.parent && !scope.nonPersonal &&
+        !directed && !part.question && field !== '追问' && field !== '争票';
+      inspect({
+        ...(part.disavowed && !conditional && !reported && !part.question && !denial.test(body) &&
+          (actor === speaker || actor == null) && { mention: { kind, target, role, denied: true } }),
+        body, ballot: part.ballot, actor, kind, mode, target, tentative, role, scope: subject,
+        personal: personal && !part.framed,
+        ...(personal && part.framed && { revokeOnly: true }),
+      });
+    }
     if (target) scope.reference = target;
     scope.previous = reported && !part.end ? actor : null;
     scope.pendingCondition = conditional && !part.end;
@@ -314,7 +483,7 @@ export function citationClauses(event, size) {
   const clauses = [];
   const roles = claimRoles(size).includes('GUARD') ? guardRoles : basicRoles;
   parseSpeech(event, 0, size, c => {
-    if (c.personal && (c.kind === 'unknown' || c.kind === 'vote' && c.mode === 'uncertain')) {
+    if ((c.personal || c.revokeOnly) && (c.kind === 'unknown' || c.kind === 'vote' && c.mode === 'uncertain')) {
       c.mention = citationMention(c.body, c.actor, roles);
     }
     clauses.push(c);

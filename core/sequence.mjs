@@ -254,5 +254,7 @@ export function createSequenceEncoder(data) {
 export function createSequence(data) {
   const model = validate(data);
   const classify = speech => decode(encode(model, speech), speech, model);
-  return Object.assign(classify, { boardSize: model.boardSize });
+  // 能力由已校验的标签与阈值决定。启用但没有命中仍是一次有效判断。
+  const voteEnabled = model.fields.some((field, i) => voteFields.includes(field) && model.threshold[i] !== null);
+  return Object.assign(classify, { boardSize: model.boardSize, voteEnabled });
 }
