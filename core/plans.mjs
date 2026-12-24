@@ -10,6 +10,7 @@ import { assessmentsFor } from './assessment.mjs';
 import { assessStance } from './stance.mjs';
 import { appealFor } from './appeal.mjs';
 import { continuityFor } from './continuity.mjs';
+import { suspicionBasis } from './suspicion.mjs';
 
 export { reviewPlan } from './commitments.mjs';
 
@@ -202,7 +203,7 @@ function publicFields(plan, limit, counts) {
     fields.行动计划 = actionType === 'DAY_VOTE_ABSTAIN' ? ['这轮我弃票。', '弃票', '弃'] :
       target === self ? ['这票给我自己。', '自票'] : [`我投${target}号。`, `投${target}`];
   } else {
-    const basis = target && target !== self && publicBasis(point, target, self);
+    const basis = plan.grounds ?? (target && target !== self && publicBasis(point, target, self));
     const focused = plan.checkedWolf || opposedBy(plan, target);
     const answered = plan.assessments?.some(item => item.shared);
     if (basis && !answered && !(plan.response?.actor === target && point.kind === plan.response.kind) &&
@@ -224,6 +225,7 @@ function publicFields(plan, limit, counts) {
       if (plan.otherHit) fields.改票条件 = ['若另一名查杀更有机会出局，我会重新考虑合票。', '若另一查杀票多，我会考虑合票。'];
     } else if (plan.lean) {
       fields.当前判断 = [`我倾向投${target}号，尚未定票。`, `我倾向投${target}号。`, `倾向${target}号`];
+      if (plan.stance?.suspicion === target) fields.当前判断.unshift(`我最怀疑${target}号。我倾向投${target}号，尚未定票。`);
       if (point.kind === 'switch') {
         fields.改票条件 = '如果有新证据能解释改票，我会重新考虑。';
       } else if (plan.rivals?.includes(target)) {
@@ -231,13 +233,21 @@ function publicFields(plan, limit, counts) {
       } else if (point.kind === 'accused' || focused) {
         fields.改票条件 = '若查验说法被撤回或出现反证，我会重新评估。';
       }
+    } else if (plan.stance?.strength === 'attention' && plan.stance.suspicion === target) {
+      fields.当前判断 = [`我最怀疑${target}号，还没定票。`, `最怀疑${target}号，待定`, `最怀疑${target}号`];
+    } else if (plan.stance?.shortlist) {
+      const list = plan.stance.shortlist.map(s => s + '号');
+      const names = list.slice(0, -1).join('、') + '和' + list.at(-1);
+      fields.当前判断 = [plan.lastSpeaker ? `我的票会在${names}里选。` : `我在${names}之间比较，还没定票。`, '待定'];
     } else if (plan.stance?.strength === 'attention') {
       fields.当前判断 = [`我先关注${target}号，还没定票。`, `关注${target}号，待定`, `关注${target}号`];
     } else {
       fields.当前判断 = ['我还没定票。', '待定'];
       if (point?.kind === 'opening' || limit === 1) fields.当前判断.push('过');
       if (plan.tied && !basis) fields.判断依据 = '现有信息不足以区分并列候选。';
-      if (!plan.lastSpeaker) fields.行动计划 = '我会对照大家的发言和实际投票。';
+      if (point?.kind === 'opening') {
+        fields.行动计划 = ['现在还没有可核对的发言和票型。我会先看谁说不出怀疑对象，再对照各人的发言和投票。', '我会对照大家的发言和实际投票。'];
+      } else if (!plan.lastSpeaker) fields.行动计划 = '我会对照大家的发言和实际投票。';
       if (point?.kind === 'opening' && !plan.reports) fields.追问 = '请说出你最怀疑的对象和理由。';
     }
   }
@@ -283,6 +293,8 @@ export function planSpeech(view, chosen, table, checks = [], change, sources = {
   if (issues.length) plan.challenges = issues;
   const response = issues[0] ?? plan.questions?.[0];
   if (response) plan.response = response;
+  const pressedBy = speaking && Object.hasOwn(sources, 'pressure') ? sources.pressure() : undefined;
+  if (pressedBy?.length) plan.pressedBy = pressedBy;
   Object.assign(plan, disclosure(view, plan, evidence, checks));
   if (plan.reports) {
     if (plan.report?.wolf && alive.includes(plan.report.seat)) plan.livingHit = plan.report.seat;
@@ -308,6 +320,10 @@ export function planSpeech(view, chosen, table, checks = [], change, sources = {
       const outlook = voteOutlook(target, evidence, sources, view);
       if (outlook) plan.outlook = outlook;
     }
+  }
+  // 遗言点人时用能说明问题的公开理由，不拿对方随便一张票凑数。
+  if (actionType === 'LAST_WORD' && ['ballot', 'suspect', 'vote', 'lean', 'pressure'].includes(plan.point?.kind)) {
+    plan.grounds = suspicionBasis(view, plan, evidence).basis;
   }
   if (actionType === 'DAY_VOTE_ABSTAIN') plan.noTargets = !view.options.some(o => o.targets.length);
   if (speaking && !plan.defense) {

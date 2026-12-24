@@ -36,15 +36,15 @@ test('去掉预测支持后还有其他并列者，不把前两席的差异当�
   assert.equal(result.alternatives.length, 2);
 });
 
-test('可区分但无公开指控依据时只给关注、具体缺口和改判条件，狼队私有偏好不点人', () => {
+test('可区分但无公开指控依据时直说没有硬证据并给改判条件，没有估计时狼人不点人', () => {
   const evidence = table(talk(7, '我是平民。'), { ...talk(4, '我投8号。'), private: true });
   const info = { get privateInfo() { assert.fail('不能直接读取夜间记录'); } };
   const result = assessStance(Object.assign(Object.create(info), view), plan, evidence, ahead);
   assert.equal(result.strength, 'attention');
   assert.equal(result.topicSeat, 4);
   assert.equal(result.pledge, null);
-  assert.match(result.basis[0], /另有1人自报身份.*单独指向4号/);
-  assert.deepEqual(result.evidenceRefs, [0]);
+  assert.match(result.basis[0], /比较各家发言和票型.*没有硬证据/);
+  assert.deepEqual(result.evidenceRefs, []);
   assert.match(result.condition[0], /若4号.*投票.*重新考虑/);
   assert.doesNotMatch(text(result), /8号|我投|查杀|金水|估值|概率|0\.5/);
   const wolf = assessStance({ ...view, role: 'WOLF' }, plan, evidence, ahead);

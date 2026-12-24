@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { eightSeats, standardEight, standardTwelve, twelveSeats } from '../core/board.mjs';
+import { citationTable } from '../core/citations.mjs';
+import { decide } from '../core/engine.mjs';
+import { readTable } from '../core/evidence.mjs';
+import { suspicionBasis } from '../core/suspicion.mjs';
+
+const say = (seat, text, day = 1) => ({ type: 'speech', seat, text, day, round: 1 });
+const view = (events, extra = {}) => ({
+  day: 1, selfSeat: 2, role: 'VILLAGER', alive: eightSeats, counts: standardEight, events, phase: 'day', round: 1,
+  pk: false, publicHunter: true, options: [{ actionType: 'DAY_SPEAK', targets: [] }], limits: { speech: 210 }, prior: [],
+  ...extra, privateInfo: { teammates: [], checks: [], victim: null, proposal: null, ...extra.privateInfo },
+});
+const speaking = (order, at, day = 1) => ({ day, round: 1, channel: 'day', order, spoken: order.slice(0, at),
+  pending: order.slice(at), source: 'board', complete: true });
+const order = [3, 4, 5, 6, 7, 8, 1, 2];
+const doubts = [say(3, '我怀疑6号。'), say(4, '我怀疑6号。'), say(5, '过。'), say(6, '我怀疑3号。'),
+  say(7, '我怀疑6号。'), say(8, '过。'), say(1, '过。')];
+
+test('末位平民说出最怀疑的人、理由和票向', () => {
+  const { action, audit } = decide(view(doubts, { speaking: speaking(order, 7) }));
+  assert.match(action.speech, /我最怀疑6号。我倾向投6号/);
+  assert.match(action.speech, /3号、4号、7号今天质疑过6号/);
+  assert.equal(audit.plan.stance.grounds, 'shared');
+  assert.equal(audit.plan.committed, false);
+  assert.doesNotMatch(action.speech, /【追问】/);
+});
+
+test('不是末位时点名怀疑但不定票，被直接问票向才给倾向', () => {
+  const early = [doubts[0], doubts[1], say(5, '过。')];
+  assert.match(decide(view(early)).action.speech, /我最怀疑6号，还没定票/);
+  const asked = decide(view([...early, say(6, '2号，你准备投谁？')])).action.speech;
+  assert.match(asked, /回应6号。我最怀疑6号。我倾向投6号/);
+});
+
+test('两三人并列最可疑时说清范围，全桌都分不开时不点名', () => {
+  const tied = decide(view([say(3, '我怀疑5号。'), say(4, '我怀疑6号。'), say(7, '我怀疑5号。我怀疑6号。')]));
+  const list = tied.audit.plan.stance.shortlist;
+  if (list) assert.match(tied.action.speech, new RegExp(`${list[0]}号.*${list.at(-1)}号`));
+  const blank = decide(view([3, 4, 5].map(s => say(s, '过。')))).action.speech;
+  assert.match(blank, /还没定票/);
+  assert.doesNotMatch(blank.replace('我是平民', ''), /怀疑\d号|投\d号|\d号和\d号/);
+});
+
+test('怀疑理由优先引用平台公开的票型、翻牌和夜间出局，最后才承认没有硬证据', () => {
+  const vote = { type: 'vote', seat: 6, target: 7, day: 1, round: 1 };
+  const reason = (events, plan = {}) => {
+    const state = view(events, { day: 2 });
+    return suspicionBasis(state, { target: 6, ...plan }, citationTable(readTable(state), state.counts));
+  };
+  const night = { type: 'death', seat: 7, day: 2, phase: 'night', cause: 'night' };
+  assert.match(reason([vote, night]).basis[0], /第1天6号投了7号，7号后来夜里出局/);
+  assert.match(reason([vote, { type: 'reveal', seat: 7, role: 'HUNTER', day: 1 }]).basis[0], /7号已翻牌是好人/);
+  assert.equal(reason([vote, { type: 'reveal', seat: 7, role: 'WOLF', day: 1 }]).kind, 'comparison');
+  const reports = [{ day: 1, seat: 4, wolf: false }];
+  assert.equal(reason([say(6, '我怀疑4号。', 2)], { reports }).kind, 'against-check');
+  assert.equal(reason([say(6, '我怀疑4号。', 2)]).kind, 'comparison');
+  // 昨天的质疑不能说成今天的。
+  assert.equal(reason([say(3, '我怀疑6号。', 1)]).kind, 'comparison');
+  assert.match(reason([]).basis[0], /没有硬证据/);
+});
+
+test('狼人与平民在同一局面下都会点名，且不点同伴', () => {
+  for (const [counts, alive] of [[standardEight, eightSeats], [standardTwelve, twelveSeats]]) {
+    const table = [say(3, '我怀疑6号。'), say(4, '我怀疑6号。'), say(5, '我怀疑8号。')];
+    const wolf = decide(view(table, { role: 'WOLF', alive, counts,
+      privateInfo: { teammates: counts === standardEight ? [6] : [6, 9, 10] } }));
+    const { stance } = wolf.audit.plan;
+    if (stance.suspicion) assert.deepEqual(stance.fiction, { kind: 'suspicion', seat: stance.suspicion });
+    assert.doesNotMatch(wolf.action.speech, /最怀疑6号|投6号|同伴|队友/);
+  }
+});
+
+test('神职被多人施压时亮身份，只有一人质疑时仍隐藏', () => {
+  const potions = [{ day: 1, seat: 5, kind: 'save' }];
+  const witch = events => decide(view(events, { role: 'WITCH', privateInfo: { potions } }));
+  const one = witch([say(3, '我怀疑2号。'), say(4, '过。')]);
+  assert.equal(one.audit.plan.identity, undefined);
+  assert.doesNotMatch(one.action.speech, /女巫|解药/);
+  const two = witch([say(3, '我怀疑2号。'), say(4, '我投2号。')]);
+  assert.deepEqual(two.audit.plan.pressedBy, [3, 4]);
+  assert.match(two.action.speech, /我是女巫.*第1晚我用解药救了5号/);
+  for (const [role, name] of [['HUNTER', '猎人'], ['GUARD', '守卫']]) {
+    const state = targets => view(targets.map(s => say(s, '我怀疑2号。')),
+      { role, counts: standardTwelve, alive: twelveSeats, privateInfo: { guards: [{ day: 1, seat: 5 }] } });
+    assert.doesNotMatch(decide(state([3, 4])).action.speech, new RegExp(name));
+    assert.match(decide(state([3, 4, 5])).action.speech, new RegExp('我是' + name));
+  }
+});
+
+test('不请报查杀的人核对自己的查杀', () => {
+  const { action, audit } = decide(view([say(1, '我是预言家。我验7号是狼。')], { counts: standardTwelve, alive: twelveSeats,
+    sheriffSeat: 1 }));
+  assert.equal(audit.plan.target, 7);
+  assert.ok(!audit.plan.outreach.candidates.includes(1));
+  assert.doesNotMatch(action.speech, /【争票】1号/);
+});

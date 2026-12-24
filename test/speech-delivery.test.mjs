@@ -21,12 +21,14 @@ test('收回查杀不能迫使女巫披露身份和用药或继续号召针对�
   assert.match(decide({ ...view, events: [say(1, '我验3号是狼。')] }).action.speech, /女巫.*用药.*报我查杀/);
 });
 
-test('狼人的放逐收益不能成为怀疑他人的依据', () => {
+test('狼人照平民的习惯点名怀疑，单列为虚构，不点同伴也不透露收益', () => {
   const view = { ...day, role: 'WOLF', privateInfo: { teammates: [8] },
     events: [say(1, '我是预言家。3号，你最怀疑谁？'), say(2, '我验1号是狼。')] };
   const { action, audit } = decide(view);
   assert.equal(audit.roleCertainty[1].wolf, false);
-  assert.doesNotMatch(action.speech, /我更怀疑|我最怀疑|队友|屠边/);
+  assert.match(action.speech, /我最怀疑1号/);
+  assert.deepEqual(audit.plan.stance.fiction, { kind: 'suspicion', seat: 1 });
+  assert.doesNotMatch(action.speech, /怀疑8号|投8号|队友|屠边|收益/);
   assert.match(action.speech, /回应1号/);
 });
 

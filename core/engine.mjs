@@ -4,6 +4,7 @@ import { boardSize, isSeatKey, isTwelve, isWolf } from './board.mjs';
 import { isTwelveAction, twelveData } from './twelve-actions.mjs';
 import { readTable } from './evidence.mjs';
 import { forecastVotes } from './forecast.mjs';
+import { pressureOn } from './suspicion.mjs';
 import { infer, weight } from './worlds.mjs';
 import { evaluateCandidates, rankCandidates, scoreAction, strategy } from './candidates.mjs';
 import { reviewPlan, planSpeech } from './plans.mjs';
@@ -11,7 +12,7 @@ import { deliver } from './speech.mjs';
 
 const daytime = new Set(['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN']);
 
-export const versions = Object.freeze({ algorithmVersion: 'local-rules-24', strategyVersion: strategy.version });
+export const versions = Object.freeze({ algorithmVersion: 'local-rules-25', strategyVersion: strategy.version });
 export const twelveVersions = Object.freeze({ ...versions, strategyVersion: 'twelve-seat-v2' });
 
 // 替换函数仅用于受控的本地对照。任务解析、合法性、可见性和提交仍由同一条路径负责。
@@ -171,6 +172,7 @@ function evaluate(input, methods) {
     supports: (eventIndex, kind, target) => !methods.classify || table.statements.some(s =>
       s.eventIndex === eventIndex && s.actor === s.speaker && s.kind === kind && s.target === target &&
       s.estimate && !s.estimate.withheld && !s.estimate.conflict && !s.estimate.conditional && s.mode === 'uncertain'),
+    pressure: () => pressureOn(view, table),
     tied: () => methods.rank === rankCandidates && alternatives[1]?.score === selected.score,
   };
   // 推测可参与加权和预测。公开举证只用规则与模型都认可的说法，不能仅据模型命中指称某人跳身份或改票。

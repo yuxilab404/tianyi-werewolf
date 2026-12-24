@@ -141,12 +141,12 @@ export function addressAnswer(plan, fields, required, limit) {
       reply('suspicion', '判断依据', null, opinions);
     } else {
       // 票向和身份判断分开批准，同分时不靠轮序点人。
-      const compare = plan.lean && plan.stance?.suspicion === plan.target;
-      suspicion = compare ? `我更怀疑${plan.target}号。` :
+      const compare = plan.stance?.suspicion === plan.target && ['lean', 'attention'].includes(plan.stance.strength);
+      suspicion = compare ? `我最怀疑${plan.target}号。` :
         plan.point?.kind === 'revealed' && plan.point.wolf ? `${plan.target}号已翻狼。` :
           '我还分不出谁最可疑。';
       const variants = options(fields[current]);
-      fields[current] = [...variants.map(text => suspicion + text), ...variants];
+      fields[current] = [...variants.map(text => text.startsWith(suspicion) ? text : suspicion + text), ...variants];
       reply('suspicion', current, null, opinions);
     }
   }

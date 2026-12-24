@@ -1,4 +1,5 @@
 import { boardSize, isSeatNumber, isWolf } from './board.mjs';
+import { underFire } from './suspicion.mjs';
 
 const publicSpeech = type => type === 'DAY_SPEAK' || type === 'LAST_WORD' || type === 'SHERIFF_SPEAK';
 const visible = (entry, view, size) => Number.isSafeInteger(entry.day) && entry.day > 0 &&
@@ -56,7 +57,8 @@ export function disclosure(view, plan, evidence, checks) {
   const claims = evidence.claims ?? {};
   const rivals = counts?.[role] === 1 ? Object.keys(claims).map(Number)
     .filter(seat => seat !== selfSeat && claims[seat] === role) : [];
-  const challenged = last || plan.defense || plan.response?.kind === 'checkWolf' || rivals.length > 0;
+  const challenged = last || plan.defense || plan.response?.kind === 'checkWolf' || rivals.length > 0 ||
+    underFire(view, plan.pressedBy);
   if (role === 'SEER') {
     if (speech) {
       result.identity = role;
