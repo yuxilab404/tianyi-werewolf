@@ -1,5 +1,5 @@
 import { isEight, isTwelve, seatsFor } from './board.mjs';
-import { resolveBallot } from './consequences.mjs';
+import { chooseAppeal } from './appeal-outcome.mjs';
 import { isExile } from './ballot-scope.mjs';
 
 // 发言阶段还没有本席的投票契约。仅在已确认板型与票权后模拟下一次投票。
@@ -13,18 +13,23 @@ function windowFor(view, plan) {
       !alive.includes(selfSeat) ||
       !alive.every(s => seats.includes(s)) || new Set(alive).size !== alive.length ||
       view.round != null && view.round !== round) return;
-  if (pk && (!plan.defense || !pkSeats?.includes(selfSeat) || pkSeats.length < 2 ||
+  if (pk && (!plan.defense || !pkSeats?.includes(selfSeat) || pkSeats.length < 2 || pkSeats.length >= alive.length ||
       !pkSeats.every(s => alive.includes(s)) || new Set(pkSeats).size !== pkSeats.length)) return;
-  const targets = pk ? pkSeats : alive;
+  const voting = view.options.some(o => ['DAY_VOTE', 'DAY_VOTE_ABSTAIN'].includes(o.actionType));
+  const declared = view.options.filter(o => o.actionType === 'DAY_VOTE').flatMap(o => o.targets);
+  const targets = pk ? pkSeats : voting ? declared : alive;
+  if (voting && (pk || !targets.every(s => alive.includes(s)) || new Set(targets).size !== targets.length)) return;
   const voters = pk ? alive.filter(s => !targets.includes(s)) : alive;
-  return { round, targets, voters };
+  const abstain = !voting || view.options.some(o => o.actionType === 'DAY_VOTE_ABSTAIN');
+  return { round, targets, voters, abstain };
 }
 
+const inRound = (item, day, round) => isExile(item) && item.day === day && (item.round ?? 1) === round;
+
 function listen(actor, view, plan, evidence, round) {
-  const current = item => isExile(item) && item.day === view.day && item.actor === actor &&
-    (item.round === round || round === 1 && item.round == null);
+  const current = item => inRound(item, view.day, round) && item.actor === actor;
   const ballot = evidence.ballots.find(current);
-  const first = view.pk && evidence.ballots.find(b => b.actor === actor && b.day === view.day && b.round === 1);
+  const first = view.pk && evidence.ballots.find(b => isExile(b) && b.actor === actor && b.day === view.day && b.round === 1);
   const listener = { actor, asked: plan.questions?.some(q => q.actor === actor) ?? false,
     ...(first && { first: { target: first.target, eventIndex: first.eventIndex } }) };
   if (ballot) return { ...listener, state: 'cast', target: ballot.target, eventIndex: ballot.eventIndex };
@@ -36,15 +41,27 @@ function listen(actor, view, plan, evidence, round) {
   if (challenge) listener.challenge = { kind: challenge.kind, eventIndex: challenge.eventIndex };
   const mentions = personal.filter(s => s.kind === 'vote' || s.scope === 'vote');
   const recent = mentions.at(-1);
+  const explicit = mentions.findLast(s => s.tentative || (s.mode === 'direct' && !(s.kind === 'withdraw' && s.target)));
+  if (explicit?.kind === 'abstain') return { ...listener, state: 'abstain', target: null, eventIndex: explicit.eventIndex };
   const firm = evidence.announced[actor];
   const lean = evidence.tentative[actor];
   const position = mentions.findLast(s => s.kind === 'vote' && (s.mode === 'direct' && s.target === firm ||
     s.tentative && s.target === lean));
-  const conditional = recent?.mode === 'conditional' && recent.kind === 'vote' && recent.target;
+  // 条件句不能覆盖仍然有效的本人承诺，也不能单独建立承诺。
+  const conditional = recent?.mode === 'conditional' && recent.kind === 'vote' && recent.target &&
+    position?.mode !== 'direct';
   if (conditional || position) {
     const { target, eventIndex } = conditional ? recent : position;
     const state = conditional ? 'conditional' : position.tentative ? 'tentative' : 'announced';
     return { ...listener, state, target, eventIndex };
+  }
+  const revoked = evidence.voteRevisions?.[actor];
+  if (Number.isInteger(revoked) && evidence.events.some((e, i) => (evidence.eventIndices?.[i] ?? i) === revoked &&
+      e.day === view.day && (e.round ?? 1) === round) && !(recent?.eventIndex > revoked)) {
+    return { ...listener, state: 'withdrawn', eventIndex: revoked };
+  }
+  if (recent?.kind === 'vote' && recent.mode === 'denied' && first && recent.target === first.target) {
+    return { ...listener, state: 'withdrawn', eventIndex: recent.eventIndex };
   }
   if (recent?.scope === 'vote' && recent.mode === 'direct') {
     const prior = mentions.slice(0, -1).some(s => s.kind === 'vote' && (s.mode === 'direct' || s.tentative));
@@ -56,10 +73,11 @@ function listen(actor, view, plan, evidence, round) {
 }
 
 // 实投固定。公开定向和首投延续仅是假设；条件票、倾向和无表态者仍可投向任何一方。
-function assumptions(view, plan, listeners, targets, sources) {
+function assumptions(view, plan, listeners, { targets, abstain }, sources, missed) {
   const cast = {}, assumed = {};
   for (const { actor, state, target, first } of listeners) {
     if (state === 'cast') cast[actor] = target;
+    else if (state === 'abstain' && abstain) assumed[actor] = null;
     else {
       const direction = state === 'announced' ? target : state === 'unknown' ? first?.target : null;
       if (targets.includes(direction) && sources.prediction?.(actor) === direction) assumed[actor] = direction;
@@ -67,33 +85,7 @@ function assumptions(view, plan, listeners, targets, sources) {
   }
   // 只模拟本席也按当前方向行动的分支，不据此创建承诺。
   if (!view.pk) assumed[view.selfSeat] = plan.target;
-  return { cast, assumed };
-}
-
-// 找一组其他人投法完全相同、只改变听众一票的对照，结果仅表示有这种机会。
-// 未定票先尝试集中给主张目标或其竞争者，找到见证即停，不用分支数估算概率。
-function opportunity(view, window, listener, target, { cast, assumed }) {
-  const { voters, targets } = window;
-  const { actor } = listener;
-  const ballots = { ...cast, ...assumed };
-  delete ballots[actor];
-  const unknown = voters.filter(s => s !== actor && !Object.hasOwn(ballots, s));
-  const simulate = choice => resolveBallot({ alive: view.alive, targets, pk: view.pk,
-    counts: view.counts, sheriffSeat: view.sheriffSeat,
-    ballots: { ...ballots, [actor]: choice } });
-  const alternative = assumed[actor] ?? listener.target;
-  const rivals = targets.includes(alternative) && alternative !== target ? [alternative] :
-    targets.filter(s => s !== target && s !== actor);
-  for (const rival of rivals) {
-    for (let n = 0; n <= unknown.length; n++) {
-      unknown.forEach((s, i) => { ballots[s] = i < n ? target : rival; });
-      const after = simulate(target);
-      if (!after.leaders.includes(target)) continue;
-      const before = simulate(rival);
-      if (before.exile === target || before.leaders.includes(target) && after.exile !== target) continue;
-      return { rival, otherVotes: ballots, before, after };
-    }
-  }
+  return { cast, assumed, ...(missed.length && { missed }) };
 }
 
 function priority({ state, target, first, asked, challenge }, self) {
@@ -104,9 +96,19 @@ function priority({ state, target, first, asked, challenge }, self) {
   return state === 'unknown' && !first ? 4 : 5;
 }
 
-function request(view, plan, listener, voters, listeners) {
+function request(view, plan, selection, voters, listeners) {
+  const { actors, otherVotes } = selection;
+  const listener = listeners.find(l => l.actor === actors[0]);
   const { actor, first } = listener;
   const { target } = plan;
+  if (actors.length > 1) {
+    const group = actors.map(s => `${s}号`).join('、');
+    const vote = view.pk ? '复投' : '投';
+    const short = `${group}，请一起考虑${vote}${target}号。`;
+    const continued = view.pk && listeners.length === voters.length && listeners.every(l =>
+      l.state === 'unknown' && l.first?.target === (selection.from[l.actor] ?? otherVotes[l.actor]));
+    return continued ? [`${group}，若其他人都延续首投方向，你们一起复投${target}号，${target}号就能单独领先。`, short] : [short];
+  }
   if (view.pk) {
     const prior = first?.target === view.selfSeat ? '首投你投了我，' : '';
     return [`${actor}号，${prior}请对照自辩再考虑复投${target}号。`,
@@ -114,10 +116,13 @@ function request(view, plan, listener, voters, listeners) {
   }
   if (plan.stance.strength === 'pledge') {
     const short = `${actor}号，请一起投${target}号。`;
+    if (actor === view.sheriffSeat) {
+      return [`${actor}号警长，若你认可我的判断，请把这1.5票投给${target}号。`, short];
+    }
     // 只引用同轮仍有效的本人公开表态。即使多票合流能过半，也要保留每一票的条件。
     const supporters = listeners.filter(l => l.state === 'announced' && l.target === target && l.actor !== target);
     const majority = Math.floor(voters.length / 2) + 1;
-    if (view.sheriffSeat == null && supporters.length >= majority - 2) {
+    if (view.sheriffSeat == null && listeners.length === voters.length - 1 && supporters.length >= majority - 2) {
       const others = supporters.slice(0, majority - 2).map(l => `${l.actor}号`).join('、');
       const group = others ? `你我和${others}` : '咱俩';
       return [`${short}若${group}都投${target}号，${voters.length}票里就占${majority}票。`, short];
@@ -171,11 +176,15 @@ export function appealFor(view, plan, evidence, sources = {}) {
   if (!window || !evidence.ballots || !evidence.statements) return {};
   const { round, targets, voters } = window;
   // 本轮若已经有不合契约的票，不能靠模拟补齐或省略。
-  if (evidence.ballots.some(b => b.day === view.day && b.round === round &&
-      (!voters.includes(b.actor) || b.actor === view.selfSeat || b.target !== null && !targets.includes(b.target)))) {
+  const missed = evidence.events.filter(e => e.type === 'missedVote' && inRound(e, view.day, round)).map(e => e.seat);
+  const current = evidence.ballots.filter(b => inRound(b, view.day, round));
+  if (new Set(missed).size !== missed.length || missed.some(s => s === view.selfSeat || !voters.includes(s)) ||
+      new Set(current.map(b => b.actor)).size !== current.length || current.some(b =>
+        (!voters.includes(b.actor) || b.actor === view.selfSeat || missed.includes(b.actor) ||
+          !(b.target === null && window.abstain) && !targets.includes(b.target)))) {
     return { skipped: 'ballot-conflict' };
   }
-  const listeners = voters.filter(s => s !== view.selfSeat).map(actor => {
+  const listeners = voters.filter(s => s !== view.selfSeat && !missed.includes(s)).map(actor => {
     const item = listen(actor, view, plan, evidence, round);
     if (item.target === view.selfSeat && item.state !== 'cast') item.pressure = item.state;
     return item;
@@ -188,22 +197,20 @@ export function appealFor(view, plan, evidence, sources = {}) {
   const focus = eligible && (view.pk || ['attention', 'lean', 'pledge'].includes(stance?.strength));
   Object.assign(result, inquiryFor(view, plan, evidence, round, focus));
   if (!eligible || !view.pk && !['lean', 'pledge'].includes(stance?.strength)) return result;
-  if (isTwelve(view.counts) && view.sheriffSeat !== null && !view.alive.includes(view.sheriffSeat)) return result;
-  const scenario = assumptions(view, plan, listeners, targets, sources);
+  if (targets.length < 2 || (isTwelve(view.counts)
+    ? view.sheriffSeat !== null && !view.alive.includes(view.sheriffSeat) : view.sheriffSeat != null)) return result;
+  const scenario = assumptions(view, plan, listeners, window, sources, missed);
   result.scenario = scenario;
   const candidates = listeners.filter(l => l.actor !== target && l.state !== 'cast' &&
-    !(l.state === 'announced' && l.target === target) &&
+    evidence.announced[l.actor] !== target &&
     !(l.state === 'unknown' && l.first?.target === target));
-  for (const listener of candidates) {
-    const swing = opportunity(view, window, listener, target, scenario);
-    if (swing) listener.opportunity = swing;
-  }
   result.candidates = candidates.map(l => l.actor);
   const rank = listener => priority(listener, view.selfSeat);
-  const best = candidates.filter(l => l.opportunity).sort((a, b) => rank(a) - rank(b) || a.actor - b.actor)[0];
-  if (best) {
-    result.audience = best.actor;
-    result.appeal = request(view, plan, best, voters, listeners);
+  candidates.sort((a, b) => rank(a) - rank(b) || a.actor - b.actor);
+  Object.assign(result, chooseAppeal(view, window, target, scenario, candidates));
+  if (result.selection) {
+    result.audience = result.selection.actors[0];
+    result.appeal = request(view, plan, result.selection, voters, listeners);
   }
   return result;
 }

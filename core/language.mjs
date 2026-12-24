@@ -213,7 +213,7 @@ function classify(body, reference, actor, field, roles, ballot) {
   return { kind: 'unknown', target: who ? +who : null };
 }
 
-function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eventIndex, size) {
+function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eventIndex, size, inspect) {
   const roles = claimRoles(size).includes('GUARD') ? guardRoles : basicRoles;
   const parts = fragments(text, size, sheriff);
   const statements = [];
@@ -273,6 +273,12 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
       && !/^(?:我|改投|改票|票给|票投|票我|这票|这一票)/.test(main))) mode = 'uncertain';
     else if (kind === 'claim' && field !== '身份声明' && !/^(?:我|跳|认|底牌|身份|[1-9]\d*号)/.test(main)) mode = 'uncertain';
 
+    // 公开引用核对时复用完整分句、票种、归属和否定作用域。原始识别输出不增加字段。
+    if (inspect && !(introducing && !part.end && next)) inspect({
+      body, ballot: part.ballot, actor, kind, mode, target, tentative,
+      personal: actor === speaker && !reported && !conditional && !scope.parent && !scope.nonPersonal &&
+        !directed && !part.question && field !== '追问' && field !== '争票'
+    });
     if (target) scope.reference = target;
     scope.previous = reported && !part.end ? actor : null;
     scope.pendingCondition = conditional && !part.end;
@@ -293,6 +299,12 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
     statements.push(statement);
   }
   return statements;
+}
+
+export function citationClauses(event, size) {
+  const clauses = [];
+  parseSpeech(event, 0, size, c => clauses.push(c));
+  return clauses;
 }
 
 export function interpret(events, size = eightSeats.length) {
