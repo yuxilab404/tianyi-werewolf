@@ -2,28 +2,9 @@ import { pathToFileURL } from 'node:url';
 import { eightSeats, standardEight } from '../core/board.mjs';
 import { decide } from '../core/engine.mjs';
 import { express } from '../core/speech.mjs';
+import { legacyExpress, greedyExpress } from './speech-selectors.mjs';
 
-// 只在离线对照中试排。题目和评分规则对候选不可见，所有句子都来自原计划。
-function reserveReply({ fields, required }, limit, original) {
-  if (/回应\d+号/.test(original)) return original;
-  for (const [key, options] of Object.entries(fields)) {
-    const reply = [options].flat().find(s => /^回应\d+号/.test(s));
-    if (!reply) continue;
-    const trial = { ...fields, [key]: reply };
-    // 不能为了加一个称呼把原来的判断压成“过”。
-    if (key !== '当前判断' && required.includes('当前判断')) {
-      trial.当前判断 = fields.当前判断.filter(s => s !== '过');
-    }
-    try {
-      return express({ fields: trial, required: [...new Set([...required, key])] }, limit);
-    } catch (error) {
-      if (error.message !== '发言上限不足') throw error;
-      return original;
-    }
-  }
-  return original;
-}
-
+// 三种排版在当前同一份批准计划上比较。历史版本的整条规划路径可用 ADR-0022 首版提交复现。
 // 全新合成的白天发言窗口。轮换整桌席号，题面、指代、查验和评分同步变化。
 function scenarios(selfSeat) {
   const seat = delta => (selfSeat + delta - 1) % eightSeats.length + 1;
@@ -42,14 +23,14 @@ function scenarios(selfSeat) {
   const lean = new RegExp(`倾向投?${target}号`);
   const cases = [
     { name: '平民报身份', events: [identity], answer: /平民/ },
-    { name: '女巫藏身份', role: 'WITCH', events: [identity], answer: /暂不公开具体身份/ },
-    { name: '无验可报', events: [checks], answer: /没有可以公开的查验结果/ },
+    { name: '女巫藏身份', role: 'WITCH', events: [identity], answer: /暂不公开具体身份|暂不亮身份/ },
+    { name: '无验可报', events: [checks], answer: /没有可以公开的查验结果|暂无查验可报/ },
     { name: '同分未定', events: [vote], answer: undecided },
     { name: '他人报验', events: [claim, vote], answer: lean },
     { name: '查杀后问票', role: 'SEER', checks: wolf, events: [vote], answer: new RegExp(`投${target}(?!\\d)`) },
     { name: '查杀后问验', role: 'SEER', checks: wolf, events: [checks], answer: hit },
     { name: '金水后问票', role: 'SEER', checks: good, events: [vote], answer: undecided },
-    { name: '历史无实投', events: [ask('已经投给谁了')], answer: /还没有可核对的本席投票记录/ },
+    { name: '历史无实投', events: [ask('已经投给谁了')], answer: /没有可核对的(?:本席)?投票记录|暂无实投可核对/ },
     { name: '首位', events: [] },
     { name: '问别席', events: [say(asker, `${other}号，你是什么身份？`)] },
     { name: '转述', events: [say(asker, `有人问：“${vote.text}”`)] },
@@ -69,17 +50,18 @@ function scenarios(selfSeat) {
 export function probe(limit, selfSeat) {
   return scenarios(selfSeat).map(({ view, name, asker, answer, source, target }) => {
     const { action, audit: { plan } } = decide({ ...view, limits: { speech: limit } });
-    const baseline = action.speech;
-    const candidate = reserveReply(plan, limit, baseline);
+    const baseline = legacyExpress(plan, limit);
+    const greedy = greedyExpress(plan, limit);
+    const candidate = action.speech;
     const score = text => ({
       answer: answer?.test(text),
       addressed: answer?.test(text) && text.includes(`回应${asker}号`),
       labeled: text.startsWith('【'),
-      basis: Boolean(plan.fields.判断依据 && text.includes(plan.fields.判断依据)),
+      basis: [plan.fields.判断依据].flat().some(s => s && text.includes(s)),
       identity: text.includes('平民'),
       datedCheck: text.includes('第1晚验'),
     });
-    return { name, source, target, plan, baseline, candidate, before: score(baseline), after: score(candidate) };
+    return { name, source, target, plan, baseline, greedy, candidate, before: score(baseline), middle: score(greedy), after: score(candidate) };
   });
 }
 
@@ -96,7 +78,7 @@ function totals(rows) {
     windows: rows.length,
     questions: count(r => r.before.answer !== undefined),
     withBasis: count(r => r.plan.fields.判断依据),
-    before: scores('before'), after: scores('after'),
+    before: scores('before'), middle: scores('middle'), after: scores('after'),
     changed: count(r => r.baseline !== r.candidate),
     lostBasis: lost('basis'), lostVillagerClaim: lost('identity'), lostCheckDay: lost('datedCheck'),
   };
@@ -128,25 +110,28 @@ export function recognition(selfSeat) {
       options: [{ actionType: 'DAY_SPEAK', targets: [] }],
     };
     const { plan } = decide(view).audit;
-    const address = plan.response?.kind === 'address' ? plan.response : undefined;
-    const detected = address && address.actor === seat(1) ? address.topic : undefined;
+    const address = plan.questions?.find(q => q.actor === seat(1));
+    const detected = address?.topic;
     return { name, expected, detected, correct: expected ? detected === expected : !address };
   });
 }
 
-// 测已有计划的排版耗时，候选含原版生成和一次可能的试排。交错执行，舍弃前五轮。
+// 测已有计划的排版耗时，交付版包括复核。交错执行，舍弃前五轮。
 function measure(rows, limit) {
-  const before = [], after = [];
+  const before = [], greedy = [], after = [];
   for (let pass = 0; pass < 25; pass++) {
     for (const { plan } of rows) {
       const start = performance.now();
-      const text = express(plan, limit);
+      legacyExpress(plan, limit);
       const middle = performance.now();
-      reserveReply(plan, limit, text);
+      greedyExpress(plan, limit);
+      const checked = performance.now();
+      express(plan, limit);
       const end = performance.now();
       if (pass >= 5) {
         before.push(middle - start);
-        after.push(end - start);
+        greedy.push(checked - middle);
+        after.push(end - checked);
       }
     }
   }
@@ -155,7 +140,7 @@ function measure(rows, limit) {
     const quantile = q => Number(ms[Math.ceil(q * ms.length) - 1].toFixed(6));
     return { p50: quantile(0.5), p95: quantile(0.95), max: quantile(1) };
   }
-  return { n: before.length, baselineMs: stats(before), candidateMs: stats(after) };
+  return { n: before.length, baselineMs: stats(before), greedyMs: stats(greedy), candidateMs: stats(after) };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -169,8 +154,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(JSON.stringify({ limit, ...totals(rows) }));
     if (process.argv.includes('--timing')) console.log(JSON.stringify({ limit, ...measure(rows, limit) }));
     if (process.argv.includes('--examples')) {
-      for (const { name, baseline, candidate } of rows.slice(0, rows.length / eightSeats.length)) {
-        console.log(JSON.stringify({ name, baseline, candidate }));
+      for (const { name, baseline, greedy, candidate } of rows.slice(0, rows.length / eightSeats.length)) {
+        console.log(JSON.stringify({ name, baseline, greedy, candidate }));
       }
     }
   }

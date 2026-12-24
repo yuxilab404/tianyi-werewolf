@@ -21,7 +21,7 @@ function normalize(text, size) {
 
 // 分句保留引号层级和栏目。引文中的句号只结束内层句子，不结束引述。
 const pairs = new Map([['“', '”'], ['‘', '’'], ['「', '」'], ['『', '』'], ['"', '"'], ["'", "'"]]);
-const separators = /(【(?:身份声明|查验结果|用药记录|守护记录|开枪结果|回应质疑|改票说明|当前判断|判断依据|行动计划|改票条件|追问)】|[，,](?!\s*(?:结果)?(?:是|为)?(?:好人|狼|查杀|金水))|[。！!？?；;：:\n“”‘’「」『』"'])/;
+const separators = /(【(?:身份声明|查验结果|用药记录|守护记录|开枪结果|回应质疑|改票说明|票型核对|当前判断|判断依据|行动计划|改票条件|争票|追问|跟进)】|[，,](?!\s*(?:结果)?(?:是|为)?(?:好人|狼|查杀|金水))|[。！!？?；;：:\n“”‘’「」『』"'])/;
 function fragments(text, size) {
   const parts = [];
   const quotes = [];
@@ -172,7 +172,7 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord }, eventIndex, 
     else if (conditional) mode = 'conditional';
     else if (scope.parent || scope.nonPersonal || directed || part.question || kind === 'unknown'
       || kind === 'roleGuess' || kind === 'vote' && /他|她/.test(body)
-      || ['追问', '判断依据', '回应质疑', '改票说明', '用药记录', '守护记录', '开枪结果'].includes(field)
+      || ['追问', '争票', '跟进', '票型核对', '判断依据', '回应质疑', '改票说明', '用药记录', '守护记录', '开枪结果'].includes(field)
       || field === '查验结果' && !['checkWolf', 'checkGood'].includes(kind) || (lastWord && vote)) mode = 'uncertain';
     else if (leaning) {
       tentative = !denial.test(body);

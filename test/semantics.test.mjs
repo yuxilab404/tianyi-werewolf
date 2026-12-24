@@ -70,6 +70,9 @@ test('条件和疑问栏目中的票不生效，短版的声明和计划仍能�
   assert.deepEqual(t.signals.filter(s => s.kind === 'checkWolf').map(s => s.target), [2]);
   assert.deepEqual(read([say('【行动计划】6')]).announced, { 4: 6 });
   assert.deepEqual(read([say('【行动计划】我投2号【改票条件】如果5号给出证据，我改投7号')]).announced, { 4: 2 });
+  for (const field of ['跟进', '票型核对', '争票']) {
+    assert.deepEqual(read([say(`【行动计划】我投2号【${field}】我投7号。`)]).announced, { 4: 2 });
+  }
 });
 
 test('否定、撤回和退水仅撤销相应证据，软倾向与承诺分开', () => {

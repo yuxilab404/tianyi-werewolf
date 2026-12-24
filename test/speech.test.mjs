@@ -16,7 +16,7 @@ const day = { actionType: 'DAY_SPEAK', target: 4 };
 const vote = { actionType: 'DAY_VOTE', target: 4 };
 const talk = (seat, text) => ({ type: 'speech', seat, day: 1, text });
 const unused = new Proxy({}, { get(_, name) { assert.fail('不应读取 ' + String(name)); } });
-const speak = ({ fields, required }, limit = 210) => express({ fields, required }, limit);
+const speak = (plan, limit = 210) => express(plan, limit);
 
 test('首位只有天亮记录时不点人、不定票，不读取额外估计和私聊', () => {
   const events = [{ type: 'death', day: 1, seat: 5 }];
