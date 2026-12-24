@@ -33,12 +33,12 @@ function seatList(value, allowed = seats) {
 }
 
 // 顺位只读当前局面。三份名单残缺或冲突时仍按原行动契约交卷。
-function speakingOrder(board, view, speakers) {
+function speakingQueue(board, { selfSeat, counts, alive }, speakers) {
   const rows = board.split('\n').filter(line => /当天(?:发言顺序|已发言|尚未发言)/.test(line));
   if (rows.length !== 1) return;
   const match = rows[0].match(/^- 当天发言顺序：([^；]+)；当天已发言：([^；]+)；当天尚未发言：([^；]+)。$/);
   if (!match) return;
-  const twelve = isTwelve(view.counts);
+  const twelve = isTwelve(counts);
   let [order, spoken, pending] = match.slice(1).map(s => optionalSeats(s, twelve ? twelveSeats : seats));
   if (!order || !spoken || !pending) return;
   // 十二人局的第一列有时只列剩余队列。先核对顺序，再让核心检查三份名单与发言记录。
@@ -47,13 +47,22 @@ function speakingOrder(board, view, speakers) {
     order = [...spoken, ...pending];
   }
   if (speakers.length) {
-    const current = `- 当前发言座位：${view.selfSeat}号。`;
+    const current = `- 当前发言座位：${selfSeat}号。`;
     // 仅列剩余队列时，当前席位也可能按该队列重新编号为第一位。
+    if (pending[0] !== selfSeat) return;
     if (speakers[0][0] !== current && speakers[0][0] !== current + `你是当天第${spoken.length + 1}位发言。` &&
         !(remaining && speakers[0][0] === current + '你是当天第1位发言。')) return;
   }
+  const partition = [...spoken, ...pending];
+  if (!sameSet(order, alive) || partition.length !== order.length ||
+      partition.some((seat, i) => order[i] !== seat)) return;
+  return { order, spoken, pending };
+}
+
+function speakingOrder(view, queue) {
+  if (!queue) return;
   return confirmedSpeaking({ ...view, speaking: {
-    day: view.day, round: view.round, channel: 'day', order, spoken, pending, source: 'board', complete: true,
+    day: view.day, round: view.round, channel: 'day', ...queue, source: 'board', complete: true,
   } });
 }
 
@@ -476,9 +485,11 @@ function readTurn(text, title, brief, previous, twelve = false) {
   const deadlineMs = readDeadline(request);
   const speakers = [...board.matchAll(/^- 当前(?:发言座位|自辩座位|发表遗言)：(.*)$/gm)];
   check(!speakers.length || (speakers.length === 1 && speakers[0][1].startsWith(selfSeat + '号')), 'SPEAKER');
+  const queue = (phaseName === '天白天发言' || phaseName === '天白狼王自爆判断窗口') &&
+    speakingQueue(board, { selfSeat, counts, alive }, speakers);
   if (twelve) {
-    const view = readTwelveTurn(sections, brief, previous, { day, phase, phaseName, alive, dead, options, limits });
-    const speaking = phaseName === '天白天发言' && speakingOrder(board, view, speakers);
+    const view = readTwelveTurn(sections, brief, previous, { day, phase, phaseName, alive, dead, options, limits, queue });
+    const speaking = speakingOrder(view, queue);
     if (speaking) view.speaking = speaking;
     return { type: 'turn', deadlineMs, view };
   }
@@ -541,7 +552,7 @@ function readTurn(text, title, brief, previous, twelve = false) {
     ...(brief.publicHunter && { publicHunter: true }),
     alive, options, limits, events, privateInfo, prior: [],
   };
-  const speaking = phaseName === '天白天发言' && speakingOrder(board, view, speakers);
+  const speaking = speakingOrder(view, queue);
   if (speaking) view.speaking = speaking;
   return { type: 'turn', deadlineMs, view };
 }
