@@ -33,7 +33,7 @@ function run() {
   const { config, ...initial } = started;
   const totals = {
     ...initial, games: 2, actions: 9, duplicates: 9, restarts: 2, isolationChecks: 1, roles: { WOLF: 1, SEER: 1 },
-    actionTypes: { CONFIRM_GAME_BRIEF: 2, POSTGAME_REVIEW_SPEAK: 4, DAY_VOTE: 3 },
+    actionTypes: { CONFIRM_GAME_BRIEF: 2, POSTGAME_REVIEW_SPEAK: 4, WOLF_KILL: 1, SEER_CHECK: 1, DAY_VOTE: 1 },
     workerPeakRssMiB: 48, maxActionMs: 8,
   };
   return [started, { ...totals, type: 'progress', elapsedSeconds: 9,
@@ -67,4 +67,29 @@ test('核验拒绝时长不足、运行中断、计数回退、角色或分项�
   const rows = run();
   rows[1].lastGame.seed = 1;
   assert.throws(() => verifySoak(rows), /局序/);
+});
+
+test('开局和赛后记录不能替代局内动作，每个新增批次都要有对应身份的首夜步骤', () => {
+  const [first, progress, last] = run();
+  const empty = { ...last, games: 1, actions: 3, duplicates: 3, restarts: 1, isolationChecks: 0,
+    roles: { WOLF: 1 }, actionTypes: { CONFIRM_GAME_BRIEF: 1, POSTGAME_REVIEW_SPEAK: 2 } };
+  assert.throws(() => verifySoak([first, empty]), /局内动作/);
+  const wrong = { ...empty, actions: 4, duplicates: 4, actionTypes: { ...empty.actionTypes, DAY_VOTE: 1 } };
+  assert.throws(() => verifySoak([first, wrong]), /首夜/);
+  const third = { ...last, games: 3, restarts: 3, actions: 12, duplicates: 12, isolationChecks: 2,
+    roles: { ...last.roles, WITCH: 1 },
+    actionTypes: { ...last.actionTypes, CONFIRM_GAME_BRIEF: 3, POSTGAME_REVIEW_SPEAK: 6 } };
+  assert.throws(() => verifySoak([first, progress, third]), /局内动作/);
+  third.actions = third.duplicates = 13;
+  third.actionTypes.WITCH_SKIP_SAVE = 1;
+  assert.equal(verifySoak([first, progress, third]).games, 3);
+});
+
+test('时长从启动起算，核对毫秒舍入和首条进度下界', () => {
+  const rows = run();
+  rows[0].elapsedSeconds = .001;
+  rows[0].config.seconds = 10.0001;
+  assert.equal(verifySoak(rows, { minimumSeconds: 10 }).games, 2);
+  rows[1].elapsedSeconds = 1;
+  assert.throws(() => verifySoak(rows), /进度间隔/);
 });

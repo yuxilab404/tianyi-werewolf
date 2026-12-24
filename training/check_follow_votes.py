@@ -78,6 +78,13 @@ class FollowVotes(unittest.TestCase):
         self.assertFalse((legal == demo.mode).all(axis=1).any())
         self.assertTrue((legal == demo.joint_mode).all(axis=1).any())
 
+    def test_result_does_not_share_cached_counts(self):
+        probs = {'2': {'1': .4, '2': .3, '3': .3}, '3': {'1': .5, '2': .3, '3': .2}}
+        result = predict([1, 2, 3], 1, probs)
+        expected = result.joint_mode.copy()
+        result.joint_mode[:] = 255
+        np.testing.assert_array_equal(predict([1, 2, 3], 1, probs).joint_mode, expected)
+
     def test_invalid_inputs(self):
         for row in [None, {'4': 1}, {'2': True}, {'3': .4}, {'2': float('nan')}, {'1': 2, '2': -1}]:
             with self.assertRaises(ValueError):

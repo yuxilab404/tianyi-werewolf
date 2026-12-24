@@ -4,6 +4,11 @@ import { eightSeats } from '../core/board.mjs';
 const roles = ['WOLF', 'SEER', 'WITCH', 'HUNTER', 'VILLAGER'];
 const counts = ['games', 'actions', 'duplicates', 'restarts', 'isolationChecks', 'batchCleanups',
   'errors', 'workerPeakRssMiB', 'parentPeakRssMiB', 'maxActionMs'];
+const firstNight = {
+  WOLF: ['WOLF_KILL'],
+  SEER: ['SEER_CHECK', 'SEER_SKIP_CHECK'],
+  WITCH: ['WITCH_SAVE', 'WITCH_SKIP_SAVE'],
+};
 const count = n => Number.isSafeInteger(n) && n >= 0;
 
 function settings(config) {
@@ -39,11 +44,22 @@ function checkRow(row, previous, config) {
   assert.equal(row.duplicates, row.actions, '去重核对次数不符');
   assert.equal(row.actionTypes.CONFIRM_GAME_BRIEF ?? 0, n, '开局确认次数不符');
   assert.equal(row.actionTypes.POSTGAME_REVIEW_SPEAK ?? 0, 2 * n, '赛后发言次数不符');
+  if (previous) {
+    // 每局至少一项局内动作，首夜刀、救、验的询问都在公布死亡之前。
+    const delta = key => (row.actionTypes[key] ?? 0) - (previous.actionTypes[key] ?? 0);
+    assert(row.actions - previous.actions >= 4 * (n - previous.games), '缺少局内动作');
+    for (const [role, types] of Object.entries(firstNight)) {
+      const games = (row.roles[role] ?? 0) - (previous.roles[role] ?? 0);
+      assert(types.reduce((sum, type) => sum + delta(type), 0) >= games, '缺少首夜动作 ' + role);
+    }
+  }
   if (previous && previous.games === n) {
     assert.deepEqual(row.actionTypes, previous.actionTypes, '局数不变时动作不应变化');
   }
   if (row.type === 'progress') {
     assert(n > previous.games, '进度没有新增整局');
+    const since = previous.type === 'started' ? 0 : previous.elapsedSeconds;
+    assert(row.elapsedSeconds + .001 >= since + config['progress-seconds'], '进度间隔不足');
     assert.deepEqual(row.lastGame, { seed: (config.seed + n - 1) >>> 0,
       selfSeat: (n - 1) % eightSeats.length + 1, role: roles[(n - 1) % roles.length] }, '局序不符');
   }
@@ -54,7 +70,6 @@ export function verifySoak(rows, { minimumSeconds = 0 } = {}) {
   assert(Number.isFinite(minimumSeconds) && minimumSeconds >= 0, '验收时长无效');
   let previous;
   let config;
-  let start;
   let checkpoints = 0;
   let longestGap = 0;
   for (const row of rows) {
@@ -62,7 +77,6 @@ export function verifySoak(rows, { minimumSeconds = 0 } = {}) {
     if (!previous) {
       assert(row.type === 'started' && row.games === 0 && row.actions === 0, '缺少初始记录');
       config = settings(row.config);
-      start = row.elapsedSeconds;
       assert(config.seconds >= minimumSeconds, '计划时长不足');
     } else {
       assert(row.type === 'progress' || row.type === 'summary', '记录类型不符或拼接了多次运行');
@@ -73,8 +87,8 @@ export function verifySoak(rows, { minimumSeconds = 0 } = {}) {
     previous = row;
   }
   assert(previous?.type === 'summary' && previous.status === 'passed', '没有通过的结束记录');
-  assert(previous.games > 0 && previous.elapsedSeconds >= config.seconds, '未跑够计划时长');
-  assert(previous.elapsedSeconds - start >= minimumSeconds, '可核对时长不足');
+  // 计时从 run 启动起算，开始行也含初始化用时。日志的秒数四舍五入到毫秒。
+  assert(previous.games > 0 && previous.elapsedSeconds >= Number(config.seconds.toFixed(3)), '未跑够计划时长');
   const { games, actions, duplicates, restarts, isolationChecks, batchCleanups, elapsedSeconds } = previous;
   return { games, actions, duplicates, restarts, isolationChecks, batchCleanups, elapsedSeconds,
     checkpoints, longestGapSeconds: Number(longestGap.toFixed(3)) };

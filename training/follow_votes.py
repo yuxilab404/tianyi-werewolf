@@ -117,5 +117,5 @@ def predict(alive, self_seat, probabilities, strength=0.):
             and abs(line_mass.sum() - 1) <= 1e-9):
         raise ValueError('票型概率总和异常')
     joint = int(_mode(line_mass))
-    joint_mode = lines[joint] if joint >= 0 else np.full(n + 1, -1)
+    joint_mode = lines[joint].copy() if joint >= 0 else np.full(n + 1, -1)
     return Prediction(outcomes, float(mix[critical].sum()), _mode(outcomes), joint_mode)
