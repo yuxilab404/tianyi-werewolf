@@ -1,5 +1,7 @@
 # 离线验证
 
+用 `node evaluation/speech-planning-probe.mjs --examples --timing` 检查合成点名问题与短发言。分别报告问话对象和主题、同一计划下能否答到问题、排版耗时与丢失的信息。[题面、计分与对照结果](../docs/research/speech-planning.md)列出样本范围。
+
 [referee.mjs](referee.mjs) 保管完整身份，每个虚构对手仅按本席视图行动。[table.mjs](table.mjs) 将其中一席的任务交给被测程序，检查开局确认、每次动作和两轮赛后发言，按实际动作推进。Linux [回环测试](../adapters/dsh/README.md)使用此入口。
 
 在仓库根目录执行下列命令，可验证跨局隔离、重复投递和意外退出后的恢复。默认运行十秒。
