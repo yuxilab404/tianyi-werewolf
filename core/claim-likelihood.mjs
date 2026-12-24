@@ -35,6 +35,8 @@ function claimLogLik(role, item) {
   const { claimed, exiled, priorToday, prior, checked, rank } = item;
   const table = exiled ? exile : live;
   const index = kinds.indexOf(claimed);
+  // 保留原声明供复核。表外声明（如自称狼人）按同一放逐状态的未报项计分。
+  if (index < 0) return logRate(table[role], 0);
   let score = logRate(table[role], index);
   // 好人虚报技能身份样本稀疏。混入不区分身份的边际率，保留好人假跳分支。
   if (claimed !== 'VILLAGER' && claimed !== 'none') {
