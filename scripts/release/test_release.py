@@ -419,6 +419,36 @@ class SwitchTest(unittest.TestCase):
             self.worker.run('update')
         self.assertEqual(self.player.events, [])
 
+    def test_staged_files_are_reverified_before_reuse(self):
+        self.player.busy = True
+        self.worker.run('update')
+        self.player.busy = False
+        target = self.root / 'releases' / TARGET
+        engine = target / 'plugin/core/engine.mjs'
+        modules = target / 'node_modules'
+        original, link = engine.read_bytes(), modules.readlink()
+
+        def relink():
+            modules.unlink()
+            modules.symlink_to(self.root)
+
+        for change in (lambda: engine.write_bytes(b'changed'), engine.unlink,
+                       lambda: (engine.unlink(), engine.symlink_to(target / 'REVISION')), relink):
+            with self.subTest(change=change), self.assertRaises((ValueError, OSError)):
+                change()
+                self.worker.run('update')
+            for path in (engine, modules):
+                path.unlink(missing_ok=True)
+            engine.write_bytes(original)
+            modules.symlink_to(link)
+            self.assertEqual(self.worker.current(), 'baseline')
+        self.assertEqual(self.player.events, [])
+        self.verified.assert_called_once()
+        # 旧更新器留下的目录没有清单，仍须下载后逐个比对。
+        (target / 'files.json').unlink()
+        self.assertIn('READY', self.worker.run('update'))
+        self.assertEqual(self.verified.call_count, 2)
+
     def test_never_replace_or_follow_a_lock_link(self):
         lock = self.root / 'update.lock'
         lock.unlink()

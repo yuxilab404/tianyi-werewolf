@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from bundle import require, unpack
+from bundle import REQUIRED, digest, require, unpack
 from github_release import latest, verified_release
 from seat import Seat
 
@@ -73,18 +73,27 @@ class Updater:
             unpack(files, stage)
             (stage / 'node_modules').symlink_to(modules)
             save(stage / 'release.json', meta)
+            save(stage / 'files.json', {name: digest(data) for name, data in files.items()})
             stage.chmod(0o755)
             stage.rename(target)
             sync_dir(self.releases)
         return target.name
 
     def prepare(self, candidate):
-        name = 'main-' + candidate['sha']
-        if not (self.releases / name).exists():
+        """备好的版本按验收时的清单重核全部文件，不重复下载。"""
+        target = self.releases / ('main-' + candidate['sha'])
+        manifest = target / 'files.json'
+        if not manifest.exists():
             return self.stage(*verified_release(candidate))
-        meta = json.loads((self.directory(name) / 'release.json').read_text())
-        require(all(meta.get(key) == value for key, value in candidate.items()), '同一提交已有不同内容')
-        return name
+        self.directory(target.name)
+        meta = json.loads((target / 'release.json').read_text())
+        files = json.loads(manifest.read_text())
+        require(all(meta.get(key) == value for key, value in candidate.items())
+                and (target / 'node_modules').readlink() == self.root / 'runtimes/host/node_modules'
+                and REQUIRED <= files.keys()
+                and all(not (target / name).is_symlink() and digest((target / name).read_bytes()) == expected
+                        for name, expected in files.items()), '备好的版本与验收内容不符')
+        return target.name
 
     def point(self, name):
         self.directory(name)
