@@ -130,11 +130,24 @@ function roster(block, reviewWinner = null) {
   return players;
 }
 
+// 只在战报头部按行认领局号。标题损坏或重复不能降级成无局号的简报。
+function reportTitle(line) {
+  return /^#+\s*对局.*战报稿/u.test(line.trim());
+}
+
+function reportGameId(header) {
+  const titles = header.split("\n").filter(reportTitle);
+  if (titles.length === 0) return null;
+  const match = /^#{1,3}\s+对局\s+([\w-]+)\s+战报稿（上帝视角）$/u.exec(titles[0].trim());
+  check(titles.length === 1 && match, "postgame-field");
+  return match[1];
+}
+
 // 只有整份战报都放在同一个 Markdown 围栏内时才解开它，正文引用继续保持隔离。
 function reportText(block) {
   const { lines, blocks } = markdownSections(block);
   const direct = lines.some(({ line }) =>
-    /^#{2,4} (?:二、玩家席位|三、对局实录)|^#{1,3} 对局 [\w-]+ 战报稿（上帝视角）$/.test(line));
+    /^#{2,4} (?:二、玩家席位|三、对局实录)/.test(line) || reportTitle(line));
   if (direct) return block;
   const reports = blocks.filter(b => b.language === "markdown");
   check(reports.length <= 1, "postgame-section");
@@ -259,9 +272,7 @@ function readVotes(log, players) {
 function facts(report, players, selfSeat, role, side, winner, revealed = players) {
   const [rawHeader, log] = split(report, /^#{2,4} 三、对局实录$/m, false);
   const header = authoritativeText(rawHeader);
-  const ids = [...header.matchAll(/^#{1,3} 对局 ([\w-]+) 战报稿（上帝视角）$/gm)];
-  check(ids.length <= 1, "postgame-field");
-  const gameId = ids[0]?.[1] ?? null;
+  const gameId = reportGameId(header);
   const me = players.get(selfSeat);
   check(me?.role === role && me.camp === side, "postgame-identity");
   if (header.includes("- 对局结果：")) {

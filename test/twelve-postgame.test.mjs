@@ -219,6 +219,14 @@ test("同一席在另一会话收到旧局战报时，拒绝结算并保持新�
   send("new", opening(guard));
   assert.throws(() => send("new", first), /RESULT_CONFLICT/);
   assert.throws(() => send("new", review(2)), /RESULT_CONFLICT/);
+  const heading = "## 对局 synthetic 战报稿（上帝视角）";
+  for (const variant of [heading + "  ", "   ##\t对局  synthetic　战报稿（上帝视角）\t"]) {
+    assert.throws(() => send("new", first.replace(heading, variant)), /RESULT_CONFLICT/);
+    assert.throws(() => send("new", mvp(guard).replace(heading, variant)), /RESULT_CONFLICT/);
+  }
+  for (const bad of [heading.replace("synthetic", "two ids"), heading + "\n" + heading + "  "]) {
+    assert.throws(() => send("new", first.replace(heading, bad)), /postgame-field/);
+  }
   assert.throws(() => send("new", mvp(guard)), /RESULT_CONFLICT/);
   assert.equal(send("new", turn(guard, "第1夜守卫行动", { GUARD_PASS: [] })).actionType, "GUARD_PASS");
   assert.equal(send("new", first.replace("对局 synthetic ", "对局 next ")).actionType, "POSTGAME_REVIEW_SPEAK");
