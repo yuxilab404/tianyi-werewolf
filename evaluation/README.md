@@ -73,3 +73,28 @@ TIANYI_SEMANTIC_FILE="$PRIVATE/cnn12.json" TIANYI_SEMANTIC_SHA256="$CNN_SHA" \
 ```
 
 先用验证集选型，只排除训练集。锁定两份导出、分工和评分版本后，再运行上面的留出评测。`--sequence` 只作用于离线评分，线上接入按[适配器配置](../adapters/dsh/README.md)加载。
+
+## 核验长测
+
+把一次运行的标准输出单独保存为 UTF-8 JSONL，保留开头、所有进度和结束记录。下面示范十秒短测。验收一天时将两行中的 `10` 都换成 `86400`。
+
+```bash
+mkdir -p .local
+node scripts/soak.mjs --seconds 10 --interval-seconds 1 --progress-seconds 5 > .local/soak.jsonl
+node scripts/verify-soak.mjs .local/soak.jsonl 10
+```
+
+[核验器](verify-soak.mjs)检查计划与实际时长、分项计数、轮换、恢复、去重、跨局隔离、分批清理和最终状态。第二个参数为最少秒数，省略时只按日志里的计划时长检查。`longestGapSeconds` 是相邻记录的最大时间差。结束记录缺失、异常中断或拼接两段运行时，命令以非零状态退出。分段补跑另行统计重复种子，不能充作连续运行。
+
+## 八人跟票与夜间结算对照
+
+```bash
+node --test test/night-outcomes.test.mjs test/soak.test.mjs
+.venv/bin/python -B training/check_follow_votes.py -v
+```
+
+第二条使用[训练环境](../training/README.md)里的 NumPy 和本地 Node。两条命令都用合成输入。对照数据和适用范围见[八人首投与夜间技能复测](../docs/research/eight-seat-replay.md)。
+
+- [首投模型](../training/follow_votes.py)的 `predict(alive, self_seat, probabilities, strength)` 只用于标准八人普通首投，存活席等权、全员可投且允许弃票。座位是整数，`probabilities` 的投票人和目标键用十进制字符串。每行给出投向某席时的条件分布，缺行均匀处理，本席的预测不参与推演。强度为零时对照核心独立计票器。
+- `outcomes` 的行依次代表投给 `alive` 中的各席和弃票。列号是最高票名单的位掩码，按 `alive` 顺序从最低位开始，零表示无人得票。`critical` 是更换本席投法能改变名单的概率。`mode` 按投法分别取最可能名单，`joint_mode` 取同一票面下最可能的一整组名单。多项并列时返回 −1。
+- [夜间枚举](night-outcomes.mjs)的 `nightOutcomes(world, alive, day, target, { antidote, poison })` 使用身份枚举器的单个八人组合，座位从 1 开始。两个布尔值分别表示解药和毒药是否可用，缺失时保留可能使用的分支。`direct` 表示刀口未救时的直接结果，`mask` 是可达结果 `WOLF`、`GOOD`、`ONGOING` 的按位并集。`canSave` 和 `canShoot` 表示至少一条分支可救或可开枪。
