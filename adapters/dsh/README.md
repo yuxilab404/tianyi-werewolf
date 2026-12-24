@@ -63,10 +63,12 @@ node scripts/compare.mjs "$PRIVATE/twelve.sqlite"
 
 ```bash
 "$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game --semantic --twelve-semantic
-"$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game --semantic --twelve-semantic --twelve --reconnect
+"$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game --semantic --twelve-semantic --twelve --reconnect --prep-wait 14
 ```
 
 每次启动同时加载两种模型。探针只把指定模型的路径和摘要写进临时目录中仅本人可执行和读取的 DSH 启动脚本，结束后清理。检查 `semantic.seats` 与当前板型一致，`loaded_eight` 和 `loaded_twelve` 均为真，结合 `pinned_records`、`audited_turns` 核对逐局使用情况。双狼只应在八人局出现 `pair_turns`。用 `peak_MiB.combined` 查看连接器和子进程的采样峰值。公开 CI 用临时生成的合成权重跑这两条路径，部署前还要用实际文件复测。
+
+比较两种配置时，十二人规则和双载场景都在赛前回复后等待 14 秒再开局，行动与重连期限一致。另用 `python -B test/twelve_models_loopback.py "$prefix" dist/release.tar` 复测快速开局。连接器 0.1.8 在开局后立刻断线时可能来不及重新注册，详见[快速开局检查](../../scripts/release/README.md)。
 
 ## 验证双狼权重
 

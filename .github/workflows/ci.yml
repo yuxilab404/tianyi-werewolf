@@ -74,7 +74,7 @@ jobs:
       - name: 双板型合成权重同载与逐局核验
         run: |
           python -B test/test_linux_twelve.py
-          python -B test/twelve_models_loopback.py "$RUNNER_TEMP/ty" dist/release.tar
+          python -B test/twelve_models_loopback.py "$RUNNER_TEMP/ty" dist/release.tar --prep-wait 14
       - name: 保存已验收制品
         id: upload
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'yuxilab404/tianyi-werewolf'
