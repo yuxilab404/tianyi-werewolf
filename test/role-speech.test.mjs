@@ -276,9 +276,9 @@ test('点名问查验只回答本席已知结果，问身份不会把藏神逼�
   assert.deepEqual(table.signals.map(s => [s.kind, s.target]), [['checkGood', 4]]);
 
   const events = [talk(2, '３号，你是什么身份？')];
-  for (const role of ['WITCH', 'HUNTER', 'WOLF']) {
+  for (const role of ['WITCH', 'HUNTER']) {
     const { action, audit } = decide(state(role, { events, privateInfo: {
-      checks: [], teammates: role === 'WOLF' ? [6] : [], potions: [{ day: 1, seat: 5, kind: 'save' }],
+      checks: [], teammates: [], potions: [{ day: 1, seat: 5, kind: 'save' }],
     } }));
     assert.equal(audit.plan.identity, undefined);
     assert.match(action.speech, /回应2号.*暂不公开具体身份/);

@@ -1,4 +1,4 @@
-import { boardSize, isSeatNumber } from './board.mjs';
+import { boardSize, isSeatNumber, isWolf } from './board.mjs';
 
 const publicSpeech = type => type === 'DAY_SPEAK' || type === 'LAST_WORD' || type === 'SHERIFF_SPEAK';
 const visible = (entry, view, size) => Number.isSafeInteger(entry.day) && entry.day > 0 &&
@@ -39,6 +39,15 @@ function potionReports(view) {
     .sort((a, b) => a.day - b.day);
 }
 
+// 狼人对外沿用平民的说法。只看公开记录是否容得下，不读队友、刀口等私有信息。
+// 已经公开过其他身份、本席已翻牌或平民名额已全部翻开时，继续认民会自相矛盾。
+function mayPoseAsVillager({ selfSeat, counts }, { claims, events }) {
+  const revealed = events.filter(e => e.type === 'reveal');
+  const villagers = new Set(revealed.filter(e => e.role === 'VILLAGER').map(e => e.seat));
+  return (claims?.[selfSeat] ?? 'VILLAGER') === 'VILLAGER' && !revealed.some(e => e.seat === selfSeat) &&
+    villagers.size < counts.VILLAGER;
+}
+
 export function disclosure(view, plan, evidence, checks) {
   const { role, selfSeat, counts } = view;
   const last = plan.actionType === 'LAST_WORD';
@@ -57,6 +66,10 @@ export function disclosure(view, plan, evidence, checks) {
     }
   } else if (speech && role === 'VILLAGER') {
     result.identity = role;
+  } else if (speech && isWolf(role) && mayPoseAsVillager(view, evidence)) {
+    result.identity = 'VILLAGER';
+    // 单列虚构说法，供审计区分。真实身份只取自 view.role。
+    result.fiction = { kind: 'identity', role: 'VILLAGER' };
   } else if (speech && (['WITCH', 'HUNTER'].includes(role) || role === 'GUARD' && counts?.GUARD > 0) &&
       (challenged || claims[selfSeat] === role)) {
     result.identity = role;
