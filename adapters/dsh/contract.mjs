@@ -1,4 +1,7 @@
-import { eightSeats } from '../../core/board.mjs';
+import { eightSeats, isEight, isTwelve, standardEight } from '../../core/board.mjs';
+import {
+  twelveActions, twelveActor, twelveParameters, twelveParameterSpec, twelveTextField, twelveValues,
+} from './twelve-contract.mjs';
 // 只接受已经实现的参数形状。任务中的示例、玩家的引文都不能增添动作。
 export function check(condition, code) {
   if (!condition) throw new Error(code);
@@ -53,20 +56,68 @@ function schemaTargets(name, schema) {
   return seat.enum;
 }
 
-export function readContract(phase, boundary, output, alive) {
+function twelveSchema(phase, name, schema) {
+  const { required, optional } = twelveParameters(phase, name);
+  check(object(schema) && schema.type === 'object' && schema.additionalProperties === false &&
+    sameSet(Object.keys(schema), ['type', 'required', 'properties', 'additionalProperties']) &&
+    sameSet(schema.required, required) && object(schema.properties), 'PARAMETER_SCHEMA');
+  const keys = Object.keys(schema.properties);
+  const permitted = [...required, ...optional];
+  check(keys.every(key => permitted.includes(key)) && required.every(key => keys.includes(key)) &&
+    (!permitted.includes('targetSeat') || keys.includes('targetSeat')), 'PARAMETER_FIELDS');
+  for (const key of keys) check(twelveParameterSpec(key, schema.properties[key]), 'PARAMETER_SPEC');
+  return schema.properties.targetSeat?.enum ?? [];
+}
+
+function checkTopRules(fields, names, textField, options) {
+  const rows = fields.trim().split('\n');
+  const forbidden = ['speech', 'voteReason', 'reason', 'content'].filter(key => key !== textField);
+  const exclude = '- 不要输出 ' + forbidden.join('、') + ' 或其他未列出的顶层字段。';
+  const action = one(fields, /^- actionType：必填(.*)$/gm, 'ACTION_DECLARATION')[1];
+  const data = one(fields, /^- actionData：必填对象(.*)$/gm, 'DATA_DECLARATION')[1];
+  const restricted = action.match(/本阶段只能填 ([A-Z_、]+)(?: 之一)?。$/);
+  if (restricted) {
+    check(sameSet(names, restricted[1].split('、')) && rows.includes(exclude), 'ACTION_DECLARATION');
+  } else {
+    check(action === '。', 'ACTION_DECLARATION');
+  }
+  check(rows.length === 2 + Number(!!textField) + Number(rows.includes(exclude)), 'TOP_FIELDS');
+  if (data === '。' || data === '，用于填写动作参数；没有动作参数的动作必须填 {}。') return;
+  check(options.length === 1, 'DATA_DECLARATION');
+  const [{ actionType, actionDataSchema: schema }] = options;
+  if (schema.required.length) {
+    const [key] = schema.required;
+    check(data === '，必须包含 ' + key + '。' ||
+      key === 'targetSeat' && data === '，必须包含 targetSeat；targetSeat 必须从合法目标中选择。', 'DATA_DECLARATION');
+  } else if (Object.keys(schema.properties).length) {
+    check(data.startsWith('；' + actionType + ' 没有必填参数，可选字段见下方 actionDataSchema'), 'DATA_DECLARATION');
+  } else {
+    check(data === '；' + actionType + ' 没有动作参数，必须填 {}。', 'DATA_DECLARATION');
+  }
+}
+
+export function readContract(phase, boundary, output, alive, counts = standardEight) {
+  const twelve = isTwelve(counts);
+  check(twelve || isEight(counts), 'UNSUPPORTED_BOARD');
+  if (twelve) {
+    for (const heading of ['当前只允许的 actionType：', '顶层字段规则：', '动作参数规则：']) {
+      check(!boundary.includes(heading) && output.split(heading).length === 2, 'OUTPUT_SECTIONS');
+    }
+  }
   const sections = /^当前只允许的 actionType：\n([\s\S]+?)^顶层字段规则：\n([\s\S]+?)^动作参数规则：\n([\s\S]+?)(?=^正确示例：|(?![\s\S]))/gm;
   const [, allowed, fields, data] = one(output, sections, 'OUTPUT_SECTIONS');
   const names = [...allowed.matchAll(/^- ([A-Z_]+)（.*）$/gm)].map(m => m[1]);
   const declared = [...boundary.matchAll(/^- 允许动作：([A-Z_]+)。$/gm)].map(m => m[1]);
   const schemas = [...data.matchAll(/^- ([A-Z_]+)：.*?actionDataSchema=(\{.*\})$/gm)];
-  check(names.length && names.every(n => phases[phase]?.includes(n)) && sameSet(names, declared) &&
+  check(names.length && (twelve ? twelveActions(phase, names) : names.every(n => phases[phase]?.includes(n))) &&
+    sameSet(names, declared) &&
     sameSet(names, schemas.map(m => m[1])) && allowed.trim().split('\n').length === names.length &&
     data.trim().split('\n').length === schemas.length, 'ACTION_SET');
   if (phase === '夜女巫行动') {
     check(names.every(n => n.endsWith('_SAVE')) || names.every(n => n.endsWith('_POISON')), 'WITCH_STEP');
   }
   const limits = {};
-  const textField = names[0].startsWith('DAY_VOTE') ? 'voteReason' :
+  const textField = twelve ? twelveTextField(names[0]) : names[0].startsWith('DAY_VOTE') ? 'voteReason' :
     names[0].startsWith('HUNTER_') ? null : 'speech';
   const required = [...fields.matchAll(/^- (\w+)：必填/gm)].map(m => m[1]);
   check(sameSet(required, ['actionType', 'actionData', ...(textField ? [textField] : [])]), 'TOP_FIELDS');
@@ -76,26 +127,47 @@ export function readContract(phase, boundary, output, alive) {
     limits[key] = +count;
   }
   const prose = [...boundary.matchAll(/^- ([A-Z_]+) 合法目标：(\[.*\])。$/gm)];
-  check(sameSet(prose.map(m => m[1]), names.filter(n => targeted.has(n))), 'TARGET_DECLARATIONS');
+  if (twelve) {
+    check([...boundary.matchAll(/^- 允许动作[：:]/gm)].length === declared.length &&
+      [...boundary.matchAll(/^- \S+ 合法目标[：:]/gm)].length === prose.length, 'BOUNDARY_DECLARATIONS');
+  }
   const options = schemas.map(([, actionType, raw]) => {
-    const targets = schemaTargets(actionType, JSON.parse(raw));
-    if (targets.length) {
-      const list = JSON.parse(prose.find(m => m[1] === actionType)[2]);
-      check(sameSet(targets, list) && targets.every(s => alive.includes(s)), 'TARGET_MISMATCH');
-    }
-    return { actionType, targets };
+    const schema = JSON.parse(raw);
+    const targets = twelve ? twelveSchema(phase, actionType, schema) : schemaTargets(actionType, schema);
+    return { actionType, targets, ...(twelve && { actionDataSchema: schema }) };
   });
+  check(sameSet(prose.map(m => m[1]), options.filter(o => o.targets.length).map(o => o.actionType)),
+    'TARGET_DECLARATIONS');
+  for (const [, name, raw] of prose) {
+    const { targets } = options.find(o => o.actionType === name);
+    check(sameSet(targets, JSON.parse(raw)) && targets.every(s => alive.includes(s)), 'TARGET_MISMATCH');
+  }
+  if (twelve) {
+    checkTopRules(fields, names, textField, options);
+    // 下游以首项区分普通发言、独立判断和技能窗口。可选自爆不改变本轮归属。
+    options.sort((a, b) => Number(a.actionType === 'WOLF_KING_EXPLODE') - Number(b.actionType === 'WOLF_KING_EXPLODE'));
+  }
   return { options, limits };
 }
 
-export function validateAction({ options, limits }, action) {
+export function validateAction({ options, limits, counts, selfSeat, role }, action) {
   check(object(action) && sameSet(Object.keys(action), ['actionType', 'actionData', ...Object.keys(limits)]),
     'ACTION_FIELDS');
   const option = options.find(o => o.actionType === action.actionType);
   check(option && object(action.actionData), 'ILLEGAL_ACTION');
-  const keys = Object.keys(action.actionData);
-  check(option.targets.length ? sameSet(keys, ['targetSeat']) && option.targets.includes(action.actionData.targetSeat)
-    : keys.length === 0, 'ILLEGAL_TARGET');
+  const twelve = counts === undefined ? !!option.actionDataSchema : isTwelve(counts);
+  if (twelve) {
+    check(option.actionDataSchema && twelveValues(option.actionDataSchema, action.actionData), 'ILLEGAL_PARAMETERS');
+    if (Object.hasOwn(action.actionData, 'targetSeat')) {
+      check(option.targets.includes(action.actionData.targetSeat), 'ILLEGAL_TARGET');
+    }
+    if (role !== undefined) check(twelveActor(option.actionType, role, selfSeat, option.targets), 'SKILL_ROLE');
+  } else {
+    check(counts === undefined || isEight(counts), 'UNSUPPORTED_BOARD');
+    const keys = Object.keys(action.actionData);
+    check(option.targets.length ? sameSet(keys, ['targetSeat']) && option.targets.includes(action.actionData.targetSeat)
+      : keys.length === 0, 'ILLEGAL_TARGET');
+  }
   for (const [key, limit] of Object.entries(limits)) {
     const value = action[key];
     check(typeof value === 'string' && value.trim() && [...value].length <= limit, 'ILLEGAL_TEXT');

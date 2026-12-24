@@ -322,12 +322,17 @@ if __name__ == '__main__':
     parser.add_argument('--cycles', type=int, default=5, help='loopback repetitions')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--burst', action='store_true', help='send next task immediately after reply')
-    modes.add_argument('--game', action='store_true', help='play one complete synthetic eight-seat game')
+    modes.add_argument('--game', action='store_true', help='play one complete synthetic game (eight seats by default)')
+    parser.add_argument('--twelve', action='store_true', help='play the twelve-seat guard scenario with --game')
     parser.add_argument('--reconnect', action='store_true', help='disconnect and replay an accepted game task')
     parser.add_argument('--prep-wait', type=int, default=0, help='seconds between preparation and opening')
     parser.add_argument('--semantic', action='store_true', help='use the explicitly configured local speech model')
     parser.add_argument('--pairs', action='store_true', help='check optional pair weights on a villager turn')
     args = parser.parse_args()
+    if args.twelve and not args.game:
+        parser.error('--twelve requires --game')
+    if args.twelve and (args.semantic or args.pairs):
+        parser.error('--semantic and --pairs use eight-seat weights only')
     if args.pairs and not args.semantic:
         parser.error('--pairs requires --semantic')
     if args.semantic and not args.game:
@@ -340,7 +345,7 @@ if __name__ == '__main__':
     deps = args.prefix.resolve() / 'node_modules'
     with tempfile.TemporaryDirectory(prefix='tianyi-') as tmp:
         root = Path(tmp)
-        game = GameProbe(reconnect=args.reconnect, prep_wait=args.prep_wait) if args.game else None
+        game = GameProbe(reconnect=args.reconnect, prep_wait=args.prep_wait, twelve=args.twelve) if args.game else None
         try:
             env = prepare(root, deps, args.game, args.semantic, args.pairs, args.bundle)
             asyncio.run(run(root, deps, env, args.cycles, args.burst, game))

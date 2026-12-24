@@ -69,6 +69,8 @@ jobs:
         run: python scripts/linux/probe.py "$RUNNER_TEMP/ty" --game --bundle dist/release.tar
       - name: 赛前等待后断线重连与去重
         run: python scripts/linux/probe.py "$RUNNER_TEMP/ty" --game --reconnect --prep-wait 14 --bundle dist/release.tar
+      - name: 十二人单席警选、夜间技能、重连与赛后
+        run: python scripts/linux/probe.py "$RUNNER_TEMP/ty" --game --twelve --reconnect --prep-wait 14 --bundle dist/release.tar
       - name: 保存已验收制品
         id: upload
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'yuxilab404/tianyi-werewolf'

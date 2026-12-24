@@ -1,3 +1,5 @@
+import { isExile } from './ballot-scope.mjs';
+
 // 票向预测只读本席视图中的公开票线和语义结果。未表态的玩家保持未知。
 export function forecastVotes({ alive, selfSeat, pk, day, round }, evidence, ballotTargets) {
   const { announced = {}, tentative = {}, cast = {}, ballots = [], statements = [] } = evidence;
@@ -22,7 +24,7 @@ export function forecastVotes({ alive, selfSeat, pk, day, round }, evidence, bal
       if (target === seat || !legalTargets.has(target)) continue;
       const firm = announced[seat] != null;
       const statement = statements.findLast(s =>
-        s.actor === seat && s.speaker === seat && s.day === day &&
+        isExile(s) && s.actor === seat && s.speaker === seat && s.day === day &&
         (s.round === currentRound || s.round == null) &&
         s.kind === 'vote' && s.target === target && s.scope !== 'claim' &&
         (firm ? s.mode === 'direct' && !s.tentative : s.mode === 'uncertain' && s.tentative));

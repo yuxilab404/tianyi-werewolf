@@ -16,15 +16,18 @@ export function readCorrection(text) {
   const marker = '## 【本局规则/策略/身份（恢复）】\n';
   let restored;
   if (current.startsWith(marker)) current = current.slice(marker.length).trim();
-  if (current.startsWith('# 狼人杀 8P · 本局规则')) {
-    const split = current.indexOf('\n# 狼人杀 8P · 第');
+  const opening = current.match(/^# 狼人杀 (8|12)P · 本局规则/);
+  if (opening) {
+    const split = current.search(/\n# 狼人杀 (?:8P · 第|12P · (?:第|警徽处置))/);
     check(split > 0, 'RETRY_HEADER');
     const body = current.slice(0, split).trim();
     const divider = '\n## 【当前回合】';
     restored = restoredIdentity((body.endsWith(divider) ? body.slice(0, -divider.length) : body).trim());
     current = current.slice(split + 1).trim();
   }
-  check(current.startsWith('# 狼人杀 8P · 第'), 'RETRY_TASK');
+  const turn = current.match(/^# 狼人杀 (8|12)P · (第|警徽处置)/);
+  check(turn && (turn[2] === '第' || turn[1] === '12') &&
+    (!opening || opening[1] === turn[1]), 'RETRY_TASK');
   return { type: 'turn', current, restored };
 }
 

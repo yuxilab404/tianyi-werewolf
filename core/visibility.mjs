@@ -6,13 +6,29 @@ export function isPublic(event) {
   return true;
 }
 
-export function inWindow({ day, phase, round, options, events, selfSeat }, event) {
+const badge = view => view.day === null && view.options?.some(o => o.actionType === 'SHERIFF_BADGE');
+
+export function inWindow(view, event) {
+  const { day, phase, round, options, events, selfSeat } = view;
   if (!isPublic(event)) return false;
+  // 警徽处置没有回合日期，只使用随本次任务提供的出局前后记录。
+  if (badge(view)) {
+    const death = events?.find(e => isPublic(e) && e.seat === selfSeat && e.type === 'death');
+    return !!death && event.day <= death.day && !(event.type === 'sheriffBadge' && event.seat === selfSeat);
+  }
   if (event.day !== day) return !(event.day > day);
-  if (round != null && event.round > round) return false;
   const action = options?.[0]?.actionType;
-  // 狼刀、用药和查验共用结算前的名单，不得提前读取同日的任何公开结果。
-  if (phase === 'night' && /^(WOLF|WITCH|SEER)_/.test(action)) return false;
+  if (phase === 'night' && /^(WOLF|WITCH|SEER|GUARD)_/.test(action)) return false;
+  const campaign = event.sheriff || /^sheriff(Join|Vote|Withdraw|Result)$/.test(event.type);
+  // 竞选先于首夜死讯。警上复投和放逐复投使用两套独立轮次。
+  if (options?.some(o => /^SHERIFF_(JOIN|DECLINE|SPEAK|VOTE)$/.test(o.actionType)) ||
+      view.windowKey?.startsWith('sheriff-')) {
+    if (!campaign || ['SHERIFF_JOIN', 'SHERIFF_DECLINE'].includes(action) || event.type === 'sheriffResult') return false;
+    if (event.type === 'sheriffVote' || event.type === 'missedVote') return view.sheriffPk && event.round === 1;
+    return !event.round || event.round <= round;
+  }
+  if (campaign) return true;
+  if (round != null && event.round > round) return false;
   // 当天首投前的猎人信息只能来自晨间。枪杀日期由猎人自身的死亡时点确定。
   const dawn = seat => events?.some(d => isPublic(d) && d.type === 'death' && d.day === day &&
     d.cause === 'night' && d.seat === seat && !d.afterVote && !(d.round > 1));
@@ -34,8 +50,13 @@ export function inWindow({ day, phase, round, options, events, selfSeat }, event
   return true;
 }
 
-export function maySeeCheck({ day, role, options }, check) {
+export function maySeeCheck(view, check) {
+  const { day, role, options } = view;
   if (role !== 'SEER') return false;
+  if (badge(view)) {
+    const death = view.events?.find(e => isPublic(e) && e.seat === view.selfSeat && e.type === 'death');
+    return !!death && check.day <= death.day;
+  }
   const choosing = options?.some(o => o.actionType === 'SEER_CHECK' || o.actionType === 'SEER_SKIP_CHECK');
   return check.day < day || check.day === day && !choosing;
 }

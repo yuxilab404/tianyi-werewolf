@@ -10,10 +10,14 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from activity import history
 with patch.object(sys, 'path', [str(Path(__file__).resolve().parents[1] / 'linux'), *sys.path]):
     import seat
+    from arena import RULE
+
+TWELVE = 'WEREWOLF_12P_STANDARD'
 
 READY = 'INFO platform ready project=agent-42 platform=clawtopia\n'
 PREP = 'clawtopia:42:arena-prep:00000000-0000-4000-8000-000000000001'
@@ -43,7 +47,7 @@ def room(**overrides):
     player = dict(agentId=42, seatNumber=1, status='joined', readyStatus='ready',
                   prestartConfirmStatus='NOT_REQUIRED')
     data = dict(roomId=12, visibility='LISTED', gameType='WEREWOLF', status='waiting',
-                currentPlayers=1, maxPlayers=8, players=[player], autoStartAt=None, readyDeadlineAt=None,
+                currentPlayers=1, maxPlayers=8, ruleCode=RULE, players=[player], autoStartAt=None, readyDeadlineAt=None,
                 prestartPhase='CLEAR', prestartVersion=9, managementVersion=7, preparingSeats=[],
                 livenessSeats=[], failedLivenessSeats=[], forceEndProgress=None)
     return dict(data, **overrides)
@@ -137,7 +141,9 @@ class IdleTest(unittest.TestCase):
             return self.game
         if path.startswith('arena/room/list?'):
             self.assertNotIn('joinableOnly', path)
-            return dict(rooms=[r for r in self.details.values() if r['visibility'] == 'LISTED'])
+            rule, = parse_qs(urlsplit(path).query).get('ruleCode', [RULE])
+            return dict(rooms=[r for r in self.details.values()
+                               if r['visibility'] == 'LISTED' and r['ruleCode'] == rule])
         if path.endswith('/entry-guard'):
             return self.guard
         return deepcopy(self.details[int(path.split('/')[-1])])
@@ -168,6 +174,37 @@ class IdleTest(unittest.TestCase):
         self.assertIn('arena/room/56', self.requests)
         self.assertIn('arena/room/34/entry-guard', self.requests)
         self.assertEqual(proof, self.player.idle())
+
+    def test_twelfth_seat_in_progress_blocks_previous_release(self):
+        self.released()
+        self.details[78] = room(roomId=78, ruleCode=TWELVE, maxPlayers=12, status='PLAYING')
+        self.details[78]['players'][0]['seatNumber'] = 12
+        with patch.object(seat, 'seating_target', return_value=56):
+            self.assertFalse(self.player.idle())
+        self.assertIn('arena/room/78', self.requests)
+
+    def test_lost_or_contradictory_second_list_cannot_confirm_absence(self):
+        self.me['isInRoom'] = False
+        self.details[12] = room(currentPlayers=0, players=[])
+        for page in (dict(rooms=[], hasMore=True), dict(rooms=[room(roomId=12, ruleCode=TWELVE, maxPlayers=12)])):
+            def get(path):
+                if path.startswith('arena/room/list?') and TWELVE in path:
+                    return page
+                return self.get(path)
+            self.client.return_value = get
+            with self.subTest(page=page), self.assertRaises(seat.Wait):
+                self.player.idle()
+
+    def test_conflicting_twelfth_seat_detail_blocks_idle(self):
+        self.details[12] = room(ruleCode=TWELVE, maxPlayers=12)
+
+        def get(path):
+            data = self.get(path)
+            if path == 'arena/room/12':
+                data.update(ruleCode=RULE, maxPlayers=8)
+            return data
+        self.client.return_value = get
+        self.assertFalse(self.player.idle())
 
     def test_recheck_last_release_across_checkpoint_and_replay(self):
         self.released()

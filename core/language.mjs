@@ -1,4 +1,5 @@
-import { eightSeats, isSeatNumber } from './board.mjs';
+import { eightSeats, isSeatNumber, twelveSeats } from './board.mjs';
+import { ballotTopic, markBallots } from './ballot-scope.mjs';
 import { speechTokens, speechLines } from './seat-text.mjs';
 import { claimRoles } from './speech-fields.mjs';
 
@@ -22,15 +23,19 @@ function normalize(text, size) {
 // 分句保留引号层级和栏目。引文中的句号只结束内层句子，不结束引述。
 const pairs = new Map([['“', '”'], ['‘', '’'], ['「', '」'], ['『', '』'], ['"', '"'], ["'", "'"]]);
 const separators = /(【(?:身份声明|查验结果|用药记录|守护记录|开枪结果|回应质疑|改票说明|票型核对|当前判断|判断依据|行动计划|改票条件|争票|追问|跟进)】|[，,](?!\s*(?:结果)?(?:是|为)?(?:好人|狼|查杀|金水))|[。！!？?；;：:\n“”‘’「」『』"'])/;
-function fragments(text, size) {
+function fragments(text, size, sheriff) {
   const parts = [];
   const quotes = [];
+  let cursor = 0;
   let field;
   let scope = {};
   for (const piece of speechLines(text).split(separators)) {
+    const offset = cursor;
+    cursor += piece.length;
     if (!piece.trim() && piece !== '\n') continue;
     const last = parts.at(-1);
-    if (piece.startsWith('【') && piece.endsWith('】')) {
+    if (piece.startsWith('【') && piece.endsWith('】') &&
+        !(size === twelveSeats.length && ballotTopic(piece))) {
       if (!quotes.length) {
         // 栏目紧跟在引述提示之后时，沿用提示中的说话人。
         if (field || !last || last.end) scope = {};
@@ -45,16 +50,34 @@ function fragments(text, size) {
       if (last) {
         if (/[？?]/.test(piece)) last.question = true;
         // 换行先分开席号。是否结束引述要等到识别出说话人和正文才能确定。
-        if (piece === '\n') last.lineEnd = true;
+        if (piece === '\n' && !(size === twelveSeats.length && last.colon)) last.lineEnd = true;
+        if (/[:：]/.test(piece)) last.colon = true;
         if (/[。！!？?；;]/.test(piece)) last.end = true;
       }
     } else if (!/^[”’」』]$/.test(piece)) {
+      let start = offset + piece.length - piece.trimStart().length;
       for (const source of piece.trim().split(/(?<=\d号?了?)(?=(?:我)?改投)/)) {
-        parts.push({ source, text: normalize(source, size), field, scope });
+        const end = start + source.length;
+        parts.push({ source, text: normalize(source, size), field, scope, start, endOffset: end });
+        start = end;
       }
     }
   }
+  if (size === twelveSeats.length) markBallots(parts, sheriff);
   return parts;
+}
+
+// 模型仍读完整原文。出现竞选话题时按原文席号位置限定票意，跨两种票或无法定位时不采纳。
+export function exileAnchor({ text, sheriff }, size) {
+  if (size !== twelveSeats.length) return;
+  if (sheriff) return () => false;
+  if (!ballotTopic(text.replace(/\s/gu, ''))) return;
+  const parts = fragments(text, size);
+  if (!parts.some(part => part.ballot)) return;
+  const tokens = speechTokens(text, size).filter(t => t.target);
+  return (target, [start, end]) => parts.some(p =>
+    !p.scope.parent && !p.ballot && p.start <= start && end <= p.endOffset) &&
+    tokens.some(t => t.target === target && t.start >= start && t.end <= end);
 }
 
 const conditionIntro = /^(?:我是说)?(?:如果|假如|假设|要是|除非|只要|倘若|一旦|若|只有|否则|不然)/;
@@ -83,7 +106,7 @@ function attribute(text, speaker, scope, roles) {
   return { actor: speaker, body: text, reported: false };
 }
 
-function classify(body, reference, actor, field, roles) {
+function classify(body, reference, actor, field, roles, ballot) {
   if (field === '身份声明' && roles.has(body)) return { kind: 'claim', role: roles.get(body) };
   if (field === '行动计划' && /^(?:自票|这票给我自己)$/.test(body) && actor) return { kind: 'vote', target: actor };
   if (field === '行动计划' && /^(?:投)?[1-9]\d*号?$/.test(body)) {
@@ -95,6 +118,7 @@ function classify(body, reference, actor, field, roles) {
   if (past) return { kind: 'pastVote', target: +past[1] };
   const who = body.match(/(?<!\d)([1-9]\d*)(?!\d)/)?.[1];
   if (rejection.test(body)) return { kind: 'reject', target: who ? +who : reference };
+  if (ballot && /^(?:我)?(?:退水|退选)(?:了)?$/.test(body)) return { kind: 'withdraw', scope: 'sheriff' };
   if (/^(?:我)?(?:退水|不跳了|(?:撤回|收回)(?:刚才的)?(?:身份声明|身份|起跳))$/.test(body)) {
     return { kind: 'withdraw', scope: 'claim' };
   }
@@ -137,9 +161,9 @@ function classify(body, reference, actor, field, roles) {
   return { kind: 'unknown', target: who ? +who : null };
 }
 
-function parseSpeech({ day, round, seat: speaker, text, lastWord }, eventIndex, size) {
+function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eventIndex, size) {
   const roles = claimRoles(size).includes('GUARD') ? guardRoles : basicRoles;
-  const parts = fragments(text, size);
+  const parts = fragments(text, size, sheriff);
   const statements = [];
   for (const [i, part] of parts.entries()) {
     const { field, scope } = part;
@@ -148,14 +172,16 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord }, eventIndex, 
       scope.parent.previous = null;
       scope.parent.introducing = false;
     }
-    const value = part.text.replace(/^(?:但是|可是|不过|但|那么)/, '').replace(timePrefix, '');
+    let value = part.text.replace(/^(?:但是|可是|不过|但|那么)/, '').replace(timePrefix, '');
+    if (size === twelveSeats.length) value = value.replace(/^(?:放逐|公投|白天|日间)(?:票|时)?(?=我)/, '');
     const startsCondition = conditionIntro.test(value) || condition.test(value);
     if (startsCondition) scope.reference = Number(value.match(/(?<!\d)([1-9]\d*)(?!\d)/)?.[1]) || scope.reference;
     const main = value
       .replace(conditionIntro, '')
       .replace(/^[1-9]\d*号?(?:再不|还不|不|没|再没)解释(?:的话)?/, '');
     const { actor, body, reported } = attribute(main, speaker, scope, roles);
-    const { kind, target = null, role, scope: subject, leaning } = classify(body, scope.reference ?? null, actor, field, roles);
+    const { kind, target = null, role, scope: subject, leaning } =
+      classify(body, scope.reference ?? null, actor, field, roles, part.ballot);
     const next = parts[i + 1];
     const lead = instruction.test(value) || indirect.test(value);
     const introducing = reported && !body;
@@ -198,6 +224,7 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord }, eventIndex, 
       continue;
     }
     const statement = { day, eventIndex, speaker, actor, target, kind, mode, source: part.source };
+    if (part.ballot && (vote || kind === 'pastVote')) statement.ballot = part.ballot;
     if (reported && denial.test(body) && !['reject', 'withdraw', 'unknown'].includes(kind)) statement.negated = true;
     if (reported && conditional) statement.conditional = true;
     if (round != null) statement.round = round;
@@ -226,6 +253,7 @@ export function interpret(events, size = eightSeats.length) {
     for (const statement of parseSpeech(event, eventIndex, size)) {
       if ([statement.actor, statement.target].some(s => s != null && !isSeatNumber(s, size))) continue;
       statements.push(statement);
+      if (statement.ballot) continue;
       const { speaker, target, kind, mode, role, scope } = statement;
       if (statement.tentative) delete intents[speaker];
       if (mode === 'direct') {

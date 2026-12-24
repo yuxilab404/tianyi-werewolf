@@ -1,5 +1,5 @@
 import { inWindow, maySeeCheck } from '../core/visibility.mjs';
-import { boardSize, standardEight } from '../core/board.mjs';
+import { boardSize, standardEight, standardTwelve, isTwelve, isWolf, wolfCount } from '../core/board.mjs';
 import { decide } from '../core/engine.mjs';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -39,12 +39,13 @@ export function replayPoints(records, decideFn = decide) {
     const original = structuredClone({ action, audit });
     const replay = structuredClone(decideFn(structuredClone(view)));
     points.push({ kind, view, original, replay });
-    prior.push({ kind, decision: { day: view.day, action: original.action, audit: original.audit } });
+    prior.push({ kind, decision: { day: view.day, ...(isTwelve(view.counts) && { round: view.round }),
+      action: original.action, audit: original.audit } });
   }
   return points;
 }
 
-// 分板型计分。当前对照的狼人统一使用 WOLF，其他阵营编码需先明确映射。
+// 旧的离线样本可能把四名狼人统一标成 WOLF，按样本的角色配置识别阵营总数。
 export function scoringBoard(configurations) {
   let counts;
   for (const config of configurations) {
@@ -56,19 +57,21 @@ export function scoringBoard(configurations) {
   const length = boardSize(counts);
   const seats = Array.from({ length }, (_, i) => i + 1);
   const roles = Object.keys(counts).filter(role => counts[role] > 0);
-  if (!roles.includes('WOLF') || !roles.every(r => Object.hasOwn(standardEight, r) || r === 'GUARD')) {
+  if (!roles.includes('WOLF') || !roles.every(r => Object.hasOwn(standardTwelve, r))) {
     throw new Error('UNSUPPORTED_BOARD');
   }
-  return { seats, roles };
+  return { seats, roles, wolves: wolfCount(counts) };
 }
 const dayActions = ['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN'];
 const ballotKey = ({ day, round, seat }) => `${day}/${round}/${seat}`;
 const voteTarget = (target, seats) => target === null || seats.includes(target);
+// 警长票和放逐票可以共享日次、轮次和投票人。历史结算的放逐标签没有 type 字段。
+export const isExileVote = vote => !vote.sheriff && (vote.type === undefined || vote.type === 'vote');
 
 function indexVotes(votes, seats) {
   const index = new Map();
   for (const vote of votes) {
-    if (!voteTarget(vote.target, seats) || !seats.includes(vote.seat)) continue;
+    if (!isExileVote(vote) || !voteTarget(vote.target, seats) || !seats.includes(vote.seat)) continue;
     const key = ballotKey(vote);
     if (index.has(key) && index.get(key) !== vote.target) throw new Error(`冲突的实际投票 ${key}`);
     index.set(key, vote.target);
@@ -78,7 +81,7 @@ function indexVotes(votes, seats) {
 
 function futureVoters(view) {
   if (view.phase !== 'day' || !view.options.some(o => dayActions.includes(o.actionType))) return [];
-  const cast = new Set(view.events.filter(e => e.type === 'vote' && inWindow(view, e) &&
+  const cast = new Set(view.events.filter(e => e.type === 'vote' && isExileVote(e) && inWindow(view, e) &&
     e.day === view.day && e.round === view.round).map(e => e.seat));
   // PK 自辩任务可能尚未列出全部候选；此时 eligible 是潜在投票者的上限，
   // 仍仅对已核实的实际投票计分。
@@ -88,19 +91,19 @@ function futureVoters(view) {
 
 // 本席、公开身份、私验、狼同伴及由身份数量直接确定的阵营均已知，
 // 不将这些座位的二元身份估计计为预测能力。
-function unknownAlignments(view, { seats, roles }) {
-  const known = new Map([[view.selfSeat, view.role === 'WOLF']]);
-  if (view.role === 'WOLF') for (const s of view.privateInfo.teammates) known.set(s, true);
-  for (const c of view.privateInfo.checks) {
+function unknownAlignments(view, { seats, roles, wolves }) {
+  const known = new Map([[view.selfSeat, isWolf(view.role)]]);
+  if (isWolf(view.role)) for (const s of view.privateInfo.teammates ?? []) known.set(s, true);
+  for (const c of view.privateInfo.checks ?? []) {
     if (maySeeCheck(view, c) && typeof c.wolf === 'boolean') known.set(c.seat, c.wolf);
   }
   for (const e of view.events) {
     if (!inWindow(view, e)) continue;
     if (e.type === 'hunterResult') known.set(e.seat, false);
-    if (e.type === 'reveal' && roles.includes(e.role)) known.set(e.seat, e.role === 'WOLF');
+    if (e.type === 'reveal' && roles.includes(e.role)) known.set(e.seat, isWolf(e.role));
   }
-  const wolves = [...known.values()].filter(Boolean).length;
-  if (wolves === view.counts.WOLF || known.size - wolves === seats.length - view.counts.WOLF) return [];
+  const knownWolves = [...known.values()].filter(Boolean).length;
+  if (knownWolves === wolves || known.size - knownWolves === seats.length - wolves) return [];
   return seats.filter(s => !known.has(s));
 }
 
@@ -147,7 +150,7 @@ export function scorePoints(points, labels = {}) {
       roleCounts.verified++;
       const probability = probabilities[seat];
       if (!Number.isFinite(probability) || probability < 0 || probability > 1) continue;
-      const wolf = role === 'WOLF';
+      const wolf = isWolf(role);
       roleCounts.scored++;
       squaredError += (probability - Number(wolf)) ** 2;
       if ((probability >= 0.5) === wolf) roleCounts.hits++;

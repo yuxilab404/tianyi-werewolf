@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createSequence } from '../core/sequence.mjs';
+import { splitClaims } from '../core/split-claims.mjs';
 import { loadClassifier, readVerified } from '../adapters/dsh/local-model.mjs';
 import { speechKey } from '../core/seat-text.mjs';
 import { scoreSpeech } from '../evaluation/speech.mjs';
@@ -19,7 +20,7 @@ function corpus(file, size, seen) {
   }).sort((a, b) => a.time - b.time);
 }
 
-// 仅供离线试验，序列权重不能通过平台任务或运行配置启用。
+// 离线单模型和组合对照用各自明确指定的文件。
 function readSequence(file, sha, size) {
   if (!file || !/^[0-9a-f]{64}$/.test(sha)) throw new Error();
   return readVerified(resolve(file), sha, 16 * 1024 * 1024, data => {
@@ -68,11 +69,7 @@ try {
     report.sequenceVersion = sequence.version;
     report.sequence = scoreSpeech(items, size, sequence.classify);
     if (model?.semanticVersion.startsWith('seat-cnn-v2:') && sequence.version.startsWith('seat-bilstm-v2:')) {
-      // 十二席验证局选定的分工。每个类别只用一路结果，冲突交给与单模型相同的观察层。
-      report.splitClaims = scoreSpeech(items, size, row => [
-        ...model.classify(row).filter(m => m.kind === 'VILLAGER'),
-        ...sequence.classify(row).filter(m => m.kind !== 'VILLAGER'),
-      ]);
+      report.splitClaims = scoreSpeech(items, size, splitClaims(model.classify, sequence.classify));
     }
   }
   console.log(JSON.stringify(report, null, 2));

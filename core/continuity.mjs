@@ -1,7 +1,10 @@
-import { boardSize, eightSeats, isSeatNumber } from './board.mjs';
+import { boardSize, isEight, isTwelve, seatsFor, isSeatNumber } from './board.mjs';
 import { resolveBallot } from './consequences.mjs';
 import { reasonText } from './commitments.mjs';
 import { revises } from './citations.mjs';
+import { isExile } from './ballot-scope.mjs';
+import { exileAnchor } from './language.mjs';
+import { speechTokens } from './seat-text.mjs';
 
 const roundName = round => round === 1 ? '首投' : '复投';
 const cast = target => target === null ? '弃票' : `投了${target}号`;
@@ -16,7 +19,7 @@ function publicTurns(view, evidence) {
     const plan = row.audit?.plan;
     if (!plan) continue;
     const round = row.round ?? (plan.defense ? 2 : 1);
-    const at = evidence.events.findIndex(e => e.type === 'speech' && !e.lastWord &&
+    const at = evidence.events.findIndex(e => e.type === 'speech' && !e.sheriff && !e.lastWord &&
       e.day === row.day && e.round === round && e.seat === view.selfSeat && e.text === row.action.speech);
     if (at < 0) continue;
     const selection = row.audit.delivery?.speech?.selected;
@@ -33,10 +36,22 @@ function publicTurns(view, evidence) {
 
 function checkPledges(view, turns, ballots, evidence) {
   const checks = [];
+  const size = boardSize(view.counts);
   for (const turn of turns) {
     const { plan, day, round, eventIndex } = turn;
-    if (!plan.committed || plan.probe || plan.defense || !turn.delivered('行动计划') ||
-        !isSeatNumber(plan.target, boardSize(view.counts))) continue;
+    const rendered = turn.delivered('行动计划');
+    if (!plan.committed || plan.probe || plan.defense || !rendered || !isSeatNumber(plan.target, size)) continue;
+    const record = view.prior[turn.index];
+    // 即使旧计划带有承诺标记，实发原文中的竞选票也不能拿来核对放逐实投。
+    const text = record.action.speech;
+    const accepts = exileAnchor({ text }, size);
+    if (accepts) {
+      const label = '【行动计划】';
+      const tagged = text.indexOf(label + rendered);
+      const offset = tagged < 0 ? text.indexOf(rendered) : tagged + label.length;
+      if (!speechTokens(rendered, size).some(t => t.target === plan.target &&
+          accepts(t.target, [offset + t.start, offset + t.end]))) continue;
+    }
     const ballot = ballots.find(b => b.day === day && b.round === round && b.eventIndex > eventIndex);
     const check = { day, round, from: plan.target, promiseEventIndex: eventIndex, status: 'unverified' };
     checks.push(check);
@@ -45,11 +60,9 @@ function checkPledges(view, turns, ballots, evidence) {
     // 本席自己的行动栏由实际交付和公开原文共同确认，不依赖外部语义模型再认一次。
     // 旧版没有交付审计时，只接受完整的独立短句或已由公开证据印证的承诺。
     const confirmed = ballot.promised === plan.target && ballot.promiseEventIndex === eventIndex;
-    const record = view.prior[turn.index];
-    const rendered = turn.delivered('行动计划');
     const exact = record.audit.delivery?.speech?.verified ||
       record.action.speech === rendered || record.action.speech.includes('【行动计划】' + rendered);
-    const superseded = evidence.events.some((e, i) => e.type === 'speech' && e.seat === view.selfSeat &&
+    const superseded = evidence.events.some((e, i) => e.type === 'speech' && !e.sheriff && e.seat === view.selfSeat &&
       e.day === day && e.round === round && evidence.eventIndices[i] > eventIndex &&
       evidence.eventIndices[i] < ballot.eventIndex);
     if (superseded || !confirmed && !exact) continue;
@@ -96,15 +109,25 @@ function correctionFor(view, plan, check) {
 
 // 从公开的首投和之前的出局记录还原当日票权。缺任一席的票就无法单凭计票确认候选。
 function runoffFromVotes(view, evidence, day) {
-  if (boardSize(view.counts) !== eightSeats.length) return;
+  if (view.counts && !isEight(view.counts) && !isTwelve(view.counts)) return;
   const rows = evidence.ballots.filter(b => b.day === day && b.round === 1);
   if (!rows.length) return;
-  const dead = evidence.events.filter((e, i) => e.type === 'death' &&
-    (e.day < day || e.day === day && evidence.eventIndices[i] < rows[0].eventIndex));
-  const alive = eightSeats.filter(seat => !dead.some(e => e.seat === seat));
-  if (!alive.length || rows.some(b => !alive.includes(b.actor) || b.target !== null && !alive.includes(b.target))) return;
+  const dead = evidence.events.filter((e, i) => evidence.eventIndices[i] < rows[0].eventIndex &&
+    (e.type === 'death' && e.day <= day || e.type === 'rosterExit' &&
+      (e.day < day || e.day === day && e.beforeVote === true)));
+  const alive = seatsFor(view.counts).filter(seat => !dead.some(e => e.seat === seat));
+  if (rows.length !== alive.length ||
+      rows.some(b => !alive.includes(b.actor) || b.target !== null && !alive.includes(b.target))) return;
   const ballots = Object.fromEntries(rows.map(b => [b.actor, b.target]));
-  const result = resolveBallot({ alive, targets: alive, ballots });
+  // 旧轮的警徽只能从投票开始前的公开记录还原，不能反套当前持徽人。
+  let sheriffSeat;
+  if (isTwelve(view.counts)) {
+    const badge = evidence.events.findLast((e, i) => evidence.eventIndices[i] < rows[0].eventIndex &&
+      ['sheriffResult', 'sheriffBadge', 'sheriffOrder'].includes(e.type));
+    sheriffSeat = badge?.type === 'sheriffBadge' ? badge.target : badge?.seat;
+    if (sheriffSeat !== null && !alive.includes(sheriffSeat)) return;
+  }
+  const result = resolveBallot({ alive, counts: view.counts, sheriffSeat, targets: alive, ballots });
   if (result.kind !== 'pk' || !result.nextVoters.includes(view.selfSeat)) return;
   return { leaders: result.leaders, eventIndices: rows.map(b => b.eventIndex) };
 }
@@ -126,46 +149,58 @@ function runoffReason(view, evidence, first, runoff, request) {
   }
 }
 
-function historyFor(view, plan, ballots, checks, evidence) {
+function historyFor(view, plan, ballots, sheriffBallots, checks, evidence) {
   const requests = [];
   const replies = new Map();
   for (const q of plan.questions ?? []) {
     if (!q.topics.includes('history') || !isSeatNumber(q.actor, boardSize(view.counts))) continue;
     const ref = q.timeRef ?? {};
+    if (ref.ballot === 'unknown') {
+      const text = '请说明要核对警长竞选票还是放逐票。';
+      requests.push({ actor: q.actor, eventIndex: q.eventIndex, ballot: ref.ballot, day: ref.day,
+        rounds: [], ballotEventIndices: [], missing: [] });
+      if (!replies.has(text)) replies.set(text, { actors: new Set(), short: text });
+      replies.get(text).actors.add(q.actor);
+      continue;
+    }
+    const election = ref.ballot === 'sheriff';
+    const source = election ? sheriffBallots : ballots;
     const day = ref.day ?? (ref.previous ? (view.round === 2 ? view.day : view.day - 1) :
-      ballots.at(-1)?.day);
-    const today = ballots.filter(b => b.day === day);
+      source.at(-1)?.day);
+    const today = source.filter(b => b.day === day);
     const first = today.find(b => b.round === 1);
     const runoff = today.find(b => b.round === 2);
-    const rounds = ref.both || runoff && first ? [1, 2] : [ref.round ?? today.at(-1)?.round ?? null];
+    const both = ref.both || runoff && (election ? !ref.round : first);
+    const rounds = both ? [1, 2] : [ref.round ?? today.at(-1)?.round ?? null];
     const wantsReason = q.topics.includes('basis') || ref.changed;
     const rows = rounds.map(round => today.find(b => b.round === round));
     const missing = rounds.filter((_, i) => !rows[i]);
     const selected = rows.filter(Boolean);
     const request = { actor: q.actor, eventIndex: q.eventIndex, day: day ?? null, rounds,
-      ballotEventIndices: selected.map(b => b.eventIndex), missing };
+      ...(election && { ballot: 'sheriff' }), ballotEventIndices: selected.map(b => b.eventIndex), missing };
     requests.push(request);
-    const facts = rows.map((b, index) => b ? `第${day}天${roundName(b.round)}我${cast(b.target)}。` :
-      `${day > 0 ? '第' + day + '天' : '本席'}${rounds[index] ? roundName(rounds[index]) : ''}没有可核对的投票记录。`).join('');
+    const when = (day > 0 ? '第' + day + '天' : '本席') + (election ? '警长竞选' : isTwelve(view.counts) ? '放逐' : '');
+    const facts = rows.map((b, index) => b ? when + roundName(b.round) + '我' + cast(b.target) + '。' :
+      when + (rounds[index] ? roundName(rounds[index]) : '') + '没有可核对的投票记录。').join('');
     let reason = '';
     if (wantsReason && selected.length) {
-      const correction = checks.find(c => c.day === day && c.status === 'changed');
+      const correction = !election && checks.find(c => c.day === day && c.status === 'changed');
       const aboutRunoff = ref.round === 2 || ref.both || ref.changed || ref.round == null && runoff;
       if (ref.changed && first && runoff && first.target === runoff.target) {
         reason = '两轮实投没有变化。';
-      } else if (aboutRunoff) reason = runoffReason(view, evidence, first, runoff, request);
+      } else if (!election && aboutRunoff) reason = runoffReason(view, evidence, first, runoff, request);
       if (!reason) reason = correction ? '' : '当时的理由我暂时说不准。';
     }
     const text = facts + reason;
     const short = missing.length ? text :
-      `第${day}天我` + selected.map(b => roundName(b.round) + (b.target ? b.target + '号' : '弃票')).join('、') + '。' + reason;
+      when + '我' + selected.map(b => roundName(b.round) + (b.target ? b.target + '号' : '弃票')).join('、') + '。' + reason;
     if (!replies.has(text)) replies.set(text, { actors: new Set(), short });
     replies.get(text).actors.add(q.actor);
   }
   if (!replies.size) return { requests };
   const history = [false, true].map(compact => [...replies].map(([text, { actors, short }]) =>
     `${compact ? '答' : '回应'}${[...actors].join('号、')}号，${compact ? short : text}`).join(''));
-  if (requests.every(q => q.day === null && !q.ballotEventIndices.length)) history.push('暂无实投可核对。');
+  if (requests.every(q => !q.ballot && q.day === null && !q.ballotEventIndices.length)) history.push('暂无实投可核对。');
   return { requests, history };
 }
 
@@ -185,7 +220,7 @@ function reviewAnswer(view, turn, question, evidence) {
   const check = { actor, kind, target, askedDay: turn.day, askedRound: turn.round, eventIndex: turn.eventIndex };
   if (kind === 'switch') Object.assign(check, { day, round, from, to });
   const at = evidence.events.findIndex((e, i) => evidence.eventIndices[i] > turn.eventIndex &&
-    e.day === turn.day && e.round === turn.round && e.seat === actor && e.type === 'speech' && !e.lastWord);
+    e.day === turn.day && e.round === turn.round && e.seat === actor && e.type === 'speech' && !e.sheriff && !e.lastWord);
   if (at < 0) {
     const open = turn.day === view.day && turn.round === view.round && view.alive.includes(actor);
     check.status = open ? 'pending' : 'no-opportunity';
@@ -197,7 +232,7 @@ function reviewAnswer(view, turn, question, evidence) {
     s.speaker === actor && s.mode === 'direct' && !s.tentative);
   const answer = direct.findLast(s => kind === 'suspicion' ? s.kind === 'suspect' :
     kind === 'comparison' ? s.target === target && ['trust', 'suspect'].includes(s.kind) :
-      s.kind === 'pastVote' && s.target === to);
+      isExile(s) && s.kind === 'pastVote' && s.target === to);
   check.status = 'unresolved';
   if (!answer) return check;
   const text = evidence.events[at].text;
@@ -248,7 +283,7 @@ function followupFor(view, plan, evidence, turns) {
     }
   } else {
     // 实投会清掉当时的立场快照。按答复的原始下标核对历史，后续更正或换立场时停止引用。
-    if (evidence.events.some((e, i) => e.seat === actor && e.type === 'speech' &&
+    if (evidence.events.some((e, i) => e.seat === actor && e.type === 'speech' && !e.sheriff &&
         evidence.eventIndices[i] >= replyEventIndex && revises(e.text))) return result;
     if (evidence.statements.some(s => s.speaker === actor && s.actor === actor &&
         s.eventIndex >= replyEventIndex && ['suspect', 'trust'].includes(s.kind) &&
@@ -270,12 +305,14 @@ export function continuityFor(view, plan, table) {
   const evidence = { events: [], eventIndices: [], statements: [], signals: [], ...table, ballots: table?.ballots ?? [] };
   const size = boardSize(view.counts);
   const turns = publicTurns(view, evidence);
-  const ballots = evidence.ballots.filter(b => b.actor === view.selfSeat && [1, 2].includes(b.round) &&
-    (b.target === null || isSeatNumber(b.target, size)));
+  const own = b => b.actor === view.selfSeat && [1, 2].includes(b.round) &&
+    (b.target === null || isSeatNumber(b.target, size));
+  const ballots = evidence.ballots.filter(own);
+  const sheriffBallots = (evidence.sheriffBallots ?? []).filter(own);
   const commitments = checkPledges(view, turns, ballots, evidence);
-  const history = historyFor(view, plan, ballots, commitments, evidence);
+  const history = historyFor(view, plan, ballots, sheriffBallots, commitments, evidence);
   const due = commitments.filter(c => c.status === 'changed');
-  const outstanding = due.findLast(c => history.requests.some(q => q.day === c.day)) ??
+  const outstanding = due.findLast(c => history.requests.some(q => !q.ballot && q.day === c.day)) ??
     due.findLast(c => c.day >= view.day - 1);
   const followup = followupFor(view, plan, evidence, turns);
   checkBallots(view, plan, evidence, turns, followup);

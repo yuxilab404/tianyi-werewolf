@@ -1,6 +1,7 @@
 import { maySeeCheck } from './visibility.mjs';
 import { confirmedSpeaking } from './speaking.mjs';
-import { boardSize, isSeatKey } from './board.mjs';
+import { boardSize, isSeatKey, isTwelve, isWolf } from './board.mjs';
+import { isTwelveAction, twelveData } from './twelve-actions.mjs';
 import { readTable } from './evidence.mjs';
 import { forecastVotes } from './forecast.mjs';
 import { infer, weight } from './worlds.mjs';
@@ -10,7 +11,8 @@ import { deliver } from './speech.mjs';
 
 const daytime = new Set(['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN']);
 
-export const versions = Object.freeze({ algorithmVersion: 'local-rules-15', strategyVersion: strategy.version });
+export const versions = Object.freeze({ algorithmVersion: 'local-rules-16', strategyVersion: strategy.version });
+export const twelveVersions = Object.freeze({ ...versions, strategyVersion: 'twelve-seat-v1' });
 
 // 替换函数仅用于受控的本地对照。任务解析、合法性、可见性和提交仍由同一条路径负责。
 export function createDecider({ algorithmVersion, strategyVersion, semanticVersion, classify, predict = forecastVotes, weigh = weight,
@@ -28,7 +30,9 @@ export function createDecider({ algorithmVersion, strategyVersion, semanticVersi
   return view => evaluate(view, methods);
 }
 
-export const decide = createDecider(versions);
+const eight = createDecider(versions);
+const twelve = createDecider(twelveVersions);
+export const decide = view => isTwelve(view.counts) ? twelve(view) : eight(view);
 
 // 只传当前窗口需要的字段。原始任务、平台标识和赛后标签均留在核心以外。
 function visibleView(input, events) {
@@ -36,18 +40,35 @@ function visibleView(input, events) {
     options, limits, privateInfo, prior = [] } = input;
   const checks = role === 'SEER' ? privateInfo.checks.filter(c => maySeeCheck(input, c)) : [];
   const speaking = confirmedSpeaking({ ...input, events });
+  const large = isTwelve(counts);
+  const { sheriffSeat, sheriffPk, sheriffCandidates, sheriffEntrants, phaseName, windowKey } = input;
+  const undated = day === null && options.some(o => o.actionType === 'SHERIFF_BADGE');
+  const coordinating = isWolf(role) && options.some(o => o.actionType === 'WOLF_STRIKE');
+  const guarding = options.some(o => o.actionType.startsWith('GUARD_'));
   return { role, selfSeat, day, phase, round, pk, pkSeats, lastWordNight, counts, alive, events,
+    ...(large && { sheriffSeat, sheriffPk, sheriffCandidates, sheriffEntrants, phaseName, windowKey }),
     ...(speaking && { speaking }),
     ...(input.publicHunter === true && { publicHunter: true }),
-    options, limits, prior: prior.filter(p => p.day <= day),
+    options, limits, prior: prior.filter(p => undated || p.day != null && p.day <= day),
     privateInfo: {
-      checks, teammates: role === 'WOLF' ? privateInfo.teammates : [],
+      checks, teammates: isWolf(role) ? privateInfo.teammates : [],
+      ...(large && isWolf(role) && privateInfo.teammateRoles && {
+        teammateRoles: Object.fromEntries(privateInfo.teammates.map(s => [s, privateInfo.teammateRoles[s]])),
+      }),
+      ...(coordinating && privateInfo.proposals && {
+        proposals: privateInfo.proposals.filter(p => privateInfo.teammates.includes(p.seat))
+          .map(({ seat, target }) => ({ seat, target })),
+      }),
+      ...(large && role === 'GUARD' && {
+        guards: (privateInfo.guards ?? []).filter(g => undated || g.day < day || g.day === day && !guarding)
+          .map(({ day, seat }) => ({ day, seat })),
+      }),
       victim: role === 'WITCH' ? privateInfo.victim : null,
       ...(role === 'WITCH' && privateInfo.potions && {
-        potions: privateInfo.potions.filter(p => p.day < day || p.day === day &&
+        potions: privateInfo.potions.filter(p => undated || p.day < day || p.day === day &&
           !options.some(o => o.actionType.startsWith('WITCH_'))).map(({ day, seat, kind }) => ({ day, seat, kind })),
       }),
-      proposal: role === 'WOLF' ? privateInfo.proposal : null,
+      proposal: coordinating || !large && role === 'WOLF' ? privateInfo.proposal : null,
     } };
 }
 
@@ -127,8 +148,9 @@ function evaluate(input, methods) {
   const voting = types.includes('DAY_VOTE') || types.includes('DAY_VOTE_ABSTAIN');
   const ballotTargets = voting ? options.flatMap(o => o.targets) :
     view.pk && types.includes('DAY_SPEAK') ? (view.pkSeats ?? []).filter(s => alive.includes(s)) : alive;
-  const { predictions: votePredictions, reasons: voteReasons } = forecast(view, table, ballotTargets, methods.predict);
-  const { estimates, worlds, constraints, excludedByPhase, phaseConflict, reportConflicts, claimEvidence } =
+  const { predictions: votePredictions, reasons: voteReasons } = !isDay && types.some(isTwelveAction) ?
+    { predictions: {}, reasons: {} } : forecast(view, table, ballotTargets, methods.predict);
+  const { estimates, worlds, constraints, excludedByPhase, phaseConflict, reportConflicts, claimEvidence, inferenceMethod } =
     infer(view, table, checks, isDay, methods.weigh);
   for (const c of constraints) {
     if (c.eventIndex != null) c.eventIndex = table.eventIndices[c.eventIndex];
@@ -138,7 +160,7 @@ function evaluate(input, methods) {
   const alternatives = ordered(candidates, view, methods.rank);
   const selected = alternatives[0];
   const { actionType, target } = selected;
-  const change = isDay ? reviewPlan(view, target, ballotTargets, estimates) : null;
+  const change = daytime.has(actionType) ? reviewPlan(view, target, ballotTargets, estimates) : null;
   const customPlan = methods.plan !== planSpeech;
   const snapshot = value => customPlan ? structuredClone(value) : value;
   const queries = {
@@ -156,7 +178,9 @@ function evaluate(input, methods) {
   const proposed = methods.plan(...snapshot(args), queries);
   const plan = customPlan ? checkSelection(proposed, planSpeech(...args, queries)) : proposed;
   const spoken = actionType === 'DAY_SPEAK' || actionType === 'LAST_WORD';
-  const action = { actionType, actionData: target && !spoken ? { targetSeat: target } : {} };
+  const actionData = isTwelveAction(actionType) ? twelveData(view, selected) :
+    target && !spoken ? { targetSeat: target } : {};
+  const action = { actionType, actionData };
   const delivery = {};
   for (const field of ['speech', 'voteReason']) {
     const limit = view.limits?.[field];
@@ -175,12 +199,15 @@ function evaluate(input, methods) {
     version: 2, algorithmVersion: methods.algorithmVersion, strategyVersion: methods.strategyVersion,
     ...(methods.semanticVersion && { semanticVersion: methods.semanticVersion }),
     worlds, constraints, excludedByPhase, phaseConflict, votePredictions, voteReasons,
+    ...(inferenceMethod && { inferenceMethod }),
     ...(claimEvidence && { claimEvidence }),
     ...(reportConflicts && { reportConflicts }),
     evidence: { ballots, signals, statements, claims, announced, tentative, cast,
+      ...(table.sheriffBallots && { sheriffBallots: table.sheriffBallots }),
       ...(confirmed && { confirmed: { ballots: confirmed.ballots, signals: confirmed.signals, claims: confirmed.claims,
         announced: confirmed.announced, tentative: confirmed.tentative } }) },
-    alternatives, selected: { actionType, target }, plan, delivery, change,
+    alternatives, selected: { actionType, target, ...(isTwelve(view.counts) && { actionData: { ...actionData } }) },
+    plan, delivery, change,
     wolfProbabilities: Object.fromEntries(Object.entries(estimates).map(([s, v]) => [s, v.wolf])),
     roleCertainty: Object.fromEntries(Object.entries(estimates).map(([s, v]) => [s, v.certain])),
   };

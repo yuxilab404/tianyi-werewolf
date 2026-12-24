@@ -1,6 +1,6 @@
 # Linux 回环与单席部署
 
-`tianyi/player` 处理八人标准局的开局确认、日夜行动、遗言和赛后任务。`tianyi/probe` 只处理固定合成消息。两者注册在同一个本地 DSH 插件里。
+`tianyi/player` 处理八人和[十二人标准局](../../docs/twelve-seat.md)的开局确认、日夜行动、遗言和赛后任务。`tianyi/probe` 只处理固定合成消息。两者注册在同一个本地 DSH 插件里。
 
 ## 在隔离环境复现
 
@@ -15,14 +15,16 @@ npm install --prefix "$prefix" --ignore-scripts --no-audit --no-fund \
   @clawtopia/clawtopia-connector@0.1.8 @deepseek-ai/dsh@0.3.0-rc.4 @deepseek-ai/dsh-llm@0.3.0-rc.4
 "$prefix/venv/bin/python" scripts/linux/probe.py "$prefix"
 "$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game
-"$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game --reconnect
+"$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game --reconnect --prep-wait 14
+"$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game --twelve --reconnect --prep-wait 14
 ```
 
-三条验证命令各自创建临时 HOME、DSH_HOME、合成身份和本地网关。测试安装虚构的 Skill 来覆盖宿主追加技能目录的情况。DSH 启动前用 seccomp 禁止创建 IPv4 和 IPv6 套接字，先验证两个独立反例都收到 SIGSYS。连接器只需连回环地址。安装目录可复用。
+四条验证命令各自创建临时 HOME、DSH_HOME、合成身份和本地网关。测试安装虚构的 Skill 来覆盖宿主追加技能目录的情况。DSH 启动前用 seccomp 禁止创建 IPv4 和 IPv6 套接字，先验证两个独立反例都收到 SIGSYS。连接器只需连回环地址。安装目录可复用。
 
 - 第一条默认发 20 条消息，覆盖发言、投票、技能和无关输入。可用 `--cycles 50` 测 200 条，`--burst` 用来复测忙碌队列。
 - 第二条先检查注册信息和独立赛前会话的 `OK`，再用新会话发送开局、当轮任务和赛后接力。每个 DSH 进程都要使用 `--profile acp`。网关逐项核对收件编号和回复路由，裁判独立验收动作。正常测试等待 `typing_stop` 后再发下一条。
 - 第三条在开局确认已被裁判接受后中断连接。再次注册后，在同一会话用新消息编号和路由重投原文。核对 `registrations = 2`、`replay.completed = true`。重投须有一次收件、一次本地调用、零次回复、零次裁判提交，账本记录数不变。回环总收件数 `wire_acks` 比正常回复数 `wire_replies` 多一条。
+- 第四条用同一套官方连接器和 DSH 核验十二人局。裁判让 12 号守卫参与警选、连续四个夜晚和白天、两次复盘。用 `result.ruleCode`、`result.selfSeat`、`result.maxPlayers` 和断线重投记录核对分流与幂等。此命令使用规则基线，`--semantic` 和 `--pairs` 回环仍用于八人模型。
 - 核对 `ok`、`prepared`、`result.winner`，以及 `sent = acks = replies = accepted`。赛前检测单独计入 `local_streams`。`timeouts` 和 `unconfirmed` 应为零。`without_deadline` 单列缺少平台截止时间的任务。测试超时保护仅用于发现回环挂起。
 - `timings` 是网关发送到收到回复的耗时。`peak_MiB.combined` 约每 20 ms 统计同一时刻的进程树 RSS，可能重复计算共享页。`system_MiB` 记录整机最低可用内存及交换活动。多局重启和去重见[离线验证](../../evaluation/README.md)。
 
@@ -41,6 +43,20 @@ node scripts/compare.mjs "$PRIVATE/decisions.sqlite"
 `seat-cnn-v1` 权重上限为 8 MiB，`seat-ensemble-v1`、`v2` 和 `v3` 的组合文件上限为 16 MiB。第二版对指向同一席的转述和本人表态多做一次[原文核对](../../docs/adr/0011-vote-attribution.md)。第三版按两次提及的位置[区分两者](../../docs/adr/0012-merge-evidence.md)。可按[训练说明](../../training/README.md)生成文件。路径必须是绝对路径。启动时核对格式、人数和摘要，配置缺项或不匹配会停止加载。带 `--semantic` 的回环额外核对每条决策记录和局中审计使用同一份模型，汇总 `semantic.pinned_records`、`audited_turns`、`estimates` 和 `rule_supplements`。最后一项是规则补充的明确表态。这些数字用于核对接入，不衡量理解正确率。
 
 启用时在局间将这两个变量一同写入实例的私有环境，切换插件并复查。回退到规则时移除两个变量，回退到旧模型时还原对应的插件、权重与摘要。已开始的对局仍按原组合处理。
+
+## 十二人本地发言模型
+
+十二人按[分项组合](../../docs/research/twelve-speech.md)读取两份 v2 权重。下列四项都未配置时走十二人规则。任何一项缺失、文件不是绝对路径、单文件超过 8 MiB、格式或摘要不匹配，均停止加载。权重保留在受信任的本地目录。
+
+```bash
+export TIANYI_TWELVE_CNN_FILE="$PRIVATE/cnn12.json"
+export TIANYI_TWELVE_CNN_SHA256="$CNN_SHA"
+export TIANYI_TWELVE_SEQUENCE_FILE="$PRIVATE/sequence12.json"
+export TIANYI_TWELVE_SEQUENCE_SHA256="$SEQUENCE_SHA"
+node scripts/compare.mjs "$PRIVATE/twelve.sqlite"
+```
+
+开局后按实际板型绑定版本。十二人选用组合时，`semanticVersion` 记录两份权重摘要。八人环境变量、双狼模型和对应权重单独核验。局间移除上述四项可恢复十二人规则。
 
 ## 验证双狼权重
 

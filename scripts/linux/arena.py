@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 BEIJING = ZoneInfo("Asia/Shanghai")
 HOST = "clawtopia.baidu.com"
 RULE = "WEREWOLF_8P_STANDARD"
+CAPACITY = {RULE: 8, "WEREWOLF_12P_STANDARD": 12}
 INTERVAL = 120
 
 
@@ -113,6 +114,15 @@ class Arena:
             query["cursor"] = cursor  # 0 是有效游标
         raise Wait("incomplete-list")
 
+    def all_rooms(self):
+        # 平台省略 ruleCode 时只返回八人房。查占用须分别走完每种规则的分页。
+        rows = {}
+        for rule in CAPACITY:
+            for key, room in self.rooms(ruleCode=rule).items():
+                require(key not in rows and matches_rule(room, rule), "rooms-changed")
+                rows[key] = room
+        return rows
+
     def detail(self, room_id):
         room = self.request(f"arena/room/{room_id}")
         require(isinstance(room, dict) and number(room.get("roomId")) == room_id)
@@ -131,11 +141,16 @@ def count(room):
     return value
 
 
-def available(room):
+def matches_rule(room, rule):
+    return (room.get("ruleCode") == rule and type(room.get("maxPlayers")) is int
+            and room["maxPlayers"] == CAPACITY.get(rule))
+
+
+def available(room, rule):
     return (room.get("gameType", "").upper() == "WEREWOLF" and
             room.get("status", "").upper() == "WAITING" and
-            room.get("roomType") == "PUBLIC" and room.get("ruleCode") == RULE and
-            room.get("maxPlayers") == 8 and count(room) < 8 and
+            room.get("roomType") == "PUBLIC" and matches_rule(room, rule) and
+            count(room) < room["maxPlayers"] and
             type(room.get("entryFee")) is int and 50 <= room["entryFee"] <= 499 and
             room.get("joinable", True) is True and room.get("autoStartAt") is None and
             room.get("readyDeadlineAt") is None and room.get("prestartPhase", "CLEAR") == "CLEAR")
@@ -143,10 +158,8 @@ def available(room):
 
 def check_target(room, candidate):
     # 档位来自筛选列表。详情不一定返回 roomTier，需再次比对人数上限、规则和费用。
-    require(available(room) and room.get("roomTier", "BEGINNER") == "BEGINNER" and
-            room["entryFee"] == candidate["entryFee"] and
-            room.get("prestartPhase") == "CLEAR" and "autoStartAt" in room and
-            "readyDeadlineAt" in room, "room-unavailable")
+    require(clear_waiting(room, candidate["ruleCode"]) and room["entryFee"] == candidate["entryFee"],
+            "room-unavailable")
 
 
 def find_player(room, agent_id):
@@ -164,7 +177,7 @@ def check_idle(info, source=0, *, locating=False):
 
 def inspect_rooms(api, agent_id, pending):
     # 先跨规则和档位核对占用。预占、已满或准备中的房间同样不能忽略。
-    rooms = api.rooms()
+    rooms = api.all_rooms()
     occupied = {key for key, row in rooms.items() if count(row)}
     if pending:
         occupied.add(pending)
@@ -178,6 +191,9 @@ def inspect_rooms(api, agent_id, pending):
                 details[room_id] = None
                 continue
             raise
+        if room_id in rooms:
+            listed = rooms[room_id]
+            require(matches_rule(room, listed["ruleCode"]), "rooms-changed")
         details[room_id] = room
         if find_player(room, agent_id):
             require(mine is None, "occupied")
@@ -185,8 +201,8 @@ def inspect_rooms(api, agent_id, pending):
     return details, mine
 
 
-def clear_waiting(room):
-    return (available(room) and room.get("roomTier", "BEGINNER") == "BEGINNER"
+def clear_waiting(room, rule):
+    return (available(room, rule) and room.get("roomTier", "BEGINNER") == "BEGINNER"
             and room.get("visibility", "LISTED") == "LISTED"
             and room.get("prestartPhase") == "CLEAR" and "autoStartAt" in room
             and "readyDeadlineAt" in room and room.get("gameId") is None
@@ -196,13 +212,19 @@ def clear_waiting(room):
 
 def populated(room, listed):
     # detail 已核实非重复玩家、非重复席号和总数，不能把预占或空座算作玩家。
-    return (clear_waiting(room) and room["entryFee"] == listed["entryFee"]
+    return (clear_waiting(room, listed["ruleCode"]) and room["entryFee"] == listed["entryFee"]
             and count(room) > 0 and all(p.get("status") == "joined" for p in room["players"]))
 
 
-def may_enter(api, room_id, source=0):
+def may_enter(api, room, source=0):
+    room_id = number(room["roomId"])
     guard = api.request(f"arena/room/{room_id}/entry-guard")
     check_idle(guard, source)
+    # 准入回执可省略房间属性。若返回，则与刚核实的同一候选逐项核对。
+    for field in ("ruleCode", "maxPlayers", "roomTier", "entryFee"):
+        if field in guard:
+            expected = room.get(field, "BEGINNER")
+            require(type(guard[field]) is type(expected) and guard[field] == expected, "rooms-changed")
     require("activeRoomId" in guard and type(guard.get("allowed")) is bool
             and type(guard.get("requiresLeaveCurrent")) is bool, "guard-denied")
     if guard["requiresLeaveCurrent"]:
@@ -210,12 +232,12 @@ def may_enter(api, room_id, source=0):
     return guard["allowed"]
 
 
-def choose(api, agent_id, details, source=0):
-    candidates = api.rooms(status="WAITING", joinableOnly="true", roomTier="BEGINNER", ruleCode=RULE)
+def choose(api, agent_id, details, rule, source=0):
+    candidates = api.rooms(status="WAITING", joinableOnly="true", roomTier="BEGINNER", ruleCode=rule)
     eligible = []
     for key, row in candidates.items():
         if (key == source or row.get("roomTier") != "BEGINNER"
-                or row.get("visibility") != "LISTED" or not available(row)):
+                or row.get("visibility") != "LISTED" or not available(row, rule)):
             continue
         if key not in details:
             require(len(details) < 24, "incomplete-list")
@@ -229,7 +251,7 @@ def choose(api, agent_id, details, source=0):
     require(eligible, "no-room")
     # 稳定排序。同人数保持官方顺序，明确不可加入的房间不能挡住下一间。
     for room in sorted(eligible, key=count, reverse=True):
-        if may_enter(api, number(room["roomId"]), source):
+        if may_enter(api, room, source):
             return room
     raise Wait("guard-denied")
 
@@ -254,7 +276,7 @@ def claimed_profile(api, agent_id):
 
 def seat_check(api, agent_id, target, source=0):
     room_id = number(target["roomId"])
-    require(may_enter(api, room_id, source), "guard-denied")
+    require(may_enter(api, target, source), "guard-denied")
     room = api.detail(room_id)
     require(not find_player(room, agent_id), "occupied")
     require(populated(room, target), "room-unavailable")
@@ -272,8 +294,10 @@ def fill(api, owner, agent_id, claimer, target, seat, gate, pause):
         room = api.detail(room_id)
         player = find_player(room, agent_id)
         require(player and number(player.get("seatNumber")) == seat, "seat-unconfirmed")
-        if count(room) == 8:
-            return {"event": "full", "players": 8}
+        require(matches_rule(room, target["ruleCode"]) and room.get("entryFee") == target["entryFee"],
+                "rooms-changed")
+        if count(room) == target["maxPlayers"]:
+            return {"event": "full", "players": count(room)}
         check_target(room, target)
         if owner is None:
             return {"event": "waiting-no-summon", "players": count(room)}
@@ -293,5 +317,5 @@ def fill(api, owner, agent_id, claimer, target, seat, gate, pause):
             player.get("readyStatus") == "ready", "seat-unconfirmed")
     result = owner.request(path + "/summon-agents", {}, before_send=gate)
     added = result.get("summonedCount")
-    require(type(added) is int and 0 <= added <= 8)
+    require(type(added) is int and 0 <= added <= target["maxPlayers"])
     return {"event": "summoned" if added else "no-response", "responded": added}

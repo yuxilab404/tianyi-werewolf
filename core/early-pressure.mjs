@@ -98,7 +98,7 @@ export function earlyPressure(view, actor, evidence, sources = {}) {
   const speaking = confirmedSpeaking(view);
   if (!speaking || !speaking.spoken.includes(actor) || typeof sources.supports !== 'function') return;
   const { order, day, round } = speaking;
-  const index = evidence.events.findIndex(e => e.type === 'speech' && !e.lastWord && e.day === day &&
+  const index = evidence.events.findIndex(e => e.type === 'speech' && !e.sheriff && !e.lastWord && e.day === day &&
     e.round === round && e.seat === actor);
   const eventIndex = evidence.eventIndices?.[index];
   if (!Number.isInteger(eventIndex) || eventIndex < 0) return;

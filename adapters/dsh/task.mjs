@@ -1,13 +1,17 @@
-import { eightSeats as seats, standardEight as standard } from '../../core/board.mjs';
+import { eightSeats as seats, standardEight as standard, isWolf, isTwelve, twelveSeats, standardTwelve } from '../../core/board.mjs';
 import { resolveBallot } from '../../core/consequences.mjs';
 import { confirmedSpeaking } from '../../core/speaking.mjs';
 import { readPotions } from './potions.mjs';
 import { check, one, readContract, sameSet } from './contract.mjs';
+import { readTwelveOpening } from './twelve-private.mjs';
+import { readTwelveTurn, protectTwelveQuotes } from './twelve-task.mjs';
 
 const roles = new Map([
   ['平民', 'VILLAGER'], ['村民', 'VILLAGER'], ['预言家', 'SEER'],
   ['狼人', 'WOLF'], ['女巫', 'WITCH'], ['猎人', 'HUNTER'],
 ]);
+const twelveRoles = new Map([...roles, ['普通狼人', 'WOLF'], ['白狼王', 'WHITE_WOLF_KING'], ['守卫', 'GUARD']]);
+const twelveRule = 'WEREWOLF_12P_STANDARD';
 
 function parts(text, headings) {
   const headers = [...text.matchAll(/^## (.+)$/gm)];
@@ -15,14 +19,15 @@ function parts(text, headings) {
   return headers.map((h, i) => text.slice(h.index + h[0].length, headers[i + 1]?.index).trim());
 }
 
-function optionalSeats(value) {
+function optionalSeats(value, allowed = seats) {
   if (value === '无') return [];
-  if (!/^[1-8]号(?:、[1-8]号)*$/.test(value)) return;
-  return value.split('、').map(s => Number(s.slice(0, -1)));
+  if (!/^[1-9]\d*号(?:、[1-9]\d*号)*$/.test(value)) return;
+  const list = value.split('、').map(s => Number(s.slice(0, -1)));
+  if (list.every(n => allowed.includes(n))) return list;
 }
 
-function seatList(value) {
-  const list = optionalSeats(value);
+function seatList(value, allowed = seats) {
+  const list = optionalSeats(value, allowed);
   check(list, 'SEAT_LIST');
   return list;
 }
@@ -33,8 +38,13 @@ function speakingOrder(board, view, speakers) {
   if (rows.length !== 1) return;
   const match = rows[0].match(/^- 当天发言顺序：([^；]+)；当天已发言：([^；]+)；当天尚未发言：([^；]+)。$/);
   if (!match) return;
-  const [order, spoken, pending] = match.slice(1).map(optionalSeats);
+  const twelve = isTwelve(view.counts);
+  let [order, spoken, pending] = match.slice(1).map(s => optionalSeats(s, twelve ? twelveSeats : seats));
   if (!order || !spoken || !pending) return;
+  // 十二人局的第一列有时只列剩余队列。先核对顺序，再让核心检查三份名单与发言记录。
+  if (twelve && order.length === pending.length && order.every((s, i) => s === pending[i])) {
+    order = [...spoken, ...pending];
+  }
   if (speakers.length) {
     const current = `- 当前发言座位：${view.selfSeat}号。`;
     if (speakers[0][0] !== current && speakers[0][0] !== current + `你是当天第${spoken.length + 1}位发言。`) return;
@@ -50,53 +60,63 @@ function teammate(text, role, selfSeat) {
   return found;
 }
 
-function readCounts(rules) {
+function readCounts(rules, twelve = false) {
   const entries = [...rules.matchAll(/^\| (狼人阵营|好人阵营 · (?:神职|平民)) \| (\S+) \| (\d+) \|$/gm)];
   const counts = Object.fromEntries(entries.map(([, side, name, count]) => {
-    const role = roles.get(name);
-    const expected = role === 'WOLF' ? '狼人阵营' : role === 'VILLAGER' ? '好人阵营 · 平民' : '好人阵营 · 神职';
+    const role = (twelve ? twelveRoles : roles).get(name);
+    const expected = isWolf(role) ? '狼人阵营' : role === 'VILLAGER' ? '好人阵营 · 平民' : '好人阵营 · 神职';
     check(side === expected, 'UNSUPPORTED_BOARD');
     return [role, +count];
   }));
-  check(entries.length === Object.keys(standard).length && Object.entries(standard).every(([k, n]) => counts[k] === n), 'UNSUPPORTED_BOARD');
+  const board = twelve ? standardTwelve : standard;
+  check(entries.length === Object.keys(board).length && Object.entries(board).every(([k, n]) => counts[k] === n), 'UNSUPPORTED_BOARD');
   return counts;
 }
 
-function readRoster(table, selfSeat, alive = seats) {
+function readRoster(table, selfSeat, alive = seats, all = seats) {
   const players = [...table.matchAll(/^\| (\d+)号(（你当前位置）)? \| (\d+) \| (?:\\\||[^|\n])+ \| (存活|已出局) \|$/gm)];
-  check(players.every(m => m[1].length === 1) && sameSet(players.map(m => +m[1]), seats) &&
-    new Set(players.map(m => m[3])).size === seats.length &&
+  check(players.every(m => String(+m[1]) === m[1]) && sameSet(players.map(m => +m[1]), all) &&
+    new Set(players.map(m => m[3])).size === all.length &&
     sameSet(players.filter(m => m[2]).map(m => +m[1]), [selfSeat]), 'BRIEF_PLAYERS');
   check(sameSet(players.filter(m => m[4] === '存活').map(m => +m[1]), alive),
-    alive === seats ? 'BRIEF_PLAYERS' : 'REFRESH_ROSTER');
+    alive === all ? 'BRIEF_PLAYERS' : 'REFRESH_ROSTER');
   return Object.fromEntries(players.map(m => [m[1], m[3]]));
 }
 
-function longIdentity(identity) {
-  const [, number, name] = one(identity, /^- 你是([1-8])号玩家，身份是(\S+?)。$/gm, 'BRIEF_IDENTITY');
+function longIdentity(identity, twelve = false) {
+  const [, number, name] = one(identity, /^- 你是([1-9]\d*)号玩家，身份是(\S+?)。$/gm, 'BRIEF_IDENTITY');
+  check((twelve ? twelveSeats : seats).includes(+number), 'BRIEF_IDENTITY');
   const camp = one(identity, /^- 阵营：(好人|狼人)阵营。$/gm, 'BRIEF_CAMP')[1];
-  return { selfSeat: +number, role: roles.get(name), camp };
+  return { selfSeat: +number, role: (twelve ? twelveRoles : roles).get(name), camp };
 }
 
 function readBrief(text, restored = false) {
+  const twelve = text.startsWith('# 狼人杀 12P · ');
+  const all = twelve ? twelveSeats : seats;
+  const ruleCode = twelve ? twelveRule : 'WEREWOLF_8P_STANDARD';
   const headings = [
     '一、本局规则', '二、基础策略', '三、本局你的身份', '四、本局玩家', '五、本局开局私有信息',
     '六、本局行动方式',
   ];
   if (!restored || /^## 【确认要求】$/m.test(text)) headings.push('【输出格式】', '【确认要求】');
   const [rules, , identity, table, hidden, , , confirm] = parts(text, headings);
-  const { selfSeat, role, camp } = longIdentity(identity);
-  check(role && (camp === '狼人') === (role === 'WOLF'), 'BRIEF_ROLE');
-  const counts = readCounts(rules);
-  const roster = readRoster(table, selfSeat);
-  const brief = { selfSeat, role, counts, roster, teammates: teammate(hidden, role, selfSeat) };
+  const { selfSeat, role, camp } = longIdentity(identity, twelve);
+  check(role && (camp === '狼人') === isWolf(role), 'BRIEF_ROLE');
+  if (twelve) {
+    check(!/^- 你是 /m.test(identity), 'BRIEF_IDENTITY');
+    if (/^- 你是白狼王，属于狼人阵营。$/m.test(identity)) check(role === 'WHITE_WOLF_KING', 'BRIEF_ROLE');
+  }
+  const counts = readCounts(rules, twelve);
+  const roster = readRoster(table, selfSeat, all, all);
+  const teammates = twelve ? readTwelveOpening({ identity, hidden }, role, selfSeat) : teammate(hidden, role, selfSeat);
+  const brief = { selfSeat, role, counts, roster, teammates, ...(twelve && { ruleCode }) };
   // 相同人数和角色配额有过不同开枪时机。只认规则区明确给出的窗口。
   if (/^- \*\*开枪时机\*\*：白天死亡时当场公开询问；夜间死亡时在次日天亮公布死讯后公开询问。/m.test(rules) &&
     /^- \*\*不能开枪\*\*：被女巫毒杀/m.test(rules)) brief.publicHunter = true;
   if (restored && confirm === undefined) return { brief };
   const action = JSON.parse(one(confirm, /^(\{[^\n]+\})$/gm, 'CONFIRM_FORMAT')[1]);
   check(action.actionType === 'CONFIRM_GAME_BRIEF' && action.actionData?.selfSeat === selfSeat &&
-    action.actionData.ruleCode === 'WEREWOLF_8P_STANDARD' &&
+    action.actionData.ruleCode === ruleCode &&
     sameSet(Object.keys(action), ['actionType', 'actionData']) &&
     sameSet(Object.keys(action.actionData), ['ruleCode', 'selfSeat']), 'CONFIRM_MISMATCH');
   return { type: 'brief', action, brief };
@@ -104,7 +124,7 @@ function readBrief(text, restored = false) {
 
 // 恢复段只用于核对已绑定的身份，不产生开局动作。
 export function restoredIdentity(text) {
-  check(text.startsWith('# 狼人杀 8P · 本局规则、基础策略与身份确认\n'), 'RETRY_BRIEF');
+  check(/^# 狼人杀 (?:8|12)P · 本局规则、基础策略与身份确认\n/.test(text), 'RETRY_BRIEF');
   return readBrief(text, true).brief;
 }
 
@@ -372,7 +392,7 @@ function publicEvents(text, window) {
 }
 
 // 所有版式都先验证完整章节和编号。人物上下文、长局策略不参与动作解析。
-function turnSections(text, phaseName, full) {
+function turnSections(text, phaseName, full, twelve = false) {
   const refresh = full || /^## 四、本局玩家$/m.test(text);
   const standalone = /^## 【输出格式】$/m.test(text);
   const names = ['本回合任务', '当前局面', '本局你的身份'];
@@ -384,10 +404,10 @@ function turnSections(text, phaseName, full) {
   const order = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一'];
   const headings = names.map((name, i) => order[i] + '、' + name);
   if (standalone) headings.push('【输出格式】');
-  else check(!refresh && ['夜狼人行动', '天白天发言'].includes(phaseName), 'TASK_LAYOUT');
+  else check(!twelve && !refresh && ['夜狼人行动', '天白天发言'].includes(phaseName), 'TASK_LAYOUT');
   const bodies = parts(text, headings);
   const byName = name => bodies[names.indexOf(name)];
-  if (refresh) readCounts(byName(full ? '本局规则' : '本局规则（长局刷新）'));
+  if (refresh) readCounts(byName(full ? '本局规则' : '本局规则（长局刷新）'), twelve);
   const boundary = byName('本回合合法操作与信息边界');
   check(!standalone || !/^当前只允许的 actionType：/m.test(boundary), 'AMBIGUOUS_CONTRACT');
   return { request: bodies[0], board: bodies[1], identity: bodies[2], table: byName('本局玩家'), hidden: byName('本局私有信息'),
@@ -406,34 +426,59 @@ function tiedSeats(events, missed, alive, day) {
   return result.leaders;
 }
 
-function readTurn(text, title, brief, previous) {
+// 只看「本回合任务」。逐行核对字段，避免空白吞掉下一行或格式损坏后误判为无截止。
+function readDeadline(request) {
+  const rows = request.split('\n').map(line => line.trim()).filter(line => /^-\s*deadlineEpochMs\b/.test(line));
+  if (!rows.length) return null;
+  const field = /^-\s*deadlineEpochMs\s*[:：]\s*(\d+)$/.exec(rows[0]);
+  check(rows.length === 1 && field && Number.isSafeInteger(+field[1]), 'DEADLINE');
+  return +field[1];
+}
+
+function readTurn(text, title, brief, previous, twelve = false) {
   check(brief, 'BRIEF_REQUIRED');
   const [, date, phaseName, full] = title;
-  const day = +date;
-  const { request, board, identity, table, hidden, history, boundary, output } = turnSections(isolateSpeeches(text), phaseName, full);
+  const day = date === null ? null : +date;
+  const all = twelve ? twelveSeats : seats;
+  check(twelve === isTwelve(brief.counts) && (!twelve || brief.ruleCode === twelveRule), 'UNSUPPORTED_BOARD');
+  const protectedText = twelve ? protectTwelveQuotes(text) : isolateSpeeches(text);
+  const sections = turnSections(protectedText, phaseName, full, twelve);
+  const { request, board, identity, table, hidden, history, boundary, output } = sections;
   const { selfSeat, role, counts } = brief;
-  check(!previous || previous.selfSeat === selfSeat && previous.role === role, 'WRONG_PLAYER');
-  const compact = /^- 你是 ([1-8]) 号，角色 (\S+)，阵营 (好人|狼人)阵营。$/gm;
+  check(!previous || previous.selfSeat === selfSeat && previous.role === role &&
+    (!twelve || isTwelve(previous.counts)), 'WRONG_PLAYER');
+  const compact = /^- 你是 ([1-9]\d*) 号，角色 (\S+)，阵营 (好人|狼人)阵营。$/gm;
   if (/^- (?:你是\d+号玩家|阵营：)/m.test(identity)) {
     check(table !== undefined, 'WRONG_PLAYER');
-    const player = longIdentity(identity);
+    const player = longIdentity(identity, twelve);
     check(!compact.test(identity) && player.selfSeat === selfSeat && player.role === role &&
-      (role === 'WOLF') === (player.camp === '狼人'), 'WRONG_PLAYER');
+      isWolf(role) === (player.camp === '狼人'), 'WRONG_PLAYER');
   } else {
+    check(!twelve || table === undefined, 'WRONG_PLAYER');
     const [, number, name, camp] = one(identity, compact, 'IDENTITY');
-    check(+number === selfSeat && roles.get(name) === role && (role === 'WOLF') === (camp === '狼人'), 'WRONG_PLAYER');
+    check(+number === selfSeat && (twelve ? twelveRoles : roles).get(name) === role && isWolf(role) === (camp === '狼人'), 'WRONG_PLAYER');
   }
-  const phase = phaseName.startsWith('夜') ? 'night' : 'day';
-  check(Number.isSafeInteger(day) && day > 0 && one(board, /^- 当前阶段：(.+)。$/gm, 'STAGE')[1] ===
-    '第' + date + phaseName, 'STAGE_MISMATCH');
-  const alive = seatList(one(board, /^- 目前存活：(.+)。$/gm, 'ALIVE')[1]);
-  const dead = seatList(one(board, /^- 已出局：(.+)。$/gm, 'DEAD')[1]);
-  check(sameSet([...alive, ...dead], seats) && alive.length, 'ROSTER');
+  const phase = day === null ? null : phaseName.startsWith('夜') ? 'night' : 'day';
+  const stage = day === null ? phaseName : '第' + date + phaseName;
+  check((day === null || Number.isSafeInteger(day) && day > 0) &&
+    one(board, /^- 当前阶段：(.+)。$/gm, 'STAGE')[1] === stage, 'STAGE_MISMATCH');
+  const alive = seatList(one(board, /^- 目前存活：(.+)。$/gm, 'ALIVE')[1], all);
+  const dead = seatList(one(board, /^- 已出局：(.+)。$/gm, 'DEAD')[1], all);
+  check(sameSet([...alive, ...dead], all) && alive.length, 'ROSTER');
   if (table !== undefined) {
-    const roster = readRoster(table, selfSeat, alive);
-    check(seats.every(s => roster[s] === brief.roster[s]), 'REFRESH_ROSTER');
+    const roster = readRoster(table, selfSeat, alive, all);
+    check(all.every(s => roster[s] === brief.roster[s]), 'REFRESH_ROSTER');
   }
-  const { options, limits } = readContract(phaseName, boundary, output, alive);
+  const { options, limits } = readContract(phaseName, boundary, output, alive, counts);
+  const deadlineMs = readDeadline(request);
+  const speakers = [...board.matchAll(/^- 当前(?:发言座位|自辩座位|发表遗言)：(.*)$/gm)];
+  check(!speakers.length || (speakers.length === 1 && speakers[0][1].startsWith(selfSeat + '号')), 'SPEAKER');
+  if (twelve) {
+    const view = readTwelveTurn(sections, brief, previous, { day, phase, phaseName, alive, dead, options, limits });
+    const speaking = phaseName === '天白天发言' && speakingOrder(board, view, speakers);
+    if (speaking) view.speaking = speaking;
+    return { type: 'turn', deadlineMs, view };
+  }
   const primary = options[0].actionType;
   const skill = primary.split('_')[0];
   if (skill === 'HUNTER' && phase === 'night') {
@@ -442,8 +487,6 @@ function readTurn(text, title, brief, previous) {
   }
   check(['DAY', 'LAST'].includes(skill) || skill === role, 'SKILL_ROLE');
   check(dead.includes(selfSeat) === (primary === 'LAST_WORD' || skill === 'HUNTER'), 'LIFE_STATE');
-  const speakers = [...board.matchAll(/^- 当前(?:发言座位|自辩座位|发表遗言)：(.*)$/gm)];
-  check(!speakers.length || (speakers.length === 1 && speakers[0][1].startsWith(selfSeat + '号')), 'SPEAKER');
   const privateInfo = readPrivate(hidden, day, brief, options, previous);
   check(privateInfo.victim === null || alive.includes(privateInfo.victim), 'VICTIM');
   if (skill === 'SEER') check(!privateInfo.checks.some(c => c.day === day), 'FUTURE_EVENT');
@@ -489,9 +532,6 @@ function readTurn(text, title, brief, previous) {
   const afterRunoff = (primary === 'LAST_WORD' || skill === 'HUNTER') &&
     events.some(e => e.day === day && e.round === 2);
   const round = pk || afterRunoff ? 2 : primary === 'WOLF_KILL' ? 1 + negotiations.length : 1;
-  const deadlines = [...request.matchAll(/^- deadlineEpochMs：(\d+)$/gm)];
-  const deadlineMs = deadlines.length ? +deadlines[0][1] : null;
-  check(deadlines.length <= 1 && (deadlineMs === null || Number.isSafeInteger(deadlineMs)), 'DEADLINE');
   check(events.every(e => e.type !== 'death' || dead.includes(e.seat)), 'DEATH_CONFLICT');
   const view = {
     selfSeat, role, counts, day, phase, round, pk, pkSeats, lastWordNight: phaseName === '夜出局遗言',
@@ -507,8 +547,10 @@ export function parseTask(input, brief, previous) {
   check(typeof input === 'string', 'NOT_TEXT');
   const text = input.replaceAll('\r\n', '\n').trim();
   const header = text.split('\n', 1)[0];
-  if (header === '# 狼人杀 8P · 本局规则、基础策略与身份确认') return readBrief(text);
-  const title = header.match(/^# 狼人杀 8P · 第([1-9]\d*)((?:天|夜).+?)(（自包含）)?$/);
+  if (/^# 狼人杀 (?:8|12)P · 本局规则、基础策略与身份确认$/.test(header)) return readBrief(text);
+  const badge = header.match(/^# 狼人杀 12P · 警徽处置(（自包含）)?$/);
+  const title = badge ? [header, null, '警徽处置', badge[1]] :
+    header.match(/^# 狼人杀 (?:8|12)P · 第([1-9]\d*)((?:天|夜).+?)(（自包含）)?$/);
   check(title, 'UNSUPPORTED_TASK');
-  return readTurn(text, title, brief, previous);
+  return readTurn(text, title, brief, previous, header.startsWith('# 狼人杀 12P · '));
 }

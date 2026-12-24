@@ -1,0 +1,43 @@
+// 同一段白天发言可能回顾竞选，再给出放逐票向。票种只约束投票相关的主张。
+const election = /警徽|警选|选警|竞选|警上|警下|上警|退选|警长(?:票|投票|选举|首投|复投|重投)/u;
+const exile = /放逐|公投|出局票|白天票|(?:白天|日间)(?:的)?(?:投票|我投)/u;
+
+export function ballotTopic(text) {
+  if (election.test(text)) return exile.test(text) ? 'unknown' : 'sheriff';
+  if (exile.test(text)) return 'exile';
+}
+
+// 逗号后的投法继承票种。只有末尾单独的票种说明可以回指前面的投法。
+// “我投甲，警徽票，我投乙”中间的标记只管乙，“我投甲，说的是警徽票”则回指甲。
+export function ballotTopics(clauses) {
+  const cues = clauses.map(ballotTopic);
+  const last = cues.length - 1;
+  let topic;
+  if (cues[last] && !/[0-9]|谁|哪|弃票|撤票|退水/u.test(clauses[last]) &&
+      cues.findIndex(Boolean) === last) topic = cues[last];
+  return cues.map(cue => {
+    topic = cue ?? topic;
+    return topic;
+  });
+}
+
+// 引语、栏目和句末均截断话题。竞选窗口的投票表态不建立日间承诺。
+export function markBallots(parts, sheriff) {
+  let start = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i], next = parts[i + 1];
+    if (sheriff) {
+      part.ballot = 'sheriff';
+      continue;
+    }
+    if (!part.end && !part.lineEnd && next?.scope === part.scope && next.field === part.field) continue;
+    const sentence = parts.slice(start, i + 1);
+    start = i + 1;
+    const topics = ballotTopics(sentence.map(p => p.text));
+    for (const [j, topic] of topics.entries()) {
+      if (topic && topic !== 'exile') sentence[j].ballot = topic;
+    }
+  }
+}
+
+export const isExile = statement => !statement.sheriff && !statement.ballot;

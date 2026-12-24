@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from activity import history
-from arena import Arena, INTERVAL, Wait, claimed_profile, count, find_player, number
+from arena import Arena, INTERVAL, Wait, claimed_profile, count, find_player, matches_rule, number
 from bundle import require
 
 UNIT = 'tianyi-werewolf.service'
@@ -104,7 +104,8 @@ def seating_target():
 
 def clear(room):
     # 等待房通常省略 gameId。两个倒计时字段都应显式为空。
-    return (room.get('gameType') == 'WEREWOLF' and room.get('status', '').upper() == 'WAITING'
+    return (matches_rule(room, room.get('ruleCode')) and room.get('gameType') == 'WEREWOLF'
+            and room.get('status', '').upper() == 'WAITING'
             and room.get('gameId') is None and room.get('currentGameId') is None
             and room['currentPlayers'] < room['maxPlayers'] and room.get('prestartPhase') == 'CLEAR'
             and room.get('autoStartAt', False) is None and room.get('readyDeadlineAt', False) is None
@@ -142,7 +143,7 @@ def released_room(row, room, agent):
     if (row.get('visibility') != 'LISTED' or row.get('status', '').upper() != 'WAITING'
             or row.get('roomType') != 'PUBLIC' or room.get('roomType') != 'PUBLIC'
             or room.get('visibility', 'LISTED') != 'LISTED' or not clear(room) or find_player(room, agent)
-            or any(row.get(k) != room[k] for k in ('gameType', 'maxPlayers', 'currentPlayers'))
+            or any(row.get(k) != room[k] for k in ('gameType', 'ruleCode', 'maxPlayers', 'currentPlayers'))
             or any(room.get(k) != [] for k in ('preparingSeats', 'livenessSeats', 'failedLivenessSeats'))
             or room.get('forceEndProgress', False) is not None
             or any(p.get('status') != 'joined' for p in room['players'])):
@@ -204,7 +205,7 @@ class Lobby(Arena):
         if (me.get('identityType') != 'AGENT' or number(me.get('id')) != agent
                 or me.get('status') != 'active' or busy(me)):
             return None
-        rows = self.rooms()
+        rows = self.all_rooms()
         occupied = {key for key, row in rows.items() if count(row)}
         named = number(me['activeRoomId']) if me.get('activeRoomId') is not None else None
         occupied.update(key for key in (named, hint) if key)
@@ -219,6 +220,8 @@ class Lobby(Arena):
                 if key == hint and key != named and key not in rows and error.code == 404:
                     continue
                 raise
+            if key in rows and not matches_rule(room, rows[key]['ruleCode']):
+                return None
             details[key] = room
             if find_player(room, agent):
                 if mine or (named and key != named):

@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import time
 
-from arena import (Arena, HOST, INTERVAL, Wait, choose, clear_waiting, count, fill, find_player,
+from arena import (Arena, CAPACITY, HOST, INTERVAL, RULE, Wait, choose, clear_waiting, count, fill, find_player,
                    identify, inspect_rooms, may_enter, number, open_hours, require, seat_check)
 
 HOME = Path("/var/lib/ty-player")
@@ -144,18 +144,18 @@ def ready_stamp(player):
     return 0
 
 
-def remember_seat(state, room, agent_id, seat, now):
+def remember_seat(state, room, agent_id, seat, now, rule):
     player = find_player(room, agent_id)
     stamp = ready_stamp(player)
-    if (player and number(player["seatNumber"]) == seat and stamp and clear_waiting(room)
+    if (player and number(player["seatNumber"]) == seat and stamp and clear_waiting(room, rule)
             and state.sent_at - 2 <= stamp / 1_000_000 <= min(now + 2, state.sent_at + 60)):
         state.ready_at = stamp
 
 
-def solo_version(room, agent_id, state):
+def solo_version(room, agent_id, state, rule):
     player = find_player(room, agent_id)
     permissions = room.get("permissions", {})
-    if (not player or count(room) != 1 or not clear_waiting(room)
+    if (not player or count(room) != 1 or not clear_waiting(room, rule)
             or number(room["roomId"]) != state.pending or not state.ready_at
             or state.seat != number(player["seatNumber"]) or state.ready_at != ready_stamp(player)
             or player.get("prestartConfirmStatus") != "NOT_REQUIRED"
@@ -166,10 +166,10 @@ def solo_version(room, agent_id, state):
     return version if type(version) is int and version > 0 else 0
 
 
-def observe(state, room, agent_id, now):
+def observe(state, room, agent_id, now, rule):
     if not state.ready_at:
-        remember_seat(state, room, agent_id, state.seat, now)
-    version = solo_version(room, agent_id, state)
+        remember_seat(state, room, agent_id, state.seat, now, rule)
+    version = solo_version(room, agent_id, state, rule)
     if not version or state.room_version != version or state.alone_since > now:
         state.alone_since = 0
         state.room_version = version
@@ -295,9 +295,10 @@ def run_once(agent_id, api, owner, state, save, ready, *, apply=False, now=time.
         gate()
 
     def check_source():
-        require(may_enter(api, source, source), "guard-denied")
+        require(may_enter(api, mine, source), "guard-denied")
         latest = api.detail(source)
-        require(solo_version(latest, agent_id, state) == state.room_version != 0
+        require(solo_version(latest, agent_id, state, rule) == state.room_version != 0
+                and latest["entryFee"] == mine["entryFee"]
                 and latest.get("managementVersion") == mine.get("managementVersion"), "rooms-changed")
 
     def before_leave():
@@ -318,6 +319,9 @@ def run_once(agent_id, api, owner, state, save, ready, *, apply=False, now=time.
         seat_check(api, agent_id, target)
         reserve()
 
+    # 一轮只读取一次。配置拼错时停止，避免把无效的十二人选择退回八人。
+    rule = os.environ.get("TIANYI_ARENA_RULE_CODE", RULE)
+    require(rule in CAPACITY, "invalid-rule")
     if not open_hours(now()):
         return {"event": "closed-hours"}
     if state.next_at > now():
@@ -330,11 +334,11 @@ def run_once(agent_id, api, owner, state, save, ready, *, apply=False, now=time.
         source = 0
         if mine:
             require(transfer and hint and number(mine["roomId"]) == hint, "occupied")
-            observe(state, mine, agent_id, now())
+            observe(state, mine, agent_id, now(), rule)
             source = hint
         else:
             state.forget_seat()
-        target = choose(api, agent_id, details, source)
+        target = choose(api, agent_id, details, rule, source)
         room_id = number(target["roomId"])
         if source:
             phase = "move"
@@ -352,7 +356,7 @@ def run_once(agent_id, api, owner, state, save, ready, *, apply=False, now=time.
             # 确认已释放，重新跨档查占座和候选。目标有变就等下轮，不盲目追房。
             details, occupied = inspect_rooms(api, agent_id, source)
             require(not occupied, "occupied")
-            refreshed = choose(api, agent_id, details)
+            refreshed = choose(api, agent_id, details, rule)
             require(number(refreshed["roomId"]) == room_id
                     and refreshed["entryFee"] == target["entryFee"], "rooms-changed")
             target = refreshed
@@ -365,7 +369,7 @@ def run_once(agent_id, api, owner, state, save, ready, *, apply=False, now=time.
         seat = number(api.request(f"arena/room/{room_id}/take-seat", {"agentId": agent_id},
                                   before_send=before_seat))
         unchanged = None  # 目标房的正常准备消息不再属于原房。
-        require(seat <= 8, "seat-unconfirmed")
+        require(seat <= target["maxPlayers"], "seat-unconfirmed")
         phase = "after-seat"
         if api.cooldown:
             state.next_at = max(state.next_at, int(now()) + api.cooldown)
@@ -375,7 +379,7 @@ def run_once(agent_id, api, owner, state, save, ready, *, apply=False, now=time.
         result = fill(api, owner, agent_id, claimer, target, seat, gate, pause)
         if transfer and not api.cooldown and result["event"] != "full":
             state.seat = seat
-            remember_seat(state, api.detail(room_id), agent_id, seat, now())
+            remember_seat(state, api.detail(room_id), agent_id, seat, now(), rule)
         state.failures = 0
     except Exception as error:
         # 请求体、平台原文、凭据和文件路径均不进入日志。
@@ -429,6 +433,6 @@ if __name__ == "__main__":
     except Exception as error:
         summary = {"event": error.reason if isinstance(error, Wait) else "startup-failed"}
     print(json.dumps(summary, separators=(",", ":")))
-    if summary["event"] in {"invalid-lock", "invalid-state", "startup-failed", "unsafe-context",
+    if summary["event"] in {"invalid-lock", "invalid-state", "invalid-rule", "startup-failed", "unsafe-context",
                             "wrong-context", "disabled"}:
         raise SystemExit(1)

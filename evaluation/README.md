@@ -44,6 +44,16 @@ node scripts/compare.mjs --holdout 0.2 /path/to/decisions.sqlite
 
 转述来源按目标核对。已标转述却缺来源的目标保持未知。来源与已标转述目标不一致时拒绝评分。仅独立核对来源的样本可省略 `annotated` 中的 `reported`，独立来源结果不参与其他标签的统计。遗言不评分票意或转述来源。引文和互斥候选的排除、低分定票的降级以及规则补充均沿用运行端逻辑，模型一栏反映合并后的结果。
 
+## 十二人单席和分组计算
+
+```bash
+node --test test/twelve-*.test.mjs
+node evaluation/twelve-worlds-probe.mjs
+node evaluation/twelve-ballot-probe.mjs
+```
+
+[合成裁判](twelve-table.mjs)核验一席守卫从开局到两轮赛后。身份探针用小局直接枚举核对各席边际，计票测试逐票核对放逐、复投和警长票，再分别测满场耗时与进程内存。命令行裁判 `node scripts/table.mjs --twelve` 每次输出一个任务，读取一行本席回复。官方连接器回环见[接入说明](../adapters/dsh/README.md)。
+
 ## 八人普通首投
 
 按[首投训练说明](../training/README.md)准备整局 JSON，核实投票契约后传入 `--abstain allow` 或 `--abstain forbid`。一个批次只用一种契约。

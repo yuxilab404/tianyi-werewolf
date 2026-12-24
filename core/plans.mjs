@@ -1,3 +1,6 @@
+import { isTwelve, isWolf } from './board.mjs';
+import { isTwelveAction } from './twelve-actions.mjs';
+import { twelvePlan } from './twelve-plans.mjs';
 import { disclosure } from './disclosure.mjs';
 import { roleFields, addressAnswer } from './role-fields.mjs';
 import { reasonText, wolfStatus } from './commitments.mjs';
@@ -25,7 +28,7 @@ function purpose({ role, pk }, actionType) {
 
 function publicPoint(target, evidence, alive) {
   const revealed = evidence.events.findLast(e => e.type === 'reveal' && e.seat === target);
-  if (revealed) return { kind: 'revealed', wolf: revealed.role === 'WOLF' };
+  if (revealed) return { kind: 'revealed', wolf: isWolf(revealed.role) };
   const accusation = evidence.signals.findLast(s => s.kind === 'checkWolf' && s.target === target);
   if (accusation) {
     const defense = evidence.signals.findLast(s => s.kind === 'checkGood' && s.target === target);
@@ -187,7 +190,7 @@ function opposedBy(plan, seat) {
     plan.contrary?.actor === seat;
 }
 
-function publicFields(plan, limit) {
+function publicFields(plan, limit, counts) {
   const { self, target, probe, reconsider, defense, point, actionType } = plan;
   const fields = {};
   const last = actionType === 'LAST_WORD';
@@ -222,7 +225,7 @@ function publicFields(plan, limit) {
       if (point.kind === 'switch') {
         fields.改票条件 = '如果有新证据能解释改票，我会重新考虑。';
       } else if (plan.rivals?.includes(target)) {
-        fields.改票条件 = '若对方退水，我会重新评估。';
+        fields.改票条件 = isTwelve(counts) ? '若对方撤回身份声明，我会重新评估。' : '若对方退水，我会重新评估。';
       } else if (point.kind === 'accused' || focused) {
         fields.改票条件 = '若查验说法被撤回或出现反证，我会重新评估。';
       }
@@ -252,6 +255,7 @@ function publicFields(plan, limit) {
 }
 
 export function planSpeech(view, chosen, table, checks = [], change, sources = {}) {
+  if (isTwelveAction(chosen.actionType)) return twelvePlan(view, chosen, table, checks);
   const { actionType, target } = chosen;
   const intent = purpose(view, actionType);
   if (intent.audience === 'pack' || intent.audience === 'skill') {
@@ -308,7 +312,7 @@ export function planSpeech(view, chosen, table, checks = [], change, sources = {
     const other = plan.reports?.find(c => c.wolf && c.seat !== target && alive.includes(c.seat));
     if (plan.checkedWolf && other) plan.otherHit = other.seat;
     const concern = ['switch', 'accused', 'rival'].includes(plan.point?.kind);
-    if (plan.probe && (opposedBy(plan, target) || concern) && !(role !== 'WOLF' &&
+    if (plan.probe && (opposedBy(plan, target) || concern) && !(!isWolf(role) &&
         wolfStatus(sources.estimate?.(target)) === false)) plan.lean = true;
   }
   plan.committed = speaking && !plan.defense && !plan.probe;
@@ -322,5 +326,5 @@ export function planSpeech(view, chosen, table, checks = [], change, sources = {
     if (plan.continuity.change) plan.correction = plan.continuity.change;
     if (speaking && evidence.statements) plan.outreach = appealFor(view, plan, evidence, sources);
   }
-  return { ...plan, ...publicFields(plan, view.limits?.speech) };
+  return { ...plan, ...publicFields(plan, view.limits?.speech, view.counts) };
 }

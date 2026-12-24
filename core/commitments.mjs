@@ -1,3 +1,4 @@
+import { isWolf } from './board.mjs';
 // 投票理由只有本人可见。公开说明必须有平台票型，不能用本地提交代替。
 const voting = type => type === 'DAY_VOTE' || type === 'DAY_VOTE_ABSTAIN';
 
@@ -17,10 +18,10 @@ export function reviewPlan(view, target, ballotTargets, estimates) {
   const priorWolf = before.audit?.wolfProbabilities?.[from];
   let reason;
   if (!ballotTargets.includes(from)) reason = 'candidate-removed';
-  else if (view.role !== 'WOLF' && wolfStatus(estimates[from]) === false) reason = 'known-good';
+  else if (!isWolf(view.role) && wolfStatus(estimates[from]) === false) reason = 'known-good';
   else if (view.role === 'SEER' && target && [from, target].every(seat =>
     previous?.reports?.some(c => c.wolf && c.seat === seat))) reason = 'another-check';
-  else if (view.role !== 'WOLF' && target && wolfStatus(estimates[target]) === true) reason = 'known-wolf';
+  else if (!isWolf(view.role) && target && wolfStatus(estimates[target]) === true) reason = 'known-wolf';
   else if (priorWolf != null && Math.abs(priorWolf - estimates[from]?.wolf) > 1e-9) reason = 'evidence-updated';
   else reason = 'vote-shift';
   return { from, to: target, reason, wasProbe };

@@ -1,14 +1,17 @@
-import { boardSize, eightSeats } from './board.mjs';
+import { isEight, isTwelve, seatsFor } from './board.mjs';
 import { resolveBallot } from './consequences.mjs';
+import { isExile } from './ballot-scope.mjs';
 
-// 发言阶段还没有本席的投票契约。仅在已接入的八人板内模拟下一次投票。
+// 发言阶段还没有本席的投票契约。仅在已确认板型与票权后模拟下一次投票。
 function windowFor(view, plan) {
   const { alive, pk, pkSeats, selfSeat } = view;
+  if (view.counts && !isEight(view.counts) && !isTwelve(view.counts)) return;
+  const seats = seatsFor(view.counts);
   const round = pk ? 2 : 1;
   if (plan.actionType !== 'DAY_SPEAK' || view.phase === 'night' || plan.self !== selfSeat ||
       !view.options?.some(o => o.actionType === 'DAY_SPEAK') ||
-      boardSize(view.counts) !== eightSeats.length || !alive.includes(selfSeat) ||
-      !alive.every(s => eightSeats.includes(s)) || new Set(alive).size !== alive.length ||
+      !alive.includes(selfSeat) ||
+      !alive.every(s => seats.includes(s)) || new Set(alive).size !== alive.length ||
       view.round != null && view.round !== round) return;
   if (pk && (!plan.defense || !pkSeats?.includes(selfSeat) || pkSeats.length < 2 ||
       !pkSeats.every(s => alive.includes(s)) || new Set(pkSeats).size !== pkSeats.length)) return;
@@ -18,7 +21,7 @@ function windowFor(view, plan) {
 }
 
 function listen(actor, view, plan, evidence, round) {
-  const current = item => item.day === view.day && item.actor === actor &&
+  const current = item => isExile(item) && item.day === view.day && item.actor === actor &&
     (item.round === round || round === 1 && item.round == null);
   const ballot = evidence.ballots.find(current);
   const first = view.pk && evidence.ballots.find(b => b.actor === actor && b.day === view.day && b.round === 1);
@@ -48,7 +51,7 @@ function listen(actor, view, plan, evidence, round) {
     return { ...listener, state: recent.kind === 'abstain' ? 'abstain' : prior ? 'withdrawn' : 'open',
       eventIndex: recent.eventIndex };
   }
-  return { ...listener, state: 'unknown', spoke: evidence.events.some(e => e.type === 'speech' && !e.lastWord &&
+  return { ...listener, state: 'unknown', spoke: evidence.events.some(e => e.type === 'speech' && !e.sheriff && !e.lastWord &&
     e.day === view.day && e.seat === actor && (e.round === round || round === 1 && e.round == null)) };
 }
 
@@ -76,6 +79,7 @@ function opportunity(view, window, listener, target, { cast, assumed }) {
   delete ballots[actor];
   const unknown = voters.filter(s => s !== actor && !Object.hasOwn(ballots, s));
   const simulate = choice => resolveBallot({ alive: view.alive, targets, pk: view.pk,
+    counts: view.counts, sheriffSeat: view.sheriffSeat,
     ballots: { ...ballots, [actor]: choice } });
   const alternative = assumed[actor] ?? listener.target;
   const rivals = targets.includes(alternative) && alternative !== target ? [alternative] :
@@ -113,7 +117,7 @@ function request(view, plan, listener, voters, listeners) {
     // 只引用同轮仍有效的本人公开表态。即使多票合流能过半，也要保留每一票的条件。
     const supporters = listeners.filter(l => l.state === 'announced' && l.target === target && l.actor !== target);
     const majority = Math.floor(voters.length / 2) + 1;
-    if (supporters.length >= majority - 2) {
+    if (view.sheriffSeat == null && supporters.length >= majority - 2) {
       const others = supporters.slice(0, majority - 2).map(l => `${l.actor}号`).join('、');
       const group = others ? `你我和${others}` : '咱俩';
       return [`${short}若${group}都投${target}号，${voters.length}票里就占${majority}票。`, short];
@@ -134,7 +138,7 @@ function inquiryFor(view, plan, evidence, round, focus) {
       plan.continuity?.suppressProbe || plan.stance?.strength === 'pledge') return;
   const pending = speaking.pending.slice(1).filter(actor => actor !== selfSeat && view.alive.includes(actor) &&
     !speaking.spoken?.includes(actor) && (!view.pk || view.pkSeats.includes(actor)) &&
-    !evidence.events.some(e => e.type === 'speech' && e.day === day && e.seat === actor &&
+    !evidence.events.some(e => e.type === 'speech' && !e.sheriff && e.day === day && e.seat === actor &&
       !e.lastWord && (e.round === round || e.round == null)));
   const seen = inquiry => plan.continuity?.inquiries?.some(p =>
     ['actor', 'kind', 'target', 'day', 'round'].every(k => p[k] === inquiry[k]));
@@ -184,6 +188,7 @@ export function appealFor(view, plan, evidence, sources = {}) {
   const focus = eligible && (view.pk || ['attention', 'lean', 'pledge'].includes(stance?.strength));
   Object.assign(result, inquiryFor(view, plan, evidence, round, focus));
   if (!eligible || !view.pk && !['lean', 'pledge'].includes(stance?.strength)) return result;
+  if (isTwelve(view.counts) && view.sheriffSeat !== null && !view.alive.includes(view.sheriffSeat)) return result;
   const scenario = assumptions(view, plan, listeners, targets, sources);
   result.scenario = scenario;
   const candidates = listeners.filter(l => l.actor !== target && l.state !== 'cast' &&

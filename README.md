@@ -2,11 +2,11 @@
 
 **一个为 DeepSeek Harness（DSH）设计的狼人杀插件。** 目标是在无桌面的 Linux 服务器上，只用 CPU 打完一局狼人杀，从发言到复盘都不调用外部模型 API。
 
-> **八人单席基线**　[运行 Linux 整局回环](adapters/dsh/README.md) · [离线回放与评分](evaluation/README.md) · [单席自动开局](docs/auto-start.md) · [本席决策](core/README.md) · [离线训练](training/README.md)
+> **八人和十二人标准局**　[运行 Linux 整局回环](adapters/dsh/README.md) · [离线回放与评分](evaluation/README.md) · [单席自动开局](docs/auto-start.md) · [本席决策](core/README.md) · [离线训练](training/README.md)
 
-天弈通过官方连接器和 DSH 操作一个席位。默认使用本地规则和手写权重，覆盖狼人、预言家、女巫、猎人和平民。从开局确认到赛后任务，动作与本席判断分别保存。主线通过验收后[发布可追溯的 Linux 部署包](scripts/release/README.md)，尚未发布到 npm。
+天弈通过官方连接器和 DSH 操作一个席位。默认使用本地规则和手写权重，支持两种标准局。十二人新增守卫、白狼王、警选和警徽处理。详见[十二人单席流程](docs/twelve-seat.md)。从开局确认到赛后任务，动作与本席判断分别保存。主线通过验收后[发布可追溯的 Linux 部署包](scripts/release/README.md)，尚未发布到 npm。
 
-在仓库根目录运行 `npm run ci` 检查代码与合成样例。Linux 上再运行 `probe.py --game`，由独立裁判控制七个虚构对手，验证赛前准备、开局、逐轮回复、结算和两轮复盘。加上 `--reconnect` 可复现开局后断线、原文重投和继续结算。安装命令及结果字段见[回环说明](adapters/dsh/README.md)。
+在仓库根目录运行 `npm run ci` 检查代码与合成样例。Linux 上运行 `probe.py --game` 验证八人局，再加 `--twelve` 验证十二人局。由独立合成裁判控制其他座位，验证赛前准备、开局、逐轮回复、结算和两轮复盘。加上 `--reconnect` 可复现开局后断线、原文重投和继续结算。安装命令及结果字段见[回环说明](adapters/dsh/README.md)。
 
 核心按本席可见信息枚举身份、预测票向并比较合法行动。发言先确定听众和依据，再把获准公开的内容拼成【当前判断】【判断依据】【行动计划】等栏目。使用 `node scripts/compare.mjs` 可以在相同的历史决策点上核对新旧行为。
 

@@ -1,14 +1,28 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
-import { eightSeats } from '../../core/board.mjs';
+import { eightSeats, isEight, isTwelve, twelveSeats } from '../../core/board.mjs';
 import { createPairWeight } from '../../core/pair-weight.mjs';
 import { createPairDecider } from '../../core/pair-decision.mjs';
 import { createEnsemble, formats } from '../../core/ensemble.mjs';
 import { createClassifier } from '../../core/cnn.mjs';
-import { createDecider, decide, versions } from '../../core/engine.mjs';
+import { createSequence } from '../../core/sequence.mjs';
+import { splitClaims } from '../../core/split-claims.mjs';
+import { createDecider, decide, versions, twelveVersions } from '../../core/engine.mjs';
 
-export const rules = Object.freeze({ versions, decide });
+const eightRules = Object.freeze({ versions, decide });
+const twelveRules = Object.freeze({ versions: twelveVersions, decide });
+
+function select(eight, twelve) {
+  const forBoard = counts => {
+    if (counts === undefined || isEight(counts)) return eight;
+    if (isTwelve(counts)) return twelve;
+    throw new Error('UNKNOWN_BOARD');
+  };
+  return Object.freeze({ versions: eight.versions, forBoard, decide: view => forBoard(view.counts).decide(view) });
+}
+
+export const rules = select(eightRules, twelveRules);
 
 // 配置来自受信任的启动环境，任务正文没有选择模型的权限。
 export function readVerified(file, expected, limit, decode, message) {
@@ -63,7 +77,7 @@ export function loadClassifier(env, size) {
   }, 'INVALID_SEMANTIC_MODEL');
 }
 
-export function loadPlayer(env) {
+function loadEight(env) {
   const model = loadClassifier(env, eightSeats.length);
   const { TIANYI_PAIR_FILE: file, TIANYI_PAIR_SHA256: sha } = env;
   if (file !== undefined || sha !== undefined) {
@@ -77,8 +91,30 @@ export function loadPlayer(env) {
       return Object.freeze({ versions: selected, decide: createPairDecider(selected, model.classify, estimate) });
     }, 'INVALID_PAIR_MODEL');
   }
-  if (!model) return rules;
+  if (!model) return eightRules;
   const { classify, semanticVersion } = model;
   const selected = Object.freeze({ ...versions, semanticVersion });
   return Object.freeze({ versions: selected, decide: createDecider({ ...selected, classify }) });
+}
+
+function loadTwelve(env) {
+  const { TIANYI_TWELVE_CNN_FILE: cnn, TIANYI_TWELVE_CNN_SHA256: a,
+    TIANYI_TWELVE_SEQUENCE_FILE: sequence, TIANYI_TWELVE_SEQUENCE_SHA256: b } = env;
+  if ([cnn, a, sequence, b].every(v => v === undefined)) return twelveRules;
+  if (![cnn, sequence].every(v => typeof v === 'string' && isAbsolute(v)) ||
+      ![a, b].every(v => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v))) throw new Error('TWELVE_CONFIG');
+  const load = (file, sha, format, create) => readVerified(file, sha, 8 * 1024 * 1024, data => {
+    if (data?.format !== format || data.boardSize !== twelveSeats.length) throw new Error();
+    return create(data);
+  }, 'INVALID_TWELVE_MODEL');
+  const classify = remember(splitClaims(load(cnn, a, 'seat-cnn-v2', createClassifier),
+    load(sequence, b, 'seat-bilstm-v2', createSequence)));
+  const selected = Object.freeze({ ...twelveVersions, semanticVersion: 'twelve-split-v1:' + a + ':' + b });
+  return Object.freeze({ versions: selected, decide: createDecider({ ...selected, classify }) });
+}
+
+export function loadPlayer(env) {
+  const eight = loadEight(env);
+  const twelve = loadTwelve(env);
+  return eight === eightRules && twelve === twelveRules ? rules : select(eight, twelve);
 }

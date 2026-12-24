@@ -1,3 +1,4 @@
+import { isTwelve, isWolf } from './board.mjs';
 import { wolfStatus } from './commitments.mjs';
 import { earlyPressure } from './early-pressure.mjs';
 
@@ -51,7 +52,7 @@ function conflict(negative, positive, name) {
   };
 }
 
-function verifiedPoint(plan, evidence) {
+function verifiedPoint(plan, evidence, counts) {
   const { target, point, self } = plan;
   const signals = evidence.signals ?? [];
   const signal = (kind, actor, seat) =>
@@ -104,7 +105,8 @@ function verifiedPoint(plan, evidence) {
       kind: 'rival', refs: claimRefs(evidence, [target, point.rival]),
       basis: [`${target}号和${name(point.rival)}都自称预言家，还要核对各自的报验。`,
         `${target}号和${name(point.rival)}都自称预言家。`],
-      condition: ['若有人退水，我会重新核对报验。', '有人退水再评估。'],
+      condition: isTwelve(counts) ? ['若有人撤回预言家声明，我会重新核对报验。', '撤回身份再评估。'] :
+        ['若有人退水，我会重新核对报验。', '有人退水再评估。'],
     };
   }
   if (plan.rivals?.includes(target) || plan.response?.kind === 'checkWolf' && plan.response.actor === target ||
@@ -145,14 +147,14 @@ export function assessStance(view, plan, evidence, sources = {}) {
   Object.assign(stance, compare(plan, sources, evidence));
   const { drivers } = stance;
   // 阵营放逐收益不等于狼嫌。只有面向好人的估值比较可以回答“更怀疑谁”。
-  if (view.role !== 'WOLF' && drivers.includes('estimate') && Object.hasOwn(sources, 'estimate')) {
+  if (!isWolf(view.role) && drivers.includes('estimate') && Object.hasOwn(sources, 'estimate')) {
     const belief = sources.estimate(target)?.wolf;
     if (view.alive.every(s => s === target || s === view.selfSeat || belief > sources.estimate(s)?.wolf)) {
       stance.suspicion = target;
     }
   }
-  const proof = verifiedPoint(plan, evidence);
-  const knownGood = view.role !== 'WOLF' && Object.hasOwn(sources, 'estimate') &&
+  const proof = verifiedPoint(plan, evidence, view.counts);
+  const knownGood = !isWolf(view.role) && Object.hasOwn(sources, 'estimate') &&
     wolfStatus(sources.estimate(target)) === false;
   if (knownGood || point?.kind === 'revealed' && !point.wolf) {
     return { ...stance, drivers: [...drivers, 'counterevidence'], basis: ['我没有足够依据指认别人。'] };
@@ -166,7 +168,7 @@ export function assessStance(view, plan, evidence, sources = {}) {
   if (stance.ties.length || plan.tied) {
     return { ...stance, basis: ['现有信息不足以区分并列候选。', '候选暂时难分。'] };
   }
-  if ((drivers.includes('estimate') || drivers.includes('valuation')) && view.role !== 'WOLF') {
+  if ((drivers.includes('estimate') || drivers.includes('valuation')) && !isWolf(view.role)) {
     const early = earlyPressure(view, target, evidence, sources);
     if (early) {
       const group = early.targets.map(seat => seat + '号').join('、');
