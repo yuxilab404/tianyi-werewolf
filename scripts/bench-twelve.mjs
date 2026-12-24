@@ -31,7 +31,7 @@ try {
   let accepted = 0, duplicates = 0, restarts = 0;
   let coldVote;
   for (let i = 0; i < games; i++) {
-    const table = twelveTable();
+    const table = twelveTable(Date.now, 70001 + i);
     let point = table.next(), first = true;
     const before = accepted;
     while (!point.done) {
@@ -64,6 +64,11 @@ try {
     const row = db.prepare('SELECT COUNT(*) AS n, COUNT(DISTINCT session) AS games FROM decisions').get();
     assert.equal(row.n, accepted);
     assert.equal(row.games, games);
+    const rounds = db.prepare(`
+      SELECT COUNT(*) AS n FROM decisions WHERE kind GLOB 'POSTGAME_*'
+      GROUP BY json_extract(data, '$.gameId')`).all();
+    assert.equal(rounds.length, games);
+    assert.ok(rounds.every(r => r.n === 2));
     assert.equal(restarts, games);
   } finally { db.close(); }
   const use = process.cpuUsage(cpu);
