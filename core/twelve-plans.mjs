@@ -6,7 +6,7 @@ import { roleFields } from './role-fields.mjs';
 function campaign(view, chosen, evidence, checks) {
   const { actionType, target, withdraw } = chosen;
   const plan = { actionType, target, audience: 'voters', goal: withdraw ? 'withdraw' : 'campaign' };
-  Object.assign(plan, disclosure(view, plan, citationTable(evidence), checks));
+  Object.assign(plan, disclosure(view, plan, citationTable(evidence, view.counts), checks));
   const action = withdraw ? ['我退水。请警下把票留给能把查验和后续打算说清楚的人。', '我退水。', '退水'] :
     plan.identity === 'SEER' ? ['请警下把警徽给我，后续我会逐晚报验，也请大家按我的查验核对票型。', '我争警徽。', '竞选'] :
       ['我争警徽。归票前我会先核对各家的查验和票型，把对不上的地方摆出来。', '我争警徽。', '竞选'];

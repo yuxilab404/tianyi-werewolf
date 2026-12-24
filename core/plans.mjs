@@ -264,7 +264,7 @@ export function planSpeech(view, chosen, table, checks = [], change, sources = {
   const { day, selfSeat, alive, role } = view;
   const speaking = actionType === 'DAY_SPEAK';
   const ballot = intent.goal === 'explain-vote';
-  const evidence = ballot ? table : citationTable(table);
+  const evidence = citationTable(table, view.counts);
   const plan = { actionType, target, ...intent, self: selfSeat, defense: intent.goal === 'defend' };
   if (plan.defense && target && target !== selfSeat && view.pkSeats?.length === 2 &&
       [target, selfSeat].every(s => view.pkSeats.includes(s) && alive.includes(s))) plan.headToHead = true;
