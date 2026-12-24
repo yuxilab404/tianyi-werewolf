@@ -29,3 +29,4 @@
 | [0019](./0019-confirm-seat-release.md) | 在缺少占座标记时核对上局释放 | 已采纳 |
 | [0020](./0020-verified-report-conflicts.md) | 核对冒认预言家的报验与本席事实 | 已采纳 |
 | [0021](./0021-claim-likelihood.md) | 按身份声明的条件似然估计合法组合 | 已采纳 |
+| [0022](./0022-speech-planning.md) | 在决策层选择可公开主张，按实际交付核对发言 | 提议中 |
