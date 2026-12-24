@@ -102,6 +102,7 @@ const address = /^(?:各位|大家|你们|你|[1-9]\d*号)$/;
 // 评价请求的宾语可以引出原话。只认紧邻发言名词或转述动词的来源，不把句首被问席当来源。
 const speechSource = /(?:([1-9]\d*)号|他|她|有人|别人)(?:刚才|之前|昨天)?(?:(?:说|讲|提到)(?:过)?的?|(?:(?:说|讲)的|的)?(?:这|那)?(?:段|句)?(?:发言|原话|话|陈述|说法|报验|查验)(?:结果)?)(?:是|如下)?$/;
 const evaluation = /(?:^|你们?|请|麻烦)(?:怎么看|如何看待|评价|点评)(?=.)/;
+const clauseBody = text => text.replace(/^(?:但是|可是|不过|但|那么)/, '').replace(timePrefix, '');
 const ownTopic = /^(?:至于|说到|轮到|回到)我(?:自己|本人)?$/;
 
 function quotedSource(text, part, next, speaker) {
@@ -262,13 +263,16 @@ function affirmativeCue({ text, colon }, cue, identifying = false) {
 
 // 后置说明先拆出所指、系词和来源。只有断言来源时才回看前文，问句和对原话的评价没有归属效力。
 const attributionVerb = /不是|并非|是|属于|来自|出自|纯属/u;
-const speechNoun = /(?:原话|原句|话|发言|说法|意思|报验|查验结果)$/u;
+// 单独的“话”须有领属结构。“实话”等评价或强调不提供说话人。
+const speechNoun = /(?:原话|原句|(?<=的)话|发言|说法|意思|报验|查验结果)$/u;
 const relay = /复述|转述|引用|模仿|模拟/u;
 const quoteCue = text => quotation.test(text) && !/失实|误解|不准确|不成立/u.test(text);
 
 function attribution(part, speaker, continuation, next, roles) {
   const { text } = part;
   if (part.colon || part.question || /[吗呢吧]$|是否|是不是/u.test(text)) return;
+  // 时间前缀限定后面的条件，不回指刚才的独立声明。
+  if (conditionIntro.test(clauseBody(text))) return;
   const pointer = retrospective.exec(text);
   const selfReport = /^我(?:只|在)/u.test(text) && (part.end || !next);
   // 以来源谓语为界，前面的数量、程度和语气修饰语不参与人称判断。
@@ -300,7 +304,7 @@ function attribution(part, speaker, continuation, next, roles) {
   // “的话”也可以结束条件从句。没有回指时，须能找到说话人或引述动作，才据此撤销前文。
   if (!pointer && !continuation && !origin && !part.end && next && predicate.endsWith('的话') &&
       sender === owner && actor === 'unknown' && !roles.has(subject) &&
-      !/(?:号|人|位|玩家|牌手|队友|对手|警长|本人)$/u.test(subject)) return;
+      !/\d+号|(?:人|位|玩家|牌手|队友|对手|警长|本人)$/u.test(subject)) return;
   if (!origin && actor === 'unknown' && phrase === predicate && sender === owner) return;
   // 明确否认他人来源保留已有依据。来源不清的引文不能授权公开。
   const confirms = actor === 'self' ? !negative : actor === 'other' && negative;
@@ -322,7 +326,7 @@ function citationFrames(parts, roles, speaker) {
     }
     const next = parts[i + 1];
     const text = part.text;
-    if (ownTopic.test(text)) {
+    if (ownTopic.test(clauseBody(text))) {
       example = false;
       introduced = false;
       block = [];
@@ -389,7 +393,7 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
         scope.parent.reportedBlock = undefined;
       }
     }
-    let value = part.text.replace(/^(?:但是|可是|不过|但|那么)/, '').replace(timePrefix, '');
+    let value = clauseBody(part.text);
     if (!scope.parent && !scope.nonPersonal && ownTopic.test(value)) {
       scope.previous = null;
       scope.report = undefined;

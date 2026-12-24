@@ -44,6 +44,23 @@ test('同一席先后给同一目标报两种结果，任一顺序均停用，�
   }
 });
 
+test('条件开头的时间词不算回指，转达的原话不能用于披露和改票指控', () => {
+  for (const [counts, actor, self, role] of [[standardEight, 1, 8, 'WITCH'], [standardTwelve, 10, 12, 'GUARD']]) {
+    const proof = text => shown([say(text, actor)], counts);
+    for (const condition of ['这轮如果是平票的话，先看发言。', '这轮要是平票的话，我不改票。', '今天假如对方换票的话，我也会再问。']) {
+      assert.deepEqual(proof('我是平民。我投3号。' + condition).claims, { [actor]: 'VILLAGER' }, condition);
+      assert.deepEqual(proof('我投3号。' + condition).announced, { [actor]: 3 }, condition);
+    }
+    for (const tail of ['是2号留下的话，我仅代为传达。', '是2号告诉我的话，我不认同。', '是2号昨天强调的话，我再想想。']) {
+      const text = '我是预言家。我验' + self + '号是狼。' + tail;
+      concealed(view([say(text, actor)], counts, role, self));
+      const state = { ...view([say('我投3号。' + tail, actor), vote(actor, 4)], counts, role, self), day: 2 };
+      const table = citationTable(readTable(state), counts);
+      assert.equal(table.ballots[0].promised, null, tail);
+    }
+  }
+});
+
 test('没有说话人和回指的条件从句不撤回前一句身份，明确引语仍限制公开依据', () => {
   for (const [counts, seat] of [[standardEight, 1], [standardTwelve, 11]]) {
     const claims = tail => shown([say('我是平民。' + tail, seat)], counts).claims;
@@ -440,5 +457,21 @@ test('多句回指、来源更正和带修饰语的引述覆盖整份报验，�
       assert.ok(proof.signals.some(s => s.kind === 'checkWolf' && s.target === self), tail);
     }
     assert.deepEqual(check(report + contrast + '我投3号。').announced, { [actor]: 3 });
+  }
+});
+
+test('本人强调真实性不会改变原话归属，有转折或时间前缀也能明确回到本人话题', () => {
+  for (const [counts, actor, self] of [[standardEight, 1, 8], [standardTwelve, 10, 12]]) {
+    const report = '我是预言家。我验' + self + '号是狼。我投3号。';
+    const verify = text => {
+      const proof = shown([say(text, actor)], counts);
+      assert.deepEqual(proof.claims, { [actor]: 'SEER' }, text);
+      assert.ok(proof.signals.some(s => s.kind === 'checkWolf' && s.target === self), text);
+      assert.deepEqual(proof.announced, { [actor]: 3 }, text);
+    };
+    for (const tail of ['这是实话。', '这是我的真心话。', '这就是大实话。', '这是我自己的判断。']) verify(report + tail);
+    for (const reset of ['现在轮到我', '不过至于我', '但这轮回到我本人']) {
+      verify('比如说：“我投5号。”' + reset + '，' + report);
+    }
   }
 });
