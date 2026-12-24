@@ -7,6 +7,7 @@ import { readCorrection, retryTask } from './retry.mjs';
 import { rules } from './local-model.mjs';
 import { check, validateAction } from './contract.mjs';
 import { parseTask } from './task.mjs';
+import { advancesWindow, windowSpeeches } from './twelve-task.mjs';
 import { postgame } from './postgame.mjs';
 import { lastUserText } from './input.mjs';
 import { isTwelve, isWolf } from '../../core/board.mjs';
@@ -59,17 +60,15 @@ function checkResult({ camps, roles }, rows) {
   }
 }
 
-// 白狼王在每次发言后可能收到相同标题的判断窗口。次序取本轮实际已经发言的席数。
+// 白狼王在每次发言后可能收到相同标题的判断窗口。比较本轮已经公开的发言及顺序。
 function twelveStage(view, name) {
-  if (name === 'SHERIFF_JOIN') return [1, 0];
-  if (name === 'SHERIFF_ORDER') return [6, 0];
+  if (name === 'SHERIFF_JOIN') return [1];
+  if (name === 'SHERIFF_ORDER') return [6];
   const sheriff = name.startsWith('SHERIFF_') || Boolean(view.windowKey?.startsWith('sheriff-'));
   const base = (sheriff ? 2 : 7) + (view.round === 2 ? 2 : 0);
-  if (name === 'SHERIFF_VOTE' || name === 'DAY_VOTE') return [base + 1, 0];
+  if (name === 'SHERIFF_VOTE' || name === 'DAY_VOTE') return [base + 1];
   if (name.endsWith('_SPEAK') || name === 'WOLF_KING') {
-    const count = view.events.filter(e => (e.type === 'speech' || e.type === 'missedSpeech') &&
-      !e.lastWord && !!e.sheriff === sheriff && e.day === view.day && e.round === view.round).length;
-    return [base, count];
+    return [base, windowSpeeches(view, sheriff)];
   }
 }
 
@@ -103,8 +102,11 @@ function isLate(previous, current) {
     if (after === 'LAST_WORD' || after.startsWith('HUNTER_')) return lateExit(previous, current, before);
     const a = twelveStage(previous, before);
     const b = twelveStage(current, after);
-    // 本席发言与自爆二选一，不能在相同的公开发言进度再开独立窗口。
-    if (a && b) return a[0] > b[0] || a[0] === b[0] && a[1] >= b[1];
+    // 同阶段只接受在已核实的末尾新增发言。改写、补报旧发言或重复询问都不能再开窗口。
+    if (a && b) {
+      if (a[0] !== b[0]) return a[0] > b[0];
+      return !a[1] || !advancesWindow(a[1], b[1]);
+    }
   }
   if (previous.phase !== current.phase) return previous.phase === 'day';
   if (before.endsWith('_POISON') && after.endsWith('_SAVE')) return true;

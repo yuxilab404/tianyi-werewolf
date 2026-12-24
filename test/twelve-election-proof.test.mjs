@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { playTask } from '../adapters/dsh/player.mjs';
 import { parseTask } from '../adapters/dsh/task.mjs';
 import { retryTask } from '../adapters/dsh/retry.mjs';
 import { twelveSeats } from '../core/board.mjs';
@@ -135,6 +139,88 @@ test('警上名单、已退水席位、警选 PK 名单只在面板出现时也�
     '- 此刻处于警上PK发言阶段，可以发动自爆。\n- PK 台候选：10号、11号。');
   assert.throws(() => read(king, '第1天警长竞选PK重投', { SHERIFF_VOTE: [8, 10] }, '', '', panel),
     /SHERIFF/);
+});
+
+const entrants = [8, 10, 11];
+const poll = { SHERIFF_VOTE: pair };
+const panel = '- 已退水：8号。';
+const tieAfterWithdrawal = signup(entrants) + ballots(i => i === 8 ? null : pair[i % 2], entrants);
+
+test('警下首投只见退水面板，重投补齐报名和票型时复用退水事实', () => {
+  const first = read(voter, '第1天警下投票', poll, '', panel);
+  const evidence = [{ day: 1, type: 'sheriffWithdraw', seat: 8 }];
+  assert.deepEqual(first.events, evidence);
+  assert.equal(first.sheriffEntrants, undefined);
+  assert.equal(first.sheriffSeat, undefined);
+  const short = vote('', true, pair, first);
+  assert.equal(short.sheriffEntrants, undefined);
+  assert.deepEqual(short.events.filter(e => e.type === 'sheriffWithdraw'), evidence);
+  assert.equal(short.events.some(e => e.type === 'sheriffVote'), false);
+  const next = vote(tieAfterWithdrawal, true, pair, first);
+  const full = tieAfterWithdrawal + '\n- 第1天警长竞选退水：8号退水';
+  assert.deepEqual(next, vote(full, true, pair, first));
+  assert.deepEqual(next.sheriffEntrants, entrants);
+  assert.deepEqual(next.sheriffCandidates, pair);
+  assert.equal(next.events.filter(e => e.type === 'sheriffVote').length, 9);
+  assert.deepEqual(next.events.filter(e => e.type === 'sheriffWithdraw'), evidence);
+  assert.equal(day(tieAfterWithdrawal + result(10), short).sheriffSeat, 10);
+});
+
+test('退水不能代替报名表、个人票或未明示的其他退水记录', () => {
+  const first = read(voter, '第1天警下投票', poll, '', panel);
+  const pk = history => vote(history, true, pair, first);
+  assert.throws(() => pk(tieAfterWithdrawal.replace(signup(entrants), '### 公开事件时间线')), /PUBLIC_ELECTION/);
+  assert.throws(() => pk(tieAfterWithdrawal.split('\n').slice(0, -1).join('\n')), /PUBLIC_BALLOT_INCOMPLETE/);
+  assert.throws(() => pk(signup(pair)), /PUBLIC_ELECTION/);
+  assert.throws(() => pk(signup([7, ...entrants])), /PUBLIC_ELECTION_CONFLICT/);
+  assert.throws(() => pk(tieAfterWithdrawal.replace('1号投票给10号', '1号投票给8号')), /投票目标无效/);
+  assert.throws(() => pk(tieAfterWithdrawal.replace('12号弃票', '8号弃票')), /没有投票权/);
+  assert.throws(() => pk(signup(entrants) + '\n- 第1天警长竞选退水：10号退水'), /PUBLIC_ELECTION_CONFLICT/);
+  assert.throws(() => vote(tieAfterWithdrawal, true, pair, vote('', false)), /PUBLIC_ELECTION_CONFLICT/);
+});
+
+test('省略退水栏与明示无人退水不同，退水者不能投票或成为 PK 候选', () => {
+  const first = read(voter, '第1天警下投票', poll, '', panel);
+  const pk = board => read(voter, '第1天警长竞选PK重投', poll, '', board, first);
+  assert.deepEqual(pk('').sheriffCandidates, pair);
+  assert.deepEqual(pk(panel).sheriffCandidates, pair);
+  for (const seats of ['无', '7号', '8号、10号', '8号、12号']) {
+    assert.throws(() => pk('- 已退水：' + seats + '。'), /PUBLIC_ELECTION_CONFLICT|SHERIFF_CANDIDATES/);
+  }
+  assert.throws(() => vote('', true, [8, 10], first), /SHERIFF_CANDIDATES/);
+  assert.throws(() => read(voter, '第1天警下投票', poll, '', '- 已退水：12号。'), /SHERIFF_CANDIDATES/);
+  assert.throws(() => read(voter, '第1天警下投票', poll, '', '- 已退水：10号。'), /SHERIFF_CANDIDATES/);
+});
+
+test('只见面板时按退水和首投候选人数限制 PK 人数，不能把落选者当作警下选民', () => {
+  const first = (count, targets = pair) => read(voter, '第1天警下投票', { SHERIFF_VOTE: targets },
+    '', '- 已退水：' + list(twelveSeats.slice(0, count)) + '。');
+  const one = first(9);
+  assert.throws(() => vote('', true, pair, one), /SHERIFF_CANDIDATES/);
+  assert.throws(() => day('### 公开事件时间线\n- 第1天警长竞选结果：本局无警长(PK_TIE)', one),
+    /PUBLIC_ELECTION/);
+  assert.equal(day('### 公开事件时间线' + result(10), one).sheriffSeat, 10);
+  assert.equal(vote('', true, pair, first(8)).round, 2);
+  const three = [9, 10, 11];
+  assert.throws(() => vote('', true, pair, first(8, three)), /SHERIFF_CANDIDATES/);
+  const two = first(7, three);
+  assert.equal(vote('', true, pair, two).round, 2);
+  assert.throws(() => vote('', true, three, two), /SHERIFF_CANDIDATES/);
+  assert.equal(vote('', true, three, first(6, three)).round, 2);
+});
+
+test('警选退水随本局视图落盘，另一局同席同候选不能借用', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'ty-election-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const send = (sessionId, text) => playTask({ directory, sessionId, text });
+  for (const session of ['a', 'b']) {
+    send(session, opening(voter));
+    send(session, turn(voter, '第1天警下投票', poll, { board: session === 'a' ? panel : '' }));
+  }
+  const pk = turn(voter, '第1天警长竞选PK重投', poll, { history: tieAfterWithdrawal });
+  assert.throws(() => send('b', pk), /PUBLIC_ELECTION_CONFLICT/);
+  assert.equal(send('a', pk).actionType, 'SHERIFF_VOTE');
+  assert.equal(send('a', pk), null);
 });
 
 test('警选期白狼王自爆后即使吞徽结果缺行也不能进入当天发言', () => {

@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
 import { twelveSeats } from '../../core/board.mjs';
+import { isPublic } from '../../core/visibility.mjs';
 import { check, one, sameSet } from './contract.mjs';
 import { twelveActor } from './twelve-contract.mjs';
 import { readTwelvePrivate, listOfSeats } from './twelve-private.mjs';
@@ -75,7 +77,8 @@ function checkElection(context, publicState) {
   const speaking = primary === 'SHERIFF_SPEAK';
   if (!signing && !voting && !speaking && !window?.startsWith('警上')) return;
   check(day === 1 && sameSet(alive, twelveSeats) && sheriffSeat === undefined, 'SHERIFF_WINDOW');
-  const { panel, panelWithdrawn: withdrawn, priorElection } = context;
+  const { panel, priorElection } = context;
+  const withdrawn = events.filter(e => e.type === 'sheriffWithdraw').map(e => e.seat);
   const entrants = sheriffEntrants ?? panel;
   if (signing) return check(!entrants, 'SHERIFF_WINDOW');
   check(!panel || sameSet(panel, entrants), 'SHERIFF_CANDIDATES');
@@ -91,8 +94,12 @@ function checkElection(context, publicState) {
   const voted = events.some(e => e.type === 'sheriffVote' || e.type === 'missedVote' && e.sheriff);
   const knownPk = priorElection?.pk ? priorElection.candidates : undefined;
   const choices = voting ? options[0].targets : declared ?? knownPk ?? (voted ? active : undefined);
-  if (sheriffPk && entrants) check(entrants.length <= alive.length - 2 &&
-    (!active || active.length >= 2), 'SHERIFF_CANDIDATES');
+  // 退水者不能投票。缺报名表时，只用已知参选人数的下限排除不可能的平票。
+  const first = events.find(e => e.type === 'sheriffChoices')?.seats;
+  const minimum = entrants?.length ?? withdrawn.length + (first?.length ?? choices?.length ?? 2);
+  const maxVoters = alive.length - minimum;
+  check(maxVoters >= (sheriffPk ? Math.max(2, choices?.length ?? 0) : 1) &&
+    (!sheriffPk || !active || active.length >= 2), 'SHERIFF_CANDIDATES');
   if (priorElection?.candidates && choices) {
     check(priorElection.pk ? sheriffPk && sameSet(choices, priorElection.candidates) :
       choices.every(s => priorElection.candidates.includes(s)), 'SHERIFF_CANDIDATES');
@@ -105,7 +112,6 @@ function checkElection(context, publicState) {
     delete publicState.sheriffCandidates;
     return;
   }
-  if (sheriffPk && entrants) check(choices.length <= alive.length - entrants.length, 'SHERIFF_CANDIDATES');
   check(choices.length >= 2 && choices.length < alive.length && !choices.some(s => withdrawn.includes(s)) &&
     (!declared || sameSet(declared, choices)), 'SHERIFF_CANDIDATES');
   // 首投缺失时只核对 PK 名单是否仍有资格。实票已公开时必须恰好是并列最高者。
@@ -186,6 +192,38 @@ function kingStage(board, primary) {
   return one(board, /^- 此刻处于(警上发言|警上PK发言|普通白天发言|放逐PK发言)阶段，可以发动自爆。$/gm, 'KING_WINDOW')[1];
 }
 
+export function windowSpeeches(view, sheriff) {
+  return view.events.filter(e => (e.type === 'speech' || e.type === 'missedSpeech') && isPublic(e) &&
+    !e.lastWord && e.day === view.day && e.sheriff === sheriff && e.round === view.round);
+}
+
+export function advancesWindow(before, current) {
+  return current.length > before.length && isDeepStrictEqual(before, current.slice(0, before.length));
+}
+
+// 同轮节选只能接在上次公报的末尾。没有重叠时，普通白天必须能用完整顺位逐席证明先后。
+function restoreWindow(view, previous, sheriff, queue) {
+  if (previous?.day !== view.day || previous.phase !== view.phase || previous.round !== view.round ||
+      !sameSet(previous.alive, view.alive)) return;
+  const speak = sheriff ? 'SHERIFF_SPEAK' : 'DAY_SPEAK';
+  if (previous.options[0].actionType !== speak && !previous.windowKey?.startsWith(sheriff ? 'sheriff-' : 'day-')) return;
+  const before = windowSpeeches(previous, sheriff);
+  const current = windowSpeeches(view, sheriff);
+  if (!before.length || !current.length) return;
+  const start = before.findIndex(e => e.seat === current[0].seat);
+  if (start === 0) return;
+  const prefix = start < 0 ? before : before.slice(0, start);
+  const merged = [...prefix, ...current];
+  const seats = merged.map(e => e.seat);
+  if (new Set(seats).size !== seats.length || !advancesWindow(before, merged)) return;
+  const own = view.options[0].actionType === speak;
+  const order = !sheriff && view.round === 1 && queue;
+  if (start < 0 && !order) return;
+  if (order && (!isDeepStrictEqual(order.spoken, seats) || own && order.pending[0] !== view.selfSeat)) return;
+  check(!own || !seats.includes(view.selfSeat), 'FUTURE_EVENT');
+  view.events.splice(view.events.indexOf(current[0]), 0, ...prefix);
+}
+
 export function readTwelveTurn({ identity, table, board, hidden, history }, brief, previous, turn) {
   const { selfSeat, role, counts } = brief;
   const { options, day, phaseName, phase, limits } = turn;
@@ -195,7 +233,8 @@ export function readTwelveTurn({ identity, table, board, hidden, history }, brie
   const sheriffPk = phaseName.startsWith('天警长竞选') && phaseName.includes('PK') || window === '警上PK发言';
   const pk = phaseName.startsWith('天平票 PK ') || window === '放逐PK发言';
   const panel = rosterField(board, '警上候选人');
-  const panelWithdrawn = rosterField(board, '已退水') ?? [];
+  const panelWithdrawn = rosterField(board, '已退水');
+  check(!panelWithdrawn?.length || day === 1, 'SHERIFF_WINDOW');
   const priorElection = previous && (previous.sheriffPk || previous.options[0].actionType === 'SHERIFF_VOTE')
     ? { pk: previous.sheriffPk, candidates: previous.sheriffCandidates } : undefined;
   const context = { ...turn, selfSeat, role, counts, board, primary, sheriffPk, pk, window,
@@ -219,11 +258,10 @@ export function readTwelveTurn({ identity, table, board, hidden, history }, brie
     lastWordNight: phaseName === '夜出局遗言', ...(brief.publicHunter && { publicHunter: true }),
     ...live, options, limits, privateInfo: facts.privateInfo, prior: [],
   };
-  if (window) {
-    const sheriff = window.startsWith('警上');
-    const spoken = events.filter(e => ['speech', 'missedSpeech'].includes(e.type) && !e.lastWord &&
-      e.day === day && e.sheriff === sheriff && e.round === round);
-    view.windowKey = (sheriff ? 'sheriff-' : 'day-') + spoken.length;
+  if (role === 'WHITE_WOLF_KING' && (window || primary.endsWith('_SPEAK'))) {
+    const sheriff = window ? window.startsWith('警上') : primary === 'SHERIFF_SPEAK';
+    restoreWindow(view, previous, sheriff, turn.queue);
+    if (window) view.windowKey = (sheriff ? 'sheriff-' : 'day-') + windowSpeeches(view, sheriff).length;
   }
   return view;
 }

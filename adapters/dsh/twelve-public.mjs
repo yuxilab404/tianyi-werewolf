@@ -62,16 +62,22 @@ function restoreVote(rounds, event, conflict) {
 }
 
 // 报名与首日当选结果不会因传徽而重写。节选缺行时只沿用本席此前看到的记录。
-function reconcileElection(rows, { previous, panel, panelWithdrawn = [] }) {
+function reconcileElection(rows, { previous, panel, panelWithdrawn }) {
   const row = rows[0];
   if (row?.day !== 1) return;
   if (panel && row.entrants) check(sameSet(row.entrants, panel), 'SHERIFF_CANDIDATES');
   if (panel) row.entrants ??= panel;
-  if (row.entrants || previous?.sheriffEntrants) {
+  // 时间线中的退水仍须有报名表。面板可单独明示已退水者，不能用它补报名表。
+  check(!row.withdrawn.length || row.entrants || previous?.sheriffEntrants, 'PUBLIC_ELECTION');
+  const prior = (previous?.events ?? []).filter(e => e.day === row.day);
+  for (const e of prior) {
+    if (e.type === 'sheriffWithdraw' && !row.withdrawn.includes(e.seat)) row.withdrawn.push(e.seat);
+  }
+  if (panelWithdrawn) {
+    check(row.withdrawn.every(s => panelWithdrawn.includes(s)), 'PUBLIC_ELECTION_CONFLICT');
     for (const seat of panelWithdrawn) if (!row.withdrawn.includes(seat)) row.withdrawn.push(seat);
   }
-  if (!previous?.sheriffEntrants && !row.sheriffRunoff && !row.sheriffChoices) return;
-  const prior = previous.events;
+  if (!previous) return;
   const winner = prior.find(e => e.type === 'sheriffResult');
   if (row.entrants && previous.sheriffEntrants) {
     check(sameSet(row.entrants, previous.sheriffEntrants), 'PUBLIC_ELECTION_CONFLICT');
@@ -82,7 +88,6 @@ function reconcileElection(rows, { previous, panel, panelWithdrawn = [] }) {
   }
   row.entrants ??= previous.sheriffEntrants;
   for (const e of prior) {
-    if (e.type === 'sheriffWithdraw' && !row.withdrawn.includes(e.seat)) row.withdrawn.push(e.seat);
     if (e.type !== 'sheriffVote' && !(e.type === 'missedVote' && e.sheriff)) continue;
     restoreVote(row.sheriffVotes, e, 'PUBLIC_ELECTION_CONFLICT');
   }
@@ -176,18 +181,22 @@ function checkEligibleWinner(elected, eligible, signupCount) {
 function election(row, emit, context) {
   const { entrants, withdrawn, sheriffVotes, sheriffTotals, elected, explosion } = row;
   if (row.sheriffChoices) {
-    check(!entrants?.includes(context.selfSeat), 'PUBLIC_ELECTION_CONFLICT');
+    check(!entrants?.includes(context.selfSeat) && !withdrawn.includes(context.selfSeat), 'PUBLIC_ELECTION_CONFLICT');
     emit('campaign', { type: 'sheriffChoices', seats: row.sheriffChoices, sheriff: true, round: 1 });
   }
   if (!entrants) {
     const choices = row.sheriffRunoff ?? row.sheriffChoices;
-    check(!withdrawn.length && !row.speeches.警上.length && !Object.keys(sheriffVotes).length &&
+    check(!row.speeches.警上.length && !Object.keys(sheriffVotes).length &&
       !Object.keys(sheriffTotals).length && (!elected || choices), 'PUBLIC_ELECTION');
+    for (const seat of withdrawn) emit('campaign', { type: 'sheriffWithdraw', seat });
     if (!choices) return {};
-    if (row.sheriffChoices) check(choices.every(s => row.sheriffChoices.includes(s)), 'PUBLIC_ELECTION');
+    const eligible = row.sheriffChoices ?? choices;
+    const minimum = eligible.length + withdrawn.length;
+    check(eligible.every(s => !withdrawn.includes(s)) && choices.every(s => eligible.includes(s)) &&
+      minimum + (row.sheriffRunoff ? choices.length : 1) <= twelveSeats.length, 'PUBLIC_ELECTION_CONFLICT');
     if (row.sheriffRunoff) emit('election', { type: 'sheriffRunoff', seats: choices, sheriff: true, round: 2 });
     if (elected) {
-      checkEligibleWinner(elected, choices, row.sheriffChoices?.length ?? choices.length);
+      checkEligibleWinner(elected, choices, minimum);
       emit('winner', { type: 'sheriffResult', seat: elected.seat, ...(elected.reason && { reason: elected.reason }) });
     }
     return { sheriffSeat: elected?.seat, sheriffCandidates: choices };
@@ -461,10 +470,10 @@ function project(row, state, context) {
 export function readTwelvePublic(text, context) {
   const prior = context.previous?.events ?? [];
   const days = new Set(prior.filter(e => ['death', 'noExile', 'peacefulNight', 'exileRunoff', 'sheriffRunoff',
-    'sheriffChoices', 'sheriffHolder']
+    'sheriffChoices', 'sheriffWithdraw', 'sheriffHolder']
     .includes(e.type) || exileVote(e)).map(e => e.day));
   if (context.previous?.pk || context.previous?.sheriffPk) days.add(context.previous.day);
-  if (context.panel || context.previous?.sheriffEntrants ||
+  if (context.panel || context.panelWithdrawn?.length || context.previous?.sheriffEntrants ||
       context.previous?.options?.[0]?.actionType === 'SHERIFF_VOTE') days.add(1);
   if (context.holder) days.add(context.day);
   const { rows, summary } = groupPublicRows(text, days);
