@@ -335,7 +335,7 @@ def semantic_summary(game, env):
             'unexpected vote source')
     allowed = {'claim', 'withdraw', 'abstain'}
     if rule_votes:
-        allowed.add('vote')
+        allowed.update({'vote', 'pastVote'})
     supplements = [s for s in statements if 'estimate' not in s]
     require(all(s['kind'] in allowed for s in supplements), 'unexpected statement source')
     info = dict(seats=12 if game.twelve else 8, loaded_eight='TIANYI_SEMANTIC_SHA256' in env,

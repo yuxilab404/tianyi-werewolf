@@ -159,7 +159,7 @@ function explicitActs(events, statements, ruleVotes) {
     cursor = at;
     const claim = s.kind === 'claim' && (s.mode === 'direct' || s.mode === 'denied');
     const undo = s.mode === 'direct' && (s.scope === 'claim' || s.scope === 'vote');
-    const direction = ruleVotes && (s.kind === 'vote' || s.scope === 'vote');
+    const direction = ruleVotes && (s.kind === 'vote' || s.kind === 'pastVote' || s.scope === 'vote');
     if (!direction && (s.ballot || s.actor !== s.speaker || !claim && !undo)) continue;
     if (!acts.has(current)) acts.set(current, []);
     acts.get(current).push({ ...s, at });

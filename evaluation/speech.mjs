@@ -47,11 +47,11 @@ function projectRules(speech, { statements, claims }) {
 // 与运行端共用冲突、降级和规则补充。未决候选只保留在审计中，不计分。
 function modelLabels(speech, size, classify) {
   const events = [{ ...speech, type: 'speech', day: 1, round: 1 }];
-  const rules = interpret(events, size);
-  const { statements, claims, voteSource } = interpretEstimates(events, classify, size, rules);
+  const { statements, claims, voteSource } = interpretEstimates(events, classify, size);
   const labels = claims[speech.seat] ? [{ kind: claims[speech.seat], target: 0 }] : [];
   if (voteSource === 'rules') {
-    labels.push(...projectRules(speech, rules).filter(label => voteFields.includes(label.kind)));
+    const explicit = statements.filter(s => !s.estimate);
+    labels.push(...projectRules(speech, { statements: explicit, claims }).filter(label => voteFields.includes(label.kind)));
   }
   for (const { kind, target, estimate, scope } of statements) {
     if (kind === 'claim' || estimate?.conflict || estimate?.withheld) continue;
@@ -122,8 +122,9 @@ export function scoreSpeech(items, size, classify = ruleLabels) {
       }));
       valid(actual.owner.size === owners.length);
     }
-    // 只向分类器交付当时公开的三个字段，标签与局号始终在评分端。
-    const speech = { seat, text, lastWord };
+    // 警选标志只用于解析票种，interpretEstimates 仍只给分类器公开的三个字段。
+    valid(item.sheriff === undefined || typeof item.sheriff === 'boolean');
+    const speech = { seat, text, lastWord, ...(size === 12 && item.sheriff && { sheriff: true }) };
     const selected = classify === ruleLabels ? classify(speech, size) : modelLabels(speech, size, classify);
     for (const { kind, target, owner, owners = [] } of selected) {
       if (roles.includes(kind)) {

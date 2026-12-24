@@ -518,11 +518,12 @@ test('十二人分项模型沿用规则票向时，评分同步区分警选、�
   const classify = remember(splitClaims(createClassifier(cnn), createSequence(sequence)));
   const rows = [
     ['我投10号。', { vote: [10] }], ['我倾向投10号。', { lean: [10] }],
-    ['警徽票我投10号。', {}], ['我投10号。我撤回投10号的票。', { withdraw: [10] }],
+    ['警徽票，我投10号。', {}], ['我投10号。我撤回投10号的票。', { withdraw: [10] }],
     ['警徽票我撤回投10号的票。', {}], ['假如他解释，我撤回投10号的票。', {}],
     ['2号说：“我撤回投10号的票。”', {}], ['我投10号。我改投9号。', { vote: [9] }],
     ['如果他不解释，我投10号。', { conditional: [10] }],
     ['2号说：“我投10号。”', { reported: [10] }, [[2, 10]]],
+    ['2号说：“我投了10号。”', { reported: [10] }, [[2, 10]]], ['昨天我投了10号。', {}],
   ];
   for (const [text, labels, owners] of rows) {
     const input = [{ seat: 12, text, labels, owners,
@@ -531,6 +532,35 @@ test('十二人分项模型沿用规则票向时，评分同步区分警选、�
     const actual = scoreSpeech(input, 12, classify);
     assert.deepEqual(actual, reference, text);
     assert.equal(actual.metrics.micro.fp + actual.metrics.micro.fn, 0, text);
+  }
+});
+
+test('评分只把警选标志交给事件解析，分类器仍只看到公开话语', () => {
+  const { cnn, sequence } = twelveModels();
+  const model = splitClaims(createClassifier(cnn), createSequence(sequence));
+  const classify = Object.assign(input => {
+    assert.deepEqual(Object.keys(input).sort(), ['lastWord', 'seat', 'text']);
+    return model(input);
+  }, { boardSize: 12, voteSource: model.voteSource });
+  const item = { seat: 12, text: '我投10号。', sheriff: true, labels: {}, annotated: ['vote', 'lean'] };
+  for (const f of [undefined, classify]) {
+    assert.equal(scoreSpeech([item], 12, f).metrics.vote.fp, 0);
+    assert.equal(scoreSpeech([{ ...item, sheriff: false }], 12, f).metrics.vote.fp, 1);
+  }
+  assert.throws(() => scoreSpeech([{ ...item, sheriff: 'false' }], 12, classify), /INVALID_SPEECH_EVALUATION/);
+});
+
+test('规则票意保留本人和转述的历史投票，不据此推算本轮承诺或实投', () => {
+  const { cnn, sequence } = twelveModels();
+  const classify = remember(splitClaims(createClassifier(cnn), createSequence(sequence)));
+  const events = [{ type: 'speech', day: 2, round: 1, seat: 12, text: '2号说：“我投了10号。”昨天我投了9号。' }];
+  const table = readTable({ counts: standardTwelve, selfSeat: 11, day: 2, round: 1, events }, classify);
+  for (const evidence of [table, table.confirmed]) {
+    assert.deepEqual(evidence.statements.filter(s => s.kind === 'pastVote').map(s => [s.actor, s.mode, s.target]),
+      [[2, 'reported', 10], [12, 'direct', 9]]);
+    assert.deepEqual(evidence.announced, {});
+    assert.deepEqual(evidence.tentative, {});
+    assert.deepEqual(evidence.ballots, []);
   }
 });
 
