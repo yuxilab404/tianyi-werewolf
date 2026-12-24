@@ -119,10 +119,14 @@ export function addressAnswer(plan, fields, required, limit) {
     // 没有可公开结果时，明确说明这项限制。它不能代替任何一次获准的查验。
     if (!plan.report) return true;
     const { included, dated } = checkOptions[i % checkSlots];
-    // 省略夜次的短句只能回答对象，不能在审计中冒领某一晚的结果。
-    if (q.checkDay != null && (!dated || !included.some(c => c.day === q.checkDay))) return false;
-    return !q.about || q.about.every(seat => included.some(c => c.seat === seat &&
-      (q.checkDay == null || c.day === q.checkDay)));
+    // 问“昨晚的金水”时，昨晚的查杀和首夜的金水不能拼成答案。
+    if ((q.checkDay != null || q.checkRange === 'dated') && !dated) return false;
+    const wanted = plan.reports.filter(c => (q.checkDay == null || c.day === q.checkDay) &&
+      (!q.about || q.about.includes(c.seat)) &&
+      (!q.checkKind || q.checkKind === 'both' || c.wolf === (q.checkKind === 'wolf')));
+    if (!wanted.length || q.checkKind === 'both' && !wanted.some(c => c.wolf !== wanted[0].wolf)) return false;
+    if (q.about?.some(seat => !wanted.some(c => c.seat === seat && included.includes(c)))) return false;
+    return q.checkRange ? wanted.every(c => included.includes(c)) : wanted.some(c => included.includes(c));
   };
   reply('checks', '查验结果', fields.查验结果 ? null : ['我没有可以公开的查验结果。', '暂无查验可报。'],
     asks('checks').filter(q => checkCovers(q.id, 0)));

@@ -124,7 +124,7 @@ function tabulate(view, events, indices, parsed) {
   const announced = {};
   const tentative = {};
   for (const [seat, s] of votes) (s.tentative ? tentative : announced)[seat] = s.target;
-  return { events, eventIndices: indices, statements, ballots, ...(sheriffBallots.length && { sheriffBallots }),
+  return { counts: view.counts, events, eventIndices: indices, statements, ballots, ...(sheriffBallots.length && { sheriffBallots }),
     claims: parsed.claims, signals,
     announced, tentative, cast: Object.fromEntries(latest) };
 }

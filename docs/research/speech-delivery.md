@@ -34,10 +34,14 @@ node --input-type=module -e "import * as old from '../baseline/core/engine.mjs';
 - 询问某一晚的查验时，保留下来的文字须包括该晚及其结果。明确没有可公开结果的答复另记 `withheld`。报出结果不能解释当时为什么选这个人查验。
 - 观点和改票条件引用同一份依据。裁掉依据时，一并裁掉依赖它的改票条件。
 
+`local-rules-24` 复核两端的原话。决定是否公开身份时，先在同一发言里找到由本人直接说出的对应声明或查杀。假设“我要是说，我是守卫，你会信吗”不能触发对跳。发言人明确否认自己说过某句话时，停用对应的旧主张。原始识别、身份估值和票向预测保持不变。
+
+核对回答时，所问的夜次、席位和阵营须对应同一条已交付的查验。例如问的是“昨晚的金水”，首夜金水加上昨晚查杀仍然记作未答。要求逐夜报验时，短版只列席号和查验结果也记作未答。
+
 在仓库根目录运行下列合成测试，核对两种板型的实际成文和逐题记录。
 
 ~~~sh
-node --test test/assessment-questions.test.mjs test/assessment-answers.test.mjs test/citation-revocations.test.mjs
+node --test test/assessment-questions.test.mjs test/assessment-answers.test.mjs test/citation-revocations.test.mjs test/question-coverage.test.mjs
 ~~~
 
 ## 怎样找出能改变结果的听众

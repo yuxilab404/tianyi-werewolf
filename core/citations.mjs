@@ -94,7 +94,16 @@ function voteCitations(table, revoked) {
     announced: directions(announced, false), tentative: directions(tentative, true), voteRevisions };
 }
 
-export function citationTable(table, counts) {
+// 以原表为上限。每一条肯定表态还要在同一事件中找到由本人直接说出的同一主张。
+// 估计保留上下文中的假设和候选，不能让这些内容触发披露或成为失约依据。
+function confirms(c, s) {
+  return c.personal && c.actor === s.actor && c.kind === s.kind && c.target === s.target &&
+    c.role === s.role && c.mode === (s.mode ?? 'direct') && c.tentative === !!s.tentative &&
+    (topic(s.kind) !== 'vote' || isExile(c) === isExile(s));
+}
+
+export function citationTable(table, counts = table.counts) {
+  const sources = new Map();
   const revisions = [];
   const cast = new Set();
   const reports = new Map();
@@ -109,10 +118,11 @@ export function citationTable(table, counts) {
     if (!reports.has(actor)) reports.set(actor, new Map());
     const checks = reports.get(actor);
     const clauses = citationClauses(event, size);
+    sources.set(index, clauses);
     for (const [at, clause] of clauses.entries()) {
       const recent = previous.get(actor);
       previous.delete(actor);
-      if (!clause.personal) continue;
+      if (!clause.personal && !clause.mention?.denied) continue;
       // 规则层已经处理明确的身份撤销；只同步报验比对范围，退选不撤身份。
       if (clause.scope === 'claim' && clause.mode === 'direct' ||
           clause.kind === 'claim' && clause.mode === 'denied' && clause.role === 'SEER') checks.clear();
@@ -140,18 +150,22 @@ export function citationTable(table, counts) {
       revisions.push({ ...change, index, actor, window, at, clauses });
     }
   }
-  if (!revisions.length) return table;
+  const supported = s => sources.get(s.eventIndex)?.some(c => confirms(c, s));
+  const rejected = new Set((table.statements ?? []).filter(s => s.actor === s.speaker &&
+    (s.mode === 'direct' || s.tentative) &&
+    ['claim', 'checkWolf', 'checkGood', 'vote', 'abstain', 'pastVote', 'suspect', 'trust'].includes(s.kind) &&
+    !supported(s)));
+  if (!revisions.length && !rejected.size) return table;
   // 先匹配撤销范围，再核对同一条原文中的先后。只有原表认可的来源能重新生效。
   function revoked(s) {
+    if (rejected.has(s)) return { index: s.eventIndex };
     const subject = topic(s.kind);
     const last = revisions.findLast(r => r.actor === s.actor && r.index >= s.eventIndex &&
       refers(r, s.target) && (!r.except || r.except !== s.target) && (!r.kind || r.kind === s.kind) &&
       (subject !== 'vote' || r.window === windowKey(s)) && (subject !== 'claim' || !r.role || r.role === s.role) &&
       (r.topic === 'all' || r.topic === subject || subject === 'check' && affectsReports(r)));
     if (!last || s.eventIndex < last.index) return last;
-    const renewed = last.clauses.some((c, i) => i > last.at && c.actor === s.actor && c.kind === s.kind &&
-      c.target === s.target && c.role === s.role && c.mode === (s.mode ?? 'direct') && c.tentative === !!s.tentative &&
-      (subject !== 'vote' || isExile(c)));
+    const renewed = last.clauses.some((c, i) => i > last.at && confirms(c, s));
     if (!renewed) return last;
   }
   const claims = { ...table.claims };
@@ -160,11 +174,13 @@ export function citationTable(table, counts) {
       s.kind === 'claim' && s.role === role && s.mode === 'direct');
     if (source && revoked(source)) delete claims[actor];
   }
-  const votes = table.statements && revisions.some(r => r.window && ['all', 'vote'].includes(r.topic))
+  const votes = table.statements && ([...rejected].some(ownVote) ||
+    revisions.some(r => r.window && ['all', 'vote'].includes(r.topic)))
     ? voteCitations(table, revoked) : table;
   const signals = (table.signals ?? []).filter(s => {
     if (s.kind === 'vote') return votes.announced?.[s.actor] === s.target;
-    return !revoked(s);
+    return supported(s) && !revoked(s);
   });
-  return { ...votes, signals, claims };
+  const statements = votes.statements?.filter(s => !rejected.has(s));
+  return { ...votes, statements, signals, claims };
 }
