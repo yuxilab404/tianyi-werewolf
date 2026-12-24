@@ -40,7 +40,7 @@ function countRound(votes, totals, contract) {
   return resolve({ ...contract, ballots, missed });
 }
 
-// 普通发言和同渠道 PK 自辩可以共用一栏。只有首轮名单齐全且实票并列，才能解释尾部重复席位。
+// 普通发言和同渠道 PK 自辩可以共用一栏。首轮发言齐全且已知 PK 名单才能解释尾部重复席位。
 function speeches(list, pool, tied, sheriff, emit) {
   const first = list.slice(0, pool.length);
   const second = list.slice(pool.length);
@@ -53,6 +53,14 @@ function speeches(list, pool, tied, sheriff, emit) {
   }
 }
 
+// 同一票种、日期和轮次中，每席只有一条记录。弃票与平台未投原因也要逐项相符。
+function restoreVote(rounds, event, conflict) {
+  const votes = rounds[event.round] ??= [];
+  const same = votes.find(v => v.seat === event.seat);
+  if (!same) votes.push(event);
+  else check(same.type === event.type && same.target === event.target && same.outcome === event.outcome, conflict);
+}
+
 // 报名与首日当选结果不会因传徽而重写。节选缺行时只沿用本席此前看到的记录。
 function reconcileElection(rows, { previous, panel, panelWithdrawn = [] }) {
   const row = rows[0];
@@ -62,10 +70,12 @@ function reconcileElection(rows, { previous, panel, panelWithdrawn = [] }) {
   if (row.entrants || previous?.sheriffEntrants) {
     for (const seat of panelWithdrawn) if (!row.withdrawn.includes(seat)) row.withdrawn.push(seat);
   }
-  if (!previous?.sheriffEntrants) return;
+  if (!previous?.sheriffEntrants && !row.sheriffRunoff && !row.sheriffChoices) return;
   const prior = previous.events;
   const winner = prior.find(e => e.type === 'sheriffResult');
-  if (row.entrants) check(sameSet(row.entrants, previous.sheriffEntrants), 'PUBLIC_ELECTION_CONFLICT');
+  if (row.entrants && previous.sheriffEntrants) {
+    check(sameSet(row.entrants, previous.sheriffEntrants), 'PUBLIC_ELECTION_CONFLICT');
+  }
   if (row.elected && winner) {
     check(row.elected.seat === winner.seat &&
       (!row.elected.reason || !winner.reason || row.elected.reason === winner.reason), 'PUBLIC_ELECTION_CONFLICT');
@@ -74,23 +84,47 @@ function reconcileElection(rows, { previous, panel, panelWithdrawn = [] }) {
   for (const e of prior) {
     if (e.type === 'sheriffWithdraw' && !row.withdrawn.includes(e.seat)) row.withdrawn.push(e.seat);
     if (e.type !== 'sheriffVote' && !(e.type === 'missedVote' && e.sheriff)) continue;
-    const votes = row.sheriffVotes[e.round] ??= [];
-    const same = votes.find(v => v.seat === e.seat);
-    if (!same) votes.push(e);
-    else check(same.type === e.type && same.target === e.target && same.outcome === e.outcome, 'PUBLIC_ELECTION_CONFLICT');
+    restoreVote(row.sheriffVotes, e, 'PUBLIC_ELECTION_CONFLICT');
   }
   if (!winner) return;
   if (!row.elected?.reason) row.elected = winner;
   if (row.explosion) row.explosion.election = winner.reason === 'EXPLODE_SWALLOWED';
 }
 
+const exileVote = e => e.type === 'vote' || e.type === 'missedVote' && !e.sheriff;
+
+// 放逐票按日、轮和投票人核对。警选同轮的未投记录另算，名单和候选不产生选票。
+function reconcileExile(row, seen) {
+  for (const e of seen) {
+    if (e.type === 'noExile') {
+      check(!row.noExile || row.noExile === e.reason, 'PUBLIC_EXILE');
+      row.noExile = e.reason;
+    }
+    if (exileVote(e)) restoreVote(row.votes, e, 'PUBLIC_BALLOT_CONFLICT');
+  }
+}
+
 // 列表上的缺席只表示从当前窗口起已离场。只有已见死讯才能恢复原死亡日和技能先后。
-function reconcileDeaths(rows, summary, prior) {
+function reconcileDays(rows, summary, previous) {
+  if (!previous) return;
   for (const row of rows) {
-    const seen = prior.filter(e => e.day === row.day);
+    const seen = previous.events.filter(e => e.day === row.day);
+    // 当轮面板及合法目标已在任务层交叉核对。转入后一窗口时把候选留在原日、原票种。
+    row.exileRunoff = seen.find(e => e.type === 'exileRunoff')?.seats;
+    row.sheriffRunoff = seen.find(e => e.type === 'sheriffRunoff')?.seats;
+    row.sheriffChoices = seen.find(e => e.type === 'sheriffChoices')?.seats;
+    row.holder = seen.find(e => e.type === 'sheriffHolder')?.seat;
+    if (row.day === previous.day) {
+      if (previous.pk) row.exileRunoff ??= previous.pkSeats;
+      if (previous.sheriffPk) row.sheriffRunoff ??= previous.sheriffCandidates;
+      else if (previous.options?.[0]?.actionType === 'SHERIFF_VOTE') {
+        row.sheriffChoices ??= previous.sheriffCandidates;
+      }
+    }
+    reconcileExile(row, seen);
     const deaths = seen.filter(e => e.type === 'death');
     const night = deaths.filter(e => e.cause === 'night').map(e => e.seat);
-    if (night.length) {
+    if (night.length || seen.some(e => e.type === 'peacefulNight')) {
       check(!row.night || sameSet(row.night, night), 'DEATH_CONFLICT');
       row.night ??= night;
     }
@@ -98,6 +132,7 @@ function reconcileDeaths(rows, summary, prior) {
     if (exile) {
       check(!row.exile || row.exile === exile.seat, 'DEATH_CONFLICT');
       row.exile = exile.seat;
+      if (exile.pk) row.pkExile = true;
     }
     const king = deaths.find(e => e.cause === 'selfDestruct');
     if (king) {
@@ -120,12 +155,42 @@ function reconcileDeaths(rows, summary, prior) {
   }
 }
 
+// 明示候选足以核对复投。首投一旦出现，必须算出同一批并列最高者。
+function runoff(first, eligible, maxTied, error, ...declarations) {
+  const known = declarations.filter(Boolean);
+  if (first?.kind === 'pk') known.unshift(first.leaders);
+  if (!known.length) return [];
+  const [seats] = known;
+  check((!first || first.kind === 'pk' || first.kind === 'pending') &&
+    seats.length >= 2 && seats.length <= maxTied && seats.every(s => eligible.includes(s)) &&
+    known.every(list => sameSet(list, seats)), error);
+  return seats;
+}
+
+function checkEligibleWinner(elected, eligible, signupCount) {
+  if (elected.reason === 'PK_TIE') check(signupCount <= twelveSeats.length - 2, 'PUBLIC_ELECTION');
+  check(elected.seat === null ? !elected.reason || ['PK_TIE', 'NO_VALID_VOTES'].includes(elected.reason) :
+    eligible.includes(elected.seat), 'PUBLIC_ELECTION');
+}
+
 function election(row, emit, context) {
   const { entrants, withdrawn, sheriffVotes, sheriffTotals, elected, explosion } = row;
+  if (row.sheriffChoices) {
+    check(!entrants?.includes(context.selfSeat), 'PUBLIC_ELECTION_CONFLICT');
+    emit('campaign', { type: 'sheriffChoices', seats: row.sheriffChoices, sheriff: true, round: 1 });
+  }
   if (!entrants) {
+    const choices = row.sheriffRunoff ?? row.sheriffChoices;
     check(!withdrawn.length && !row.speeches.警上.length && !Object.keys(sheriffVotes).length &&
-      !Object.keys(sheriffTotals).length && !elected, 'PUBLIC_ELECTION');
-    return {};
+      !Object.keys(sheriffTotals).length && (!elected || choices), 'PUBLIC_ELECTION');
+    if (!choices) return {};
+    if (row.sheriffChoices) check(choices.every(s => row.sheriffChoices.includes(s)), 'PUBLIC_ELECTION');
+    if (row.sheriffRunoff) emit('election', { type: 'sheriffRunoff', seats: choices, sheriff: true, round: 2 });
+    if (elected) {
+      checkEligibleWinner(elected, choices, row.sheriffChoices?.length ?? choices.length);
+      emit('winner', { type: 'sheriffResult', seat: elected.seat, ...(elected.reason && { reason: elected.reason }) });
+    }
+    return { sheriffSeat: elected?.seat, sheriffCandidates: choices };
   }
   check(row.day === 1 && new Set(withdrawn).size === withdrawn.length &&
     withdrawn.every(s => entrants.includes(s)), 'PUBLIC_ELECTION');
@@ -133,15 +198,19 @@ function election(row, emit, context) {
   check(campaign || !withdrawn.length && !row.speeches.警上.length && !explosion?.election, 'PUBLIC_ELECTION');
   for (const seat of entrants) emit('signup', { type: 'sheriffJoin', seat });
   const targets = entrants.filter(s => !withdrawn.includes(s));
+  if (row.sheriffChoices) check(sameSet(row.sheriffChoices, targets), 'PUBLIC_ELECTION_CONFLICT');
   const contract = { alive: twelveSeats, sheriffEntrants: entrants, targets };
   const initial = countRound(sheriffVotes[1] ?? [], sheriffTotals[1], contract);
   check(!sheriffVotes[1] && !sheriffTotals[1] || initial.kind !== 'pending', 'PUBLIC_BALLOT_INCOMPLETE');
-  const tied = initial.kind === 'pk' ? initial.leaders : [];
+  const tied = runoff(initial, targets, twelveSeats.length - entrants.length, 'PUBLIC_ELECTION_PK', row.sheriffRunoff);
   if (context.sheriffPk) check(tied.length || initial.kind === 'pending', 'PUBLIC_ELECTION_PK');
   if (explosion?.election) check(!sheriffVotes[2] && (!sheriffVotes[1] || tied.length), 'PUBLIC_ELECTION');
   speeches(row.speeches.警上, entrants, tied, true, emit);
   for (const seat of withdrawn) emit('campaign', { type: 'sheriffWithdraw', seat });
   for (const vote of sheriffVotes[1] ?? []) emit('election', vote);
+  if (tied.length && initial.kind !== 'pk') {
+    emit('election', { type: 'sheriffRunoff', seats: tied, sheriff: true, round: 2 });
+  }
   let result = initial;
   if (sheriffVotes[2] || sheriffTotals[2]) {
     check(tied.length, 'PUBLIC_ELECTION_PK');
@@ -152,6 +221,9 @@ function election(row, emit, context) {
   if (elected) {
     if (elected.reason === 'EXPLODE_SWALLOWED') {
       check(explosion?.election || elected.type === 'sheriffResult', 'PUBLIC_ELECTION');
+    } else if (tied.length && !sheriffVotes[2] || result.kind === 'pending') {
+      check(!explosion?.election, 'PUBLIC_ELECTION');
+      checkEligibleWinner(elected, tied.length ? tied : targets, entrants.length);
     } else {
       const reasons = { allEntered: 'ALL_JOINED', noEntrants: 'ALL_DECLINED', allWithdrew: 'ALL_WITHDRAWN',
         noVotes: 'NO_VALID_VOTES', repeatTie: 'PK_TIE' };
@@ -168,11 +240,12 @@ function dayRound(row, state, emit) {
   const contract = { counts: state.counts, alive: [...state.alive], sheriffSeat: state.sheriffSeat };
   const first = votes[1] && countRound(votes[1], totals[1], { ...contract, targets: contract.alive });
   check(first?.kind !== 'pending', 'PUBLIC_BALLOT_INCOMPLETE');
-  const tied = first?.kind === 'pk' ? first.leaders : [];
-  check((!tie || sameSet(tie, tied)) && (!candidates || sameSet(candidates, tied)), 'PK_CANDIDATES');
+  const tied = runoff(first, contract.alive, contract.alive.length - 1, 'PK_CANDIDATES',
+    row.exileRunoff, tie, candidates);
   check((!totals[1] || first) && (!totals[2] || votes[2]), 'PUBLIC_TALLY');
   speeches(spoken.白天, contract.alive, tied, false, emit);
   for (const vote of votes[1] ?? []) emit('vote', vote);
+  if (tied.length && !first) emit('vote', { type: 'exileRunoff', seats: tied, round: 2 });
   let result = first;
   if (votes[2]) {
     check(tied.length, 'PK_CANDIDATES');
@@ -182,11 +255,14 @@ function dayRound(row, state, emit) {
   }
   if (row.explosion) {
     check(!exile && !noExile && !votes[2] && (!first || first.kind === 'pk'), 'PUBLIC_EXILE');
-    check(!row.explosion.election || (!spoken.白天.length && !first), 'PUBLIC_EXILE');
+    check(!row.explosion.election || (!spoken.白天.length && !first && !tied.length), 'PUBLIC_EXILE');
   }
-  if (exile) check(!noExile && (!result || result.exile === exile), 'PUBLIC_EXILE');
+  // 已进入 PK 的首投只能确定候选。节选没有复投时保留明示结算，不补出复投票型。
+  if (row.pkExile && first) check(first.kind === 'pk', 'PUBLIC_EXILE');
+  if (exile) check(!noExile && (!tied.length || tied.includes(exile)) &&
+    (!result || result.kind === 'pk' || result.exile === exile), 'PUBLIC_EXILE');
   if (noExile) {
-    check(!result || (noExile === 'tie' ? ['allTied', 'repeatTie'].includes(result.kind) :
+    check(!result || result.kind === 'pk' || (noExile === 'tie' ? ['allTied', 'repeatTie'].includes(result.kind) :
       result.kind === 'noVotes'), 'PUBLIC_EXILE');
     emit('out', { type: 'noExile', reason: noExile });
   }
@@ -202,7 +278,8 @@ function deaths(row, state, emit, kind) {
   function eliminate(seat, cause, position = stage) {
     check(state.alive.delete(seat), 'DEATH_CONFLICT');
     batch.push(seat);
-    emit(position, { type: 'death', seat, phase: cause === 'night' ? 'night' : 'day', cause });
+    emit(position, { type: 'death', seat, phase: cause === 'night' ? 'night' : 'day', cause,
+      ...(cause === 'exile' && row.pkExile && { pk: true }) });
   }
   if (explosion) {
     check(!state.king && !row.exile, 'DEATH_CONFLICT');
@@ -225,7 +302,10 @@ function deaths(row, state, emit, kind) {
       if (result.target) eliminate(result.target, 'shot', shot);
     }
   }
-  if (dawn) state.lastNight = batch;
+  if (dawn) {
+    if (!batch.length) emit('dawn', { type: 'peacefulNight' });
+    state.lastNight = batch;
+  }
   for (const entry of row.speeches.白天遗言) {
     if (!batch.includes(entry.seat)) continue;
     check(!explosion && (!dawn || row.day === 1 && !row.explosion?.election) &&
@@ -255,23 +335,59 @@ function rosterExits(rows, summary, context) {
   if (!dead) return [];
   const dated = new Map();
   for (const row of rows) {
-    for (const s of row.night ?? []) dated.set(s, row.day);
-    if (row.exile) dated.set(row.exile, row.day);
-    if (row.explosion) dated.set(row.explosion.seat, row.day).set(row.explosion.target, row.day);
-    if (row.hunter && summary.result?.target) dated.set(summary.result.target, row.day);
+    const dawn = { day: row.day, beforeVote: true };
+    const later = { day: row.day, beforeVote: false };
+    for (const s of row.night ?? []) dated.set(s, dawn);
+    if (row.exile) dated.set(row.exile, later);
+    if (row.explosion) {
+      const when = row.explosion.election ? dawn : later;
+      dated.set(row.explosion.seat, when).set(row.explosion.target, when);
+    }
+    // 猎人的枪杀与触发死亡同批，不能一律按白天放逐后处理。
+    if (row.hunter && summary.result?.target && dated.has(row.hunter)) {
+      dated.set(summary.result.target, dated.get(row.hunter));
+    }
+  }
+  // 警选和夜间技能可能仍列着当夜夜死者。警长定向、普通发言和放逐已经过晨间结算。
+  let lastAlive;
+  function checkTiming(seat, alive, death) {
+    if (!alive || !death) return;
+    // 本席死亡窗口回到已过阶段，沿用行动时序检查的拒绝原因。
+    check(death.day > alive.day || death.day === alive.day && !(alive.afterDawn && death.beforeVote),
+      seat === context.selfSeat ? 'STALE_TASK' : 'DEATH_CONFLICT');
+  }
+  if (previous?.day != null) {
+    const action = previous.options?.[0]?.actionType ?? previous.primary;
+    const afterDawn = action?.startsWith('DAY_') || action === 'SHERIFF_ORDER' ||
+      previous.windowKey?.startsWith('day-');
+    lastAlive = { day: previous.day, afterDawn: Boolean(afterDawn) };
+    for (const seat of previous.alive ?? []) {
+      checkTiming(seat, lastAlive, dated.get(seat));
+    }
   }
   const seen = (previous?.events ?? []).filter(e => e.type === 'rosterExit');
-  check(seen.every(e => dead.includes(e.seat) && !previous.alive.includes(e.seat) &&
-    e.day <= previous.day && (day == null || e.day <= day) &&
-    (!dated.has(e.seat) || dated.get(e.seat) < e.day ||
-      dated.get(e.seat) === e.day && e.phase === 'day')), 'DEATH_CONFLICT');
+  for (const e of seen) {
+    check(dead.includes(e.seat) && !previous.alive.includes(e.seat) &&
+      e.day <= previous.day && (day == null || e.day <= day), 'DEATH_CONFLICT');
+    const death = dated.get(e.seat);
+    checkTiming(e.seat, e.lastAlive, death);
+    if (death) check(death.day < e.day || death.day === e.day &&
+      !e.beforeNight && (!e.beforeVote || death.beforeVote), 'DEATH_CONFLICT');
+  }
   const exits = seen.filter(e => !dated.has(e.seat));
   if (day == null) return exits;
-  const beforeVote = phase === 'night' || !context.pk &&
-    (primary?.startsWith('DAY_') || primary === 'SHERIFF_ORDER');
+  // 首夜遗言虽用夜间标题，已经过当夜结算。白狼王的独立询问与同阶段发言共用时点。
+  const beforeNight = phase === 'night' && /^(GUARD|SEER|WOLF|WITCH)_/.test(primary);
+  // 放逐首投与复投使用同一在场名单。期间若发生自爆则不再进入后续投票窗口。
+  const beforeVote = phase === 'night' || primary === 'SHERIFF_ORDER' ||
+    ['speech', 'defense'].includes(visibleThrough(context)) ||
+    primary?.startsWith('HUNTER_') && dated.get(context.selfSeat)?.beforeVote === true;
   for (const seat of dead) {
     if (!dated.has(seat) && !exits.some(e => e.seat === seat)) {
-      exits.push({ type: 'rosterExit', day, phase, seat, beforeVote });
+      const observed = lastAlive && previous.alive?.includes(seat) ? lastAlive : undefined;
+      checkTiming(seat, observed, { day, beforeVote });
+      exits.push({ type: 'rosterExit', day, phase, seat, beforeVote, ...(beforeNight && { beforeNight: true }),
+        ...(observed && { lastAlive: observed }) });
     }
   }
   return exits;
@@ -295,6 +411,16 @@ function project(row, state, context) {
   if (row.explosion?.election) deaths(row, state, emit, 'explode');
   if (row.night) deaths(row, state, emit, 'night');
   applyExits(state, day, true);
+  // 白天身份栏只证明此时的持徽人，不倒推首日当选人或过去的票权。
+  const holder = row.holder ?? (context.holder && context.day === day ? context.selfSeat : undefined);
+  if (holder !== undefined) {
+    check(state.alive.has(holder) && (state.sheriffSeat === undefined ||
+      state.sheriffSeat === holder), 'SHERIFF_IDENTITY');
+    if (state.sheriffSeat === undefined) {
+      state.sheriffSeat = holder;
+      emit('dawnBadge', { type: 'sheriffHolder', seat: holder });
+    }
+  }
   if (row.direction) {
     check(state.alive.has(state.sheriffSeat), 'PUBLIC_BADGE');
     emit('order', { type: 'sheriffOrder', seat: state.sheriffSeat, direction: row.direction });
@@ -334,10 +460,15 @@ function project(row, state, context) {
 
 export function readTwelvePublic(text, context) {
   const prior = context.previous?.events ?? [];
-  const days = new Set(prior.filter(e => e.type === 'death').map(e => e.day));
-  if (context.panel || context.previous?.sheriffEntrants) days.add(1);
+  const days = new Set(prior.filter(e => ['death', 'noExile', 'peacefulNight', 'exileRunoff', 'sheriffRunoff',
+    'sheriffChoices', 'sheriffHolder']
+    .includes(e.type) || exileVote(e)).map(e => e.day));
+  if (context.previous?.pk || context.previous?.sheriffPk) days.add(context.previous.day);
+  if (context.panel || context.previous?.sheriffEntrants ||
+      context.previous?.options?.[0]?.actionType === 'SHERIFF_VOTE') days.add(1);
+  if (context.holder) days.add(context.day);
   const { rows, summary } = groupPublicRows(text, days);
-  reconcileDeaths(rows, summary, prior);
+  reconcileDays(rows, summary, context.previous);
   reconcileElection(rows, context);
   const state = { counts: context.counts ?? standardTwelve, alive: new Set(twelveSeats),
     badges: prior.filter(e => e.type === 'sheriffBadge'),
@@ -365,5 +496,6 @@ export function readTwelvePublic(text, context) {
       ['speech', 'missedSpeech'].includes(e.type) && !e.lastWord), 'FUTURE_EVENT');
   }
   return { events, ...(sheriffSeat !== undefined && { sheriffSeat }),
-    ...(sheriffEntrants && { sheriffEntrants, sheriffCandidates }), ...(pkSeats && { pkSeats }) };
+    ...(sheriffEntrants && { sheriffEntrants }), ...(sheriffCandidates && { sheriffCandidates }),
+    ...(pkSeats && { pkSeats }) };
 }

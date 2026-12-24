@@ -34,6 +34,7 @@ function constraintsFor(view, events, checks, twelve = false) {
     }
   }
   const deaths = new Map();
+  const absent = new Map();
   const nights = new Map();
   let hunter = null;
   for (const [eventIndex, e] of events.entries()) {
@@ -41,6 +42,12 @@ function constraintsFor(view, events, checks, twelve = false) {
     const { type, seat } = e;
     if (type === 'reveal') {
       constraints.push({ source: type, seat, role: e.role, eventIndex });
+    } else if (twelve && type === 'rosterExit') {
+      checkSeat(seat);
+      if (alive.includes(seat) || !Number.isInteger(e.day) || e.day < 1) throw new Error('出局与可见记录冲突');
+      // 名单只能证明从哪个夜晚起已不在场。当天遗言或缺少时点的旧记录不能排除当夜行动。
+      const firstNight = e.day + Number(e.phase !== 'night' || e.beforeNight !== true);
+      if (!absent.has(seat) || firstNight < absent.get(seat).firstNight) absent.set(seat, { firstNight, eventIndex });
     } else if (type === 'hunterResult') {
       if (e.outcome === 'shot') checkSeat(e.target);
       else if (e.target != null || !['pass', 'timeout', 'circuit', 'error'].includes(e.outcome)) {
@@ -68,6 +75,9 @@ function constraintsFor(view, events, checks, twelve = false) {
     }
   }
   for (const fact of constraints) checkSeat(fact.seat);
+  for (const [seat, row] of absent) {
+    if (deaths.get(seat)?.day >= row.firstNight) throw new Error('出局与可见记录冲突');
+  }
 
   // 枪杀单列。十二人中，守护或解药没有保住的目标，还能证明另一技能位当夜在场。
   const shots = [...deaths.keys()].filter(s => deaths.get(s).cause === 'shot');
@@ -82,11 +92,15 @@ function constraintsFor(view, events, checks, twelve = false) {
     const guarded = twelve && role === 'GUARD' && privateInfo.guards?.some(affected);
     const saved = twelve && role === 'WITCH' && privateInfo.potions?.some(p => p.kind === 'save' && affected(p));
     if (dead.length < 2 && !guarded && !saved) continue;
-    const earlier = [...deaths.keys()].filter(s => deaths.get(s).day < night);
+    const prior = new Map([...deaths].filter(([, e]) => e.day < night));
+    for (const [seat, row] of absent) {
+      if (row.firstNight <= night && !prior.has(seat)) prior.set(seat, row);
+    }
+    const earlier = [...prior.keys()];
     constraints.push({ source: 'nightDeaths', day: night, seats: dead, earlier, publicShot,
       ...(guarded && { requiresAlive: 'WITCH' }), ...(saved && { requiresAlive: 'GUARD' }),
       ...(view.publicHunter === true && { publicHunter: true }),
-      eventIndices: [...dead, ...earlier].map(s => deaths.get(s).eventIndex) });
+      eventIndices: [...dead.map(s => deaths.get(s).eventIndex), ...earlier.map(s => prior.get(s).eventIndex)] });
   }
   return constraints;
 }

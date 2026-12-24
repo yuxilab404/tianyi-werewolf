@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { standardTwelve, twelveSeats } from '../core/board.mjs';
+import { parseTask } from '../adapters/dsh/task.mjs';
+import { opening, turn } from './twelve-task-fixtures.mjs';
 import { decide } from '../core/engine.mjs';
 import { readTable } from '../core/evidence.mjs';
 import { questionsFor } from '../core/questions.mjs';
@@ -171,5 +173,71 @@ test('第一天首投仅排除投票前已由名单确认出局者，缺少一�
     [badge, { ...exit, beforeVote: false }, ...first], [badge, ...first, exit],
     [badge, { ...exit, day: 2 }, ...first], [badge, exit, ...first.slice(0, -1), vote(5, 1, 10)]]) {
     assert.doesNotMatch(ask(events).history[0], /候选/);
+  }
+});
+
+test('警上对跳追问按本人身份限定，守卫不索要查验', () => {
+  const self = { role: 'GUARD', selfSeat: 11 };
+  const hidden = '- 你此前的记录：第1夜你守护了2号。';
+  const history = ['### 公开事件时间线', '- 第1天警长竞选报名：上警4号、11号',
+    '### 第1天警上公开发言原文', '- 第1天警上 4号公开发言原文：“我是守卫。”'].join('\n');
+  const task = turn(self, '第1天警长竞选平票PK发言', { SHERIFF_SPEAK: [] },
+    { hidden, board: '- PK 台候选：4号、11号。', history });
+  const result = decide(parseTask(task, parseTask(opening(self)).brief).view);
+  assert.match(result.audit.plan.fields.追问, /4号.*守护/);
+  assert.doesNotMatch(result.audit.plan.fields.追问, /选验|验人/);
+});
+
+test('核对未投时说明平台确认的原因，不能当作弃票、改票或过早交代', () => {
+  for (const [outcome, label] of [['timeout', '超时'], ['error', '异常'], ['circuit', '熔断']]) {
+    const missed = { type: 'missedVote', day: 1, seat: 12, round: 1, sheriff: false, outcome };
+    const reply = history([missed, elect(5)], '昨天放逐首投你投了谁？');
+    assert.deepEqual(reply.requests[0].ballotEventIndices, []);
+    assert.deepEqual(reply.requests[0].missedEventIndices, [0]);
+    assert.deepEqual(reply.requests[0].missing, []);
+    for (const sentence of reply.history) {
+      assert.ok(sentence.includes('放逐首投') && sentence.includes(label + '未投票'));
+      assert.doesNotMatch(sentence, /5号|弃票|改票|没有可核对/);
+    }
+    const question = '昨天警选首投和复投你各投给谁？为什么改票？';
+    const both = history([vote(6), elect(7), { ...missed, sheriff: true, round: 2 }], question);
+    assert.deepEqual(both.requests[0].ballotEventIndices, [1]);
+    assert.deepEqual(both.requests[0].missedEventIndices, [2]);
+    for (const sentence of both.history) {
+      assert.match(sentence, /警长竞选.*首投.*7号.*复投/);
+      assert.ok(sentence.includes(label + '未投票'));
+      assert.doesNotMatch(sentence, /6号|弃票|改票|没有变化/);
+    }
+    for (const bad of [{ ...missed, private: true }, { ...missed, seat: 11 }, { ...missed, day: 3 }]) {
+      const unknown = history([bad], '昨天放逐首投你投了谁？');
+      assert.match(unknown.history[0], /没有可核对/);
+    }
+    const future = decide(day([{ ...missed, day: 2 }, say('12号，今天放逐首投你投了谁？')]));
+    assert.doesNotMatch(future.action.speech, /未投票/);
+  }
+});
+
+test('竞选 PK 只向本轮还有发言机会的对手追问，保留查杀与争票', () => {
+  const self = { role: 'SEER', selfSeat: 11 };
+  const brief = parseTask(opening(self)).brief;
+  const votes = twelveSeats.filter(s => ![4, 11].includes(s))
+    .map((s, i) => `- 第1天警长竞选 ${s}号投票给${i % 2 ? 11 : 4}号`);
+  const campaign = ['### 公开事件时间线', '- 第1天警长竞选报名：上警4号、11号', ...votes,
+    '### 第1天警上公开发言原文', '- 第1天警上 4号公开发言原文：“争警徽。”',
+    '- 第1天警上 11号公开发言原文：“我也参选。”'];
+  const run = (hit, prior = []) => {
+    const hidden = `- 你此前的记录：第1夜查验${hit}号为狼人。`;
+    const history = [...campaign, ...prior].join('\n');
+    const task = turn(self, '第1天警长竞选平票PK发言', { SHERIFF_SPEAK: [] },
+      { hidden, board: '- PK 台候选：4号、11号。', history });
+    const { action, audit } = decide(parseTask(task, brief).view);
+    assert.match(action.speech, new RegExp(hit + '号是狼'));
+    assert.match(action.speech, /警徽/);
+    return audit.plan.fields.追问;
+  };
+  assert.equal(run(12), undefined);
+  assert.match(run(4), /4号/);
+  for (const line of ['我讲完了。', '系统超时未发言。']) {
+    assert.equal(run(4, [`- 第1天警上 4号公开发言原文：“${line}”`]), undefined);
   }
 });

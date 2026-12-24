@@ -150,6 +150,32 @@ test('本席确认过的守救目标仍然夜死，可排除另一技能位在�
   }
 });
 
+test('名单确认的离场上界约束后续守救同死，不补死因，不倒推同夜或更早', () => {
+  const exit = { type: 'rosterExit', day: 1, phase: 'day', seat: 4, beforeVote: true };
+  const night = { ...exit, day: 2, phase: 'night' };
+  const alive = seats.filter(s => ![4, 5].includes(s));
+  const shell = { alive, role: 'GUARD', privateInfo: { guards: [{ day: 2, seat: 5 }] } };
+  const result = (...prior) => run({ ...shell, events: [...prior, death(5, 2)] });
+  const confirmed = result(death(4, 1, 'exile'));
+  for (const seen of [exit, { ...night, beforeNight: true }]) {
+    const snapshot = result(seen);
+    assert.equal(snapshot.estimates[4].certain.witch, false);
+    assert.equal(snapshot.worlds, confirmed.worlds);
+    const proof = snapshot.constraints.find(c => c.source === 'nightDeaths');
+    assert.deepEqual(proof.earlier, [4]);
+    assert.deepEqual(proof.seats, [5]);
+    assert.deepEqual(proof.eventIndices, [1, 0]);
+    assert.deepEqual(result(seen, seen).estimates, confirmed.estimates);
+    assert.deepEqual(result(seen, death(4, 1)).estimates, confirmed.estimates);
+  }
+  for (const later of [night, { ...exit, day: 2 }, { ...exit, day: 3 }, { ...exit, private: true }]) {
+    assert.equal(result(later).estimates[4].certain.witch, null);
+  }
+  assert.equal(run({ ...shell, events: [exit, { ...night, seat: 5 }] }).constraints
+    .some(c => c.source === 'nightDeaths'), false);
+  assert.throws(() => result({ ...exit, seat: 3 }), /冲突/);
+});
+
 test('同夜未验、私有、未来与重复记录不越过时间边界，冲突和错配板型明确失败', () => {
   const view = { role: 'SEER', phase: 'night', options: [{ actionType: 'SEER_CHECK' }] };
   const hidden = [{ ...reveal(10, 'GUARD'), private: true }, { ...reveal(1, 'WITCH'), day: 4 },

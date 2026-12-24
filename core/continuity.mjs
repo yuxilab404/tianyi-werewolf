@@ -123,7 +123,7 @@ function runoffFromVotes(view, evidence, day) {
   let sheriffSeat;
   if (isTwelve(view.counts)) {
     const badge = evidence.events.findLast((e, i) => evidence.eventIndices[i] < rows[0].eventIndex &&
-      ['sheriffResult', 'sheriffBadge', 'sheriffOrder'].includes(e.type));
+      ['sheriffResult', 'sheriffBadge', 'sheriffOrder', 'sheriffHolder'].includes(e.type));
     sheriffSeat = badge?.type === 'sheriffBadge' ? badge.target : badge?.seat;
     if (sheriffSeat !== null && !alive.includes(sheriffSeat)) return;
   }
@@ -149,6 +149,20 @@ function runoffReason(view, evidence, first, runoff, request) {
   }
 }
 
+// 官方的未投票结果不参与实投、承诺和票权计算，只用于回应当事人被问到的那一轮。
+const missedReasons = new Map([['timeout', '超时'], ['circuit', '熔断'], ['error', '异常']]);
+function voteRecords(view, evidence, source, election) {
+  const records = [...source];
+  for (const [index, e] of evidence.events.entries()) {
+    if (e.type !== 'missedVote' || e.seat !== view.selfSeat || e.sheriff !== election ||
+        ![1, 2].includes(e.round) || !missedReasons.has(e.outcome)) continue;
+    const prior = records.find(b => b.day === e.day && b.round === e.round);
+    if (prior && prior.missed !== e.outcome) throw new Error('同轮未投和投票记录冲突');
+    if (!prior) records.push({ day: e.day, round: e.round, missed: e.outcome, eventIndex: evidence.eventIndices[index] });
+  }
+  return records.sort((a, b) => a.day - b.day || a.round - b.round);
+}
+
 function historyFor(view, plan, ballots, sheriffBallots, checks, evidence) {
   const requests = [];
   const replies = new Map();
@@ -164,7 +178,7 @@ function historyFor(view, plan, ballots, sheriffBallots, checks, evidence) {
       continue;
     }
     const election = ref.ballot === 'sheriff';
-    const source = election ? sheriffBallots : ballots;
+    const source = voteRecords(view, evidence, election ? sheriffBallots : ballots, election);
     const day = ref.day ?? (ref.previous ? (view.round === 2 ? view.day : view.day - 1) :
       source.at(-1)?.day);
     const today = source.filter(b => b.day === day);
@@ -175,15 +189,20 @@ function historyFor(view, plan, ballots, sheriffBallots, checks, evidence) {
     const wantsReason = q.topics.includes('basis') || ref.changed;
     const rows = rounds.map(round => today.find(b => b.round === round));
     const missing = rounds.filter((_, i) => !rows[i]);
-    const selected = rows.filter(Boolean);
+    const selected = rows.filter(b => b && !b.missed);
+    const missed = rows.filter(b => b?.missed);
     const request = { actor: q.actor, eventIndex: q.eventIndex, day: day ?? null, rounds,
+      ...(missed.length && { missedEventIndices: missed.map(b => b.eventIndex) }),
       ...(election && { ballot: 'sheriff' }), ballotEventIndices: selected.map(b => b.eventIndex), missing };
     requests.push(request);
     const when = (day > 0 ? '第' + day + '天' : '本席') + (election ? '警长竞选' : isTwelve(view.counts) ? '放逐' : '');
-    const facts = rows.map((b, index) => b ? when + roundName(b.round) + '我' + cast(b.target) + '。' :
-      when + (rounds[index] ? roundName(rounds[index]) : '') + '没有可核对的投票记录。').join('');
+    const facts = rows.map((b, index) => {
+      const label = when + (rounds[index] ? roundName(rounds[index]) : '');
+      if (!b) return label + '没有可核对的投票记录。';
+      return label + (b.missed ? '系统记录我' + missedReasons.get(b.missed) + '未投票' : '我' + cast(b.target)) + '。';
+    }).join('');
     let reason = '';
-    if (wantsReason && selected.length) {
+    if (wantsReason && selected.length && !missed.length) {
       const correction = !election && checks.find(c => c.day === day && c.status === 'changed');
       const aboutRunoff = ref.round === 2 || ref.both || ref.changed || ref.round == null && runoff;
       if (ref.changed && first && runoff && first.target === runoff.target) {
@@ -192,7 +211,7 @@ function historyFor(view, plan, ballots, sheriffBallots, checks, evidence) {
       if (!reason) reason = correction ? '' : '当时的理由我暂时说不准。';
     }
     const text = facts + reason;
-    const short = missing.length ? text :
+    const short = missing.length || missed.length ? text :
       when + '我' + selected.map(b => roundName(b.round) + (b.target ? b.target + '号' : '弃票')).join('、') + '。' + reason;
     if (!replies.has(text)) replies.set(text, { actors: new Set(), short });
     replies.get(text).actors.add(q.actor);
