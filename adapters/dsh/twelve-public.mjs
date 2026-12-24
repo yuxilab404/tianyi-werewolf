@@ -409,6 +409,17 @@ function applyExits(state, day, beforeVote) {
   }
 }
 
+// 只比较当前死亡链中已知的两席。公报可能省略前文，不能用遗言行数推断轮到谁。
+function earlierLastWord(row, result, { phase, selfSeat }, speaker) {
+  if (phase === 'night' && row.night?.includes(selfSeat)) {
+    // 只有公开询枪的猎人提前。未公开的毒死猎人仍按普通夜死席号排序。
+    if (row.hunter === selfSeat || result?.target === speaker) return false;
+    return speaker === row.hunter || speaker < selfSeat;
+  }
+  // 被枪杀者排在同批最后。白天放逐遗言仍能看到当天更早的首夜遗言。
+  return !(row.exile === selfSeat && result?.seat === selfSeat && result.target === speaker);
+}
+
 function project(row, state, context) {
   const entries = [];
   const { day } = row;
@@ -453,6 +464,9 @@ function project(row, state, context) {
       (!row.night || through >= stages.indexOf('dawn')) &&
       (!row.entrants || through >= 0), 'FUTURE_EVENT');
     for (const { event } of entries) {
+      if (primary === 'LAST_WORD' && event.lastWord && event.phase === context.phase) {
+        check(earlierLastWord(row, state.summary.result, context, event.seat), 'FUTURE_EVENT');
+      }
       if (event.seat !== selfSeat || !['speech', 'missedSpeech'].includes(event.type)) continue;
       const choosing = event.lastWord ? primary === 'LAST_WORD' : event.sheriff ?
         primary === 'SHERIFF_SPEAK' && event.round === (sheriffPk ? 2 : 1) :

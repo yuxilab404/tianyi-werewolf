@@ -82,6 +82,37 @@ test('被猎人开枪带走时追溯开枪起因，白狼王自爆链没有遗�
   assert.equal(end([2, 11]).view.options[0].actionType, 'LAST_WORD');
 });
 
+const lastWords = seat => ['### 第1天白天遗言公开发言原文', `- 第1天 ${seat}号遗言原文：“请大家回看我的判断。”`];
+const finalWords = (person, period, dead, records) => action(person, `第1${period}出局遗言`, { LAST_WORD: [] }, {
+  board: '- 当前发表遗言：11号。' + (period === '夜' ? '\n- 遗言阶段：首夜遗言。' : ''),
+  dead, history: records.join('\n'),
+}).view.events.filter(e => e.lastWord).map(e => e.seat);
+
+test('首夜公开询枪的猎人先遗言，未公开的毒死猎人与其他夜死者按席号升序', () => {
+  const pair = (seat, ...result) => [publicNight + '、' + seat + '号', ...result, ...lastWords(seat)];
+  const pass = ['- 11号猎人选择不开枪', '### 公开事件时间线', reveal];
+  assert.throws(() => finalWords(hunter, '夜', [2, 11], pair(2, ...pass)), /FUTURE_EVENT/);
+  assert.deepEqual(finalWords(hunter, '夜', [2, 11], pair(2)), [2]);
+  assert.throws(() => finalWords(guard, '夜', [11, 12], pair(12)), /FUTURE_EVENT/);
+  assert.deepEqual(finalWords(guard, '夜', [11, 12], pair(12, '- 12号猎人选择不开枪',
+    '### 公开事件时间线', '- 第1天12号公开身份为猎人')), [12]);
+});
+
+test('同批被枪杀者最后遗言，放逐窗口可见首夜遗言，缺少前文不补写', () => {
+  const dawn = [publicNight + '、12号', '- 12号猎人开枪带走2号',
+    '### 公开事件时间线', '- 第1天12号公开身份为猎人'];
+  assert.throws(() => finalWords(guard, '夜', [2, 11, 12], [...dawn, ...lastWords(2)]), /FUTURE_EVENT/);
+  assert.deepEqual(finalWords(guard, '夜', [2, 11, 12], dawn), []);
+  const voted = (person, shooter, target, prior = []) => finalWords(person, '天白天', [1, 2, 11], [
+    '### 公开死亡与放逐时间线', '- 第1天公布死亡：1号', `- 第1天投票放逐：${shooter}号`,
+    `- ${shooter}号猎人开枪带走${target}号`, '### 公开事件时间线', `- 第1天${shooter}号公开身份为猎人`,
+    ...lastWords(1), ...prior,
+  ]);
+  assert.deepEqual(voted(hunter, 11, 2), [1]);
+  assert.throws(() => voted(hunter, 11, 2, lastWords(2)), /FUTURE_EVENT/);
+  assert.deepEqual(voted(guard, 2, 11, lastWords(2)), [1, 2]);
+});
+
 test('任务栏绝对截止允许行内空格，重复和非法值不能降为未知', () => {
   const parse = request => action(guard, '第1夜守卫行动', { GUARD_PASS: [] }, {
     request, personal: '- deadlineEpochMs：2',

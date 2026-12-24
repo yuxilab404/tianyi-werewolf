@@ -24,6 +24,31 @@ const askSave = turn(witch, '第1夜女巫行动', { WITCH_SAVE: [2], WITCH_SKIP
 const askPoison = turn(witch, '第1夜女巫行动', { WITCH_POISON: [3], WITCH_SKIP_POISON: [] },
   { hidden: skip + '\n' + knife });
 
+test('明示毒杀与同夜猎人公开询枪冲突，跨轮补入、开枪、空枪均须核对', () => {
+  const report = (hidden, result, previous) => read(turn(witch, '第1天白天发言', { DAY_SPEAK: [] }, {
+    hidden, dead: result.includes('带走') ? [3, 4] : [3],
+    history: ['### 公开死亡与放逐时间线', '- 第1天公布死亡：3号', result,
+      '### 公开事件时间线', '- 第1天3号公开身份为猎人'].filter(Boolean).join('\n'),
+  }), previous);
+  const prior = read(turn(witch, '第1天警长竞选报名', { SHERIFF_JOIN: [], SHERIFF_DECLINE: [] }, { hidden: poison }));
+  for (const result of ['', '- 3号猎人开枪带走4号', '- 3号猎人选择不开枪', '- 3号猎人超时未开枪']) {
+    assert.throws(() => report(poison, result), /POTION_CONFLICT/);
+    assert.throws(() => report('', result, prior), /POTION_CONFLICT/);
+    assert.equal(report(save.replace('救了2号', '救了3号'), result).privateInfo.potions[0].kind, 'save');
+  }
+});
+
+test('没有公开询枪时保留毒杀记录，其他夜次的猎人结果仍可见', () => {
+  const history = '### 公开死亡与放逐时间线\n- 第1天公布死亡：3号';
+  const first = read(turn(witch, '第1天白天发言', { DAY_SPEAK: [] }, { hidden: poison, history, dead: [3] }));
+  const later = read(turn(witch, '第2天白天发言', { DAY_SPEAK: [] }, {
+    dead: [3, 4], history: [history, '- 第2天公布死亡：4号', '- 4号猎人选择不开枪', '### 公开事件时间线',
+      '- 第2天4号公开身份为猎人'].join('\n'),
+  }), first);
+  assert.deepEqual(later.privateInfo.potions, [{ day: 1, kind: 'poison', seat: 3 }]);
+  assert.equal(later.events.find(e => e.type === 'hunterResult').seat, 4);
+});
+
 test('首夜明示跳过解药，遗言不能改称已救人，即使救人目标与刀口相同', () => {
   const before = read(askPoison);
   assert.throws(() => words(save.replace('2号', '1号'), before), /POTION_CONFLICT|VICTIM/);

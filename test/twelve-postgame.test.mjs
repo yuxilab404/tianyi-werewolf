@@ -208,11 +208,62 @@ test("十二人单席按原窗口重答复盘，重启重投、改题和过期�
   assert.throws(() => send(corrected.replace("核对接话人", "再次检查")), /RETRY_WINDOW/);
 });
 
-test("十二人复盘纠错在写入时被取消，局中行动窗口仍然关闭", t => {
+test("同一席在另一会话收到旧局战报时，拒绝结算并保持新局可行动", t => {
+  const directory = mkdtempSync(join(tmpdir(), "ty-review-id-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const send = (sessionId, text) => playTask({ directory, sessionId, text });
+  send("old", opening(guard));
+  const first = review(1);
+  assert.equal(send("old", first).actionType, "POSTGAME_REVIEW_SPEAK");
+  assert.equal(send("old", first), null);
+  send("new", opening(guard));
+  assert.throws(() => send("new", first), /RESULT_CONFLICT/);
+  assert.throws(() => send("new", review(2)), /RESULT_CONFLICT/);
+  const heading = "## 对局 synthetic 战报稿（上帝视角）";
+  for (const variant of [heading + "  ", "   ##\t对局  synthetic　战报稿（上帝视角）\t"]) {
+    assert.throws(() => send("new", first.replace(heading, variant)), /RESULT_CONFLICT/);
+    assert.throws(() => send("new", mvp(guard).replace(heading, variant)), /RESULT_CONFLICT/);
+  }
+  for (const bad of [heading.replace("synthetic", "two ids"), heading + "\n" + heading + "  "]) {
+    assert.throws(() => send("new", first.replace(heading, bad)), /postgame-field/);
+  }
+  assert.throws(() => send("new", mvp(guard)), /RESULT_CONFLICT/);
+  assert.equal(send("new", turn(guard, "第1夜守卫行动", { GUARD_PASS: [] })).actionType, "GUARD_PASS");
+  assert.equal(send("new", first.replace("对局 synthetic ", "对局 next ")).actionType, "POSTGAME_REVIEW_SPEAK");
+  assert.equal(send("old", review(2)).actionData.nextSpeakerSeat, null);
+
+  // 省略局号时只核对已知事实。另一牌手可以在同一场次有自己的账本。
+  send("partial", opening(guard));
+  assert.equal(send("partial", first.replace(/^## 对局 synthetic .*$/m, "")).actionType, "POSTGAME_REVIEW_SPEAK");
+  send("other", opening(king));
+  assert.equal(send("other", mvp(king)).actionType, "MVP_VOTE");
+});
+
+test("十二人复盘不能让已知出局者复活，两次复盘必须核对同一终局", t => {
+  const directory = mkdtempSync(join(tmpdir(), "ty-review-life-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const send = text => playTask({ directory, sessionId: "end", text });
+  send(opening(guard));
+  const history = [
+    "### 公开事件时间线", "- 第1天警长竞选报名：上警7号、12号",
+    "- 第1天12号白狼王翻牌自爆，带走4号", "- 第1天警长竞选结果：本局无警长(EXPLODE_SWALLOWED)",
+  ].join("\n");
+  // 7 号仅在已出局名单中出现，平台未说明具体死因。
+  send(turn(guard, "第2夜守卫行动", { GUARD_PASS: [] }, { dead: [4, 7, 12], history }));
+  const revive = (text, seat) => text.replace(new RegExp("^([|] " + seat + " [|].*)已出局", "m"), "$1存活");
+  assert.throws(() => send(revive(review(1), 4)), /RESULT_CONFLICT/);
+  assert.throws(() => send(revive(review(1), 7)), /RESULT_CONFLICT/);
+  assert.throws(() => send(revive(review(1), 12)), /RESULT_CONFLICT/);
+  assert.equal(send(review(1)).actionType, "POSTGAME_REVIEW_SPEAK");
+  assert.throws(() => send(revive(review(2), 9)), /RESULT_CONFLICT/);
+  assert.deepEqual(send(review(2)).actionData, { nextSpeakerSeat: null });
+});
+
+for (const firstRound of [1, 2]) test("十二人复盘第" + firstRound + "轮纠错取消后仍核对已确认的事实和顺序", t => {
   const directory = mkdtempSync(join(tmpdir(), "ty-cancel-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const send = (text, options = {}) => playTask({ directory, text, sessionId: "closed", ...options });
-  const first = review(1);
+  const first = review(firstRound);
   const corrected = first.replace("## 输出要求", "## 纠错说明\n上次回复没有被采用，请重写发言。\n## 输出要求");
   send(opening(guard));
   send(first);
@@ -227,5 +278,11 @@ test("十二人复盘纠错在写入时被取消，局中行动窗口仍然关�
   assert.equal(send(first), null);
   assert.equal(send(corrected), null);
   assert.throws(() => send(turn(guard, "第1夜守卫行动", { GUARD_PASS: [] })), /GAME_CLOSED/);
+  if (firstRound === 2) {
+    assert.throws(() => send(review(1)), /STALE_TASK/);
+    return;
+  }
+  assert.throws(() => send(review(2).replace("对局 synthetic ", "对局 next ")), /RESULT_CONFLICT/);
+  assert.throws(() => send(review(2).replace(/^([|] 9 [|].*)已出局/m, "$1存活")), /RESULT_CONFLICT/);
   assert.deepEqual(send(review(2)).actionData, { nextSpeakerSeat: null });
 });

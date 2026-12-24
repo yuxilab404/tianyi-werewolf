@@ -177,7 +177,7 @@ function relay(first) {
   return ['## 此前复盘发言', '~~~json', JSON.stringify(history), '~~~'];
 }
 
-function closing({ votes, alive, reviews }, round) {
+function closing({ votes, alive, reviews }, round, gameId) {
   const first = round === 1;
   const schema = object({
     actionType: { type: 'string', enum: [reviewType] }, speech: { type: 'string', maxLength: 300 },
@@ -198,7 +198,7 @@ function closing({ votes, alive, reviews }, round) {
     ...seats.map(s => `| ${s} | 星${s} | ${titles[deck[s]]} | ${camp(s)}阵营 | ${alive.includes(s) ? '存活' : '已出局'} | ${first ? 0 : s === selfSeat ? 1 : 2} |`),
     '## 候选目标', ...(first ? ['- 同阵营甩锅候选：' + list(allies),
       '- 皇冠候选（仅胜方）：' + list(good), '- 下一位：' + list(peers)] : ['- 下一位：无']),
-    '## 完整上帝视角战报', '# 对局 70001 战报稿（上帝视角）', '- 对局结果：**好人胜利**', '## 三、对局实录',
+    '## 完整上帝视角战报', `# 对局 ${gameId} 战报稿（上帝视角）`, '- 对局结果：**好人胜利**', '## 三、对局实录',
     ...report, ...(first ? [] : relay(reviews[0])),
     '## 输出要求', '- `speech`：本轮发言全文，最多300字', '### JSON Schema',
     '~~~json', JSON.stringify(schema), '~~~',
@@ -216,7 +216,7 @@ function verifyReview(action, round) {
   } else check(shape(data, ['nextSpeakerSeat']) && data.nextSpeakerSeat === null, '赛后收尾有误');
 }
 
-export function* twelveTable(clock = Date.now) {
+export function* twelveTable(clock = Date.now, gameId = 70001) {
   const state = { alive: [...seats], day: 0, history: [], guards: [], votes: [], reviews: [] };
   const openingAction = yield { type: 'task', kind: confirm.actionType, prompt: opening(), deadlineMs: null };
   check(shape(openingAction, ['actionType', 'actionData']) && openingAction.actionType === confirm.actionType &&
@@ -254,7 +254,7 @@ export function* twelveTable(clock = Date.now) {
     yield* daylight(state, ask);
   }
   for (const round of [1, 2]) {
-    const action = yield { type: 'task', kind: reviewType, prompt: closing(state, round), deadlineMs: null };
+    const action = yield { type: 'task', kind: reviewType, prompt: closing(state, round, gameId), deadlineMs: null };
     verifyReview(action, round);
     state.reviews.push(structuredClone(action));
   }
