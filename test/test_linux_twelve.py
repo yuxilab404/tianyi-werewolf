@@ -1,0 +1,158 @@
+"""合成权重只放在临时目录，用真实适配器和两种裁判验证 Linux 探针的选板与账本核验。"""
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts/linux'))
+from probe import GameProbe, ProbeError, model_environment, parse_args, semantic_summary, write_wrapper
+
+
+# 全零模型只用于核对启动、版本及通道，词表和字段来自公开契约。
+FIXTURES = """
+import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { claimRoles, targets } from './core/speech-fields.mjs';
+import { pairFeatures } from './core/pair-weight.mjs';
+const env = {};
+function save(key, model) {
+  const file = join(process.env.HOME, key + '.json');
+  const bytes = JSON.stringify(model);
+  writeFileSync(file, bytes, { mode: 0o600, flag: 'wx' });
+  env['TIANYI_' + key + '_FILE'] = file;
+  env['TIANYI_' + key + '_SHA256'] = createHash('sha256').update(bytes).digest('hex');
+}
+const zeros = n => Buffer.alloc(n * 4).toString('base64');
+for (const boardSize of [8, 12]) {
+  const fields = [...claimRoles(boardSize), ...targets];
+  save(boardSize === 8 ? 'SEMANTIC' : 'TWELVE_CNN', {
+    format: boardSize === 8 ? 'seat-cnn-v1' : 'seat-cnn-v2', boardSize, fields,
+    dim: 8, alphabet: ['守'], threshold: fields.map(k => k === 'VILLAGER' ? 0 : null),
+    embedding: zeros(40), layers: [{ dilation: 1, kernel: zeros(192), bias: zeros(8) }],
+    head: zeros(8 * fields.length), bias: zeros(fields.length),
+  });
+}
+const fields = [...claimRoles(12), ...targets, 'weak_vote'];
+const layer = { word: zeros(256 * 40), left: zeros(256 * 16), right: zeros(256 * 16),
+  hidden: zeros(256 * 64), bias: zeros(256) };
+save('TWELVE_SEQUENCE', {
+  format: 'seat-bilstm-v2', boardSize: 12, fields, threshold: fields.map(k => k === 'trust' ? .5 : null),
+  tokens: ['<me>', '<seat>'], bigrams: [['<me>', '<seat>']], tokenWeights: zeros(160), pairWeights: zeros(48),
+  forward: layer, backward: layer, projection: zeros(96 * 128), projectionBias: zeros(96),
+  head: zeros(fields.length * 96), headBias: zeros(fields.length),
+});
+save('PAIR', { version: 'pair-logit-v2', board: { players: 8, wolves: 2, villagers: 3 }, semantic: true,
+  semanticVersion: 'seat-cnn-v1:' + env.TIANYI_SEMANTIC_SHA256,
+  coefficients: Object.fromEntries(pairFeatures.map(k => [k, 0])) });
+console.log(JSON.stringify(env));
+"""
+
+MATCH = """
+import { join } from 'node:path';
+import { loadPlayer } from './adapters/dsh/local-model.mjs';
+import { playTask } from './adapters/dsh/player.mjs';
+import { table } from './evaluation/table.mjs';
+import { twelveTable } from './evaluation/twelve-table.mjs';
+const player = loadPlayer(process.env);
+const accepted = [];
+for (const match of [table({ role: 'VILLAGER' }), twelveTable()]) {
+  const directory = join(process.env.HOME, 'state-' + accepted.length);
+  let step = match.next();
+  while (!step.done) {
+    step = match.next(playTask({ player, directory, agentId: '90001', sessionId: 'probe', text: step.value.prompt }));
+  }
+  accepted.push(step.value.summary.accepted);
+}
+console.log(JSON.stringify(accepted));
+"""
+
+
+class SemanticProbe(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.env = dict(PATH=str(Path(shutil.which('node')).parent), HOME=str(self.root))
+        if os.name == 'nt':
+            self.env['SystemRoot'] = os.environ['SystemRoot']
+
+    def node(self, source, models=None):
+        return subprocess.run(['node', '--input-type=module', '-'], cwd=ROOT, env=self.env | (models or {}),
+                              input=source, capture_output=True, encoding='utf-8', timeout=45)
+
+    def select(self, config, *flags):
+        with patch.dict(os.environ, config, clear=True):
+            return model_environment(parse_args(['.', '--game', *flags]))
+
+    def test_only_requested_files_are_selected(self):
+        config = json.loads(self.node(FIXTURES).stdout)
+        self.assertEqual(self.select(config), {})
+        self.assertEqual(self.select(config, '--twelve'), {})
+        eight = self.select(config, '--semantic')
+        twelve = self.select(config, '--twelve', '--twelve-semantic')
+        self.assertEqual(len(eight), 2)
+        self.assertEqual(len(twelve), 4)
+        self.assertFalse(eight.keys() & twelve.keys())
+        for key in twelve:
+            with self.subTest(key=key), self.assertRaisesRegex(ProbeError, '^missing local model configuration$'):
+                self.select({**config, key: ''}, '--twelve', '--twelve-semantic')
+            with self.subTest(key=key), self.assertRaisesRegex(ProbeError, '^invalid local model configuration$'):
+                self.select({**config, key: 'malformed'}, '--twelve', '--twelve-semantic')
+        for flags in [('--semantic', '--twelve'), ('--twelve-semantic',), ('--twelve-semantic', '--twelve', '--pairs')]:
+            with self.subTest(flags=flags), patch('sys.stderr', io.StringIO()), self.assertRaises(SystemExit):
+                self.select(config, *flags)
+
+    def test_same_process_pins_each_game_and_rejects_cross_board_hashes(self):
+        config = json.loads(self.node(FIXTURES).stdout)
+        both = self.select(config, '--semantic', '--pairs', '--twelve-semantic')
+        run = self.node(MATCH, both)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        (self.root / 'stderr').touch()
+        for i, count in enumerate(json.loads(run.stdout)):
+            probe = GameProbe(twelve=bool(i))
+            probe.accepted = count
+            env = dict(self.env, TIANYI_STATE_DIR=str(self.root / f'state-{i}'), **both)
+            summary = semantic_summary(probe, env)
+            self.assertTrue(summary['loaded_eight'] and summary['loaded_twelve'] and summary['loaded_pairs'])
+            self.assertEqual(summary['seats'], 12 if i else 8)
+            self.assertEqual(summary['pinned_records'], count)
+            self.assertGreater(summary['estimates'], 0)
+            self.assertEqual('pair_turns' in summary, not i)
+            self.assertNotIn(str(self.root), json.dumps(summary))
+            for key, value in both.items():
+                if not key.endswith('_SHA256'):
+                    continue
+                self.assertNotIn(value, json.dumps(summary))
+                if key.startswith('TIANYI_TWELVE_') == bool(i):
+                    with self.assertRaises(ProbeError):
+                        semantic_summary(probe, env | {key: '0' * 64})
+
+    def test_both_loaders_reject_inactive_model_corruption_at_startup(self):
+        config = json.loads(self.node(FIXTURES).stdout)
+        for key in ('SEMANTIC', 'TWELVE_CNN', 'TWELVE_SEQUENCE'):
+            result = self.node(MATCH, config | {f'TIANYI_{key}_SHA256': '0' * 64})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('INVALID_', result.stderr)
+            self.assertNotIn(str(self.root), result.stderr)
+            self.assertFalse((self.root / 'state-0').exists())
+
+    @unittest.skipUnless(os.name == 'posix', 'Linux shell required')
+    def test_private_wrapper_keeps_quoted_paths_out_of_arguments(self):
+        wrapper = self.root / 'dsh'
+        expected = "a b'$(exit 9)"
+        command = [sys.executable, '-c', "import os;assert os.environ['TIANYI_TWELVE_CNN_FILE']==" + repr(expected)]
+        write_wrapper(wrapper, command, {'TIANYI_TWELVE_CNN_FILE': expected})
+        self.assertEqual(wrapper.stat().st_mode & 0o777, 0o700)
+        child = subprocess.run([wrapper, '--profile', 'acp'], env=self.env, capture_output=True)
+        self.assertEqual((child.returncode, child.stdout, child.stderr), (0, b'', b''))
+        self.assertEqual(next(self.root.glob('argv.*')).read_text().splitlines(), ['--profile', 'acp'])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -5,18 +5,15 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shlex
 import shutil
 import signal
-import resource
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
-
-import psutil
-from websockets.asyncio.server import serve
 
 from game import ACTION_TIMEOUT, AGENT_ID, GameProbe, ProbeError, require, stop_process
 
@@ -30,8 +27,39 @@ CASES = [
 ]
 
 
-def prepare(root, deps, game=False, semantic=False, pairs=False, bundle=None):
+def model_environment(args):
+    names = []
+    if args.semantic:
+        names.append('SEMANTIC')
+    if args.pairs:
+        names.append('PAIR')
+    if args.twelve_semantic:
+        names.extend(('TWELVE_CNN', 'TWELVE_SEQUENCE'))
+    models = {}
+    for name in names:
+        file, digest = f'TIANYI_{name}_FILE', f'TIANYI_{name}_SHA256'
+        path, sha = os.environ.get(file), os.environ.get(digest)
+        require(path and sha, 'missing local model configuration')
+        require(Path(path).is_absolute() and re.fullmatch('[0-9a-f]{64}', sha), 'invalid local model configuration')
+        models[file], models[digest] = path, sha
+    return models
+
+
+def write_wrapper(wrapper, command, models):
+    # 连接器和裁判只拿合成环境。私有路径只在临时目录内交给受断网保护的 DSH。
+    with wrapper.open('x', encoding='utf-8', newline='\n') as script:
+        wrapper.chmod(0o700)
+        script.write('#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/argv.$$"\n')
+        for key, value in models.items():
+            script.write(f'export {key}={shlex.quote(value)}\n')
+        script.write(f'exec {shlex.join(command)} "$@" 2>> "$HOME/stderr"\n')
+
+
+def prepare(root, deps, game, models, bundle=None):
     require(platform.system() == 'Linux' and platform.machine() == 'x86_64', 'Linux x86_64 required')
+    import resource
+
+    build_env = {k: v for k, v in os.environ.items() if not k.startswith('TIANYI_')}
     for name, version in [('@deepseek-ai/dsh', '0.3.0-rc.4'),
                           ('@deepseek-ai/dsh-llm', '0.3.0-rc.4'),
                           ('@clawtopia/clawtopia-connector', '0.1.8')]:
@@ -47,19 +75,19 @@ def prepare(root, deps, game=False, semantic=False, pairs=False, bundle=None):
         # 与正式安装共用解包器，回环中的插件和断网保护都来自待发布的同一份字节。
         sys.path.insert(0, str(REPOSITORY / 'scripts/release'))
         from bundle import read_bundle, unpack
-        sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=REPOSITORY, text=True).strip()
+        sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=REPOSITORY, env=build_env, text=True).strip()
         release = root / 'release'
         unpack(read_bundle(bundle.read_bytes(), sha), release)
         shutil.copytree(release / 'plugin', pkg, dirs_exist_ok=True)
         guard_file = release / 'scripts/linux/guard.py'
     else:
         output = subprocess.check_output(['node', 'scripts/pack.mjs', str(root)], cwd=REPOSITORY,
-                                         text=True, timeout=60)
+                                         text=True, timeout=60, env=build_env)
         lines = output.strip().splitlines()
         require(lines, 'missing package file name')
         tar = (root / lines[-1]).resolve()
         require(tar.parent == root.resolve() and tar.is_file(), 'package file missing in staging directory')
-        subprocess.run(['tar', 'xzf', tar, '--strip-components=1', '-C', pkg], check=True, timeout=60)
+        subprocess.run(['tar', 'xzf', tar, '--strip-components=1', '-C', pkg], env=build_env, check=True, timeout=60)
     shutil.copy(pkg / ('acp.player.yml' if game else 'acp.patch.yml'), profile / 'cordis.patch.yml')
     (root / 'home').mkdir()
     (root / 'work').mkdir()
@@ -74,14 +102,6 @@ def prepare(root, deps, game=False, semantic=False, pairs=False, bundle=None):
     env = dict(PATH=f"{root}:{Path(shutil.which('node')).parent}:/usr/bin:/bin",
                HOME=str(root / 'home'), DSH_HOME=str(root / 'dsh-home'),
                TIANYI_STATE_DIR=str(root / 'state'), TIANYI_AGENT_ID=AGENT_ID, LANG='C.UTF-8')
-    if semantic:
-        for name in ('TIANYI_SEMANTIC_FILE', 'TIANYI_SEMANTIC_SHA256'):
-            require(os.environ.get(name), 'missing semantic model configuration')
-            env[name] = os.environ[name]
-    if pairs:
-        for name in ('TIANYI_PAIR_FILE', 'TIANYI_PAIR_SHA256'):
-            require(os.environ.get(name), 'missing pair model configuration')
-            env[name] = os.environ[name]
     # Disable core dumps for the two intentional SIGSYS controls.
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     guard = [sys.executable, str(guard_file)]
@@ -89,11 +109,7 @@ def prepare(root, deps, game=False, semantic=False, pairs=False, bundle=None):
         result = subprocess.run([*guard, sys.executable, '-c',
                                  f'import socket; socket.socket(socket.{family})'], cwd=root, env=env, timeout=10)
         require(result.returncode == -signal.SIGSYS, 'socket kill control failed')
-    wrapper = root / 'dsh'
-    cmd = shlex.join([*guard, str(deps / '.bin/dsh')])
-    wrapper.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/argv.$$"\n'
-                       f'exec {cmd} "$@" 2>> "$HOME/stderr"\n')
-    wrapper.chmod(0o700)
+    write_wrapper(root / 'dsh', [*guard, str(deps / '.bin/dsh')], models)
     return env
 
 
@@ -144,12 +160,14 @@ async def exchange(ws, timings, cycles, samples, checkpoints, burst):
 
 
 def sample_system(samples):
+    import psutil
     memory = psutil.virtual_memory()
     swap = psutil.swap_memory()
     samples.append((memory.available, swap.used, swap.sin, swap.sout, memory.total, swap.total))
 
 
 async def sample(proc, samples, system_samples=None):
+    import psutil
     try:
         parent = psutil.Process(proc.pid)
     except psutil.NoSuchProcess:
@@ -166,7 +184,9 @@ async def sample(proc, samples, system_samples=None):
         await asyncio.sleep(0.02)
 
 
-async def run(root, deps, env, cycles, burst, game=None):
+async def run(root, deps, env, cycles, burst, game=None, pairs=False):
+    from websockets.asyncio.server import serve
+
     timings, samples, checkpoints = [], [], []
     if game is not None:
         samples = game.rss_samples
@@ -199,7 +219,9 @@ async def run(root, deps, env, cycles, burst, game=None):
                     await ws.wait_closed()
                     return
                 connected.set()
-                await game.exchange(ws, REPOSITORY, env, reconnect if game.replay is not None else None)
+                # 裁判只检查键是否存在，用以选择八人平民场景。
+                table_env = dict(env, TIANYI_PAIR_FILE='enabled') if pairs and not game.twelve else env
+                await game.exchange(ws, REPOSITORY, table_env, reconnect if game.replay is not None else None)
             if not done.done():
                 done.set_result(True)
             await ws.wait_closed()
@@ -292,8 +314,13 @@ def semantic_summary(game, env):
     rows, _, _ = game.local_snapshot(env)
     records = [json.loads(row[2]) for row in rows]
     version = records[0]['versions'].get('semanticVersion') if records else None
-    require(version in {f"{kind}:{env['TIANYI_SEMANTIC_SHA256']}"
-                        for kind in ('seat-cnn-v1', 'seat-ensemble-v1', 'seat-ensemble-v2', 'seat-ensemble-v3')}, 'unexpected semantic model')
+    if game.twelve:
+        expected = 'twelve-split-v1:' + env['TIANYI_TWELVE_CNN_SHA256'] + ':' + env['TIANYI_TWELVE_SEQUENCE_SHA256']
+        require(version == expected, 'unexpected twelve-seat semantic model')
+    else:
+        require(version in {f"{kind}:{env['TIANYI_SEMANTIC_SHA256']}"
+                            for kind in ('seat-cnn-v1', 'seat-ensemble-v1', 'seat-ensemble-v2', 'seat-ensemble-v3')},
+                'unexpected semantic model')
     require(len(records) == game.accepted and all(
         r['versions'].get('semanticVersion') == version for r in records), 'semantic version mismatch')
     audits = [r['audit'] for r in records if r['type'] == 'turn']
@@ -302,9 +329,11 @@ def semantic_summary(game, env):
     # 规则只补充明确的身份声明、退水、弃票和撤票，其余条目都须来自模型。
     supplements = [s for s in statements if 'estimate' not in s]
     require(all(s['kind'] in {'claim', 'withdraw', 'abstain'} for s in supplements), 'unexpected statement source')
-    info = dict(pinned_records=len(rows), audited_turns=len(audits),
+    info = dict(seats=12 if game.twelve else 8, loaded_eight='TIANYI_SEMANTIC_SHA256' in env,
+                loaded_twelve='TIANYI_TWELVE_CNN_SHA256' in env, loaded_pairs='TIANYI_PAIR_SHA256' in env,
+                pinned_records=len(rows), audited_turns=len(audits),
                 estimates=len(statements) - len(supplements), rule_supplements=len(supplements))
-    if 'TIANYI_PAIR_SHA256' in env:
+    if not game.twelve and 'TIANYI_PAIR_SHA256' in env:
         expected = 'pair-logit-v2:' + env['TIANYI_PAIR_SHA256']
         require(all(r['versions'].get('pairVersion') == expected for r in records), 'pair version mismatch')
         require(all(a['pair']['version'] == expected for a in audits), 'pair replay mismatch')
@@ -312,10 +341,13 @@ def semantic_summary(game, env):
         require(applied and all(a['selected']['actionType'] in ('DAY_VOTE', 'DAY_VOTE_ABSTAIN')
                                 and len(a['pair']['logits']) == 28 for a in applied), 'pair weight not used')
         info['pair_turns'] = len(applied)
+    else:
+        require(all('pairVersion' not in r['versions'] for r in records) and
+                all('pair' not in a for a in audits), 'unexpected pair model')
     return info
 
 
-if __name__ == '__main__':
+def parse_args(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument('prefix', type=Path)
     parser.add_argument('--bundle', type=Path, help='verify the staged deployment archive')
@@ -326,31 +358,41 @@ if __name__ == '__main__':
     parser.add_argument('--twelve', action='store_true', help='play the twelve-seat guard scenario with --game')
     parser.add_argument('--reconnect', action='store_true', help='disconnect and replay an accepted game task')
     parser.add_argument('--prep-wait', type=int, default=0, help='seconds between preparation and opening')
-    parser.add_argument('--semantic', action='store_true', help='use the explicitly configured local speech model')
-    parser.add_argument('--pairs', action='store_true', help='check optional pair weights on a villager turn')
-    args = parser.parse_args()
+    parser.add_argument('--semantic', action='store_true', help='load the configured eight-seat speech model')
+    parser.add_argument('--twelve-semantic', action='store_true', help='load the twelve-seat CNN and sequence models')
+    parser.add_argument('--pairs', action='store_true', help='load eight-seat pair weights and check eight-seat votes')
+    args = parser.parse_args(argv)
     if args.twelve and not args.game:
         parser.error('--twelve requires --game')
-    if args.twelve and (args.semantic or args.pairs):
-        parser.error('--semantic and --pairs use eight-seat weights only')
     if args.pairs and not args.semantic:
         parser.error('--pairs requires --semantic')
-    if args.semantic and not args.game:
-        parser.error('--semantic requires --game')
+    if args.semantic or args.twelve_semantic:
+        if not args.game:
+            parser.error('speech models require --game')
+        if args.twelve and not args.twelve_semantic:
+            parser.error('twelve-seat model check requires --twelve-semantic')
+        if not args.twelve and not args.semantic:
+            parser.error('eight-seat model check requires --semantic')
     if args.reconnect and not args.game:
         parser.error('--reconnect requires --game')
     if not 0 <= args.prep_wait <= 60 or (args.prep_wait and not args.reconnect):
         parser.error('--prep-wait requires --reconnect and 0..60 seconds')
     require(1 <= args.cycles <= 250, 'cycles must be between 1 and 250')
+    return args
+
+
+if __name__ == '__main__':
+    args = parse_args()
     deps = args.prefix.resolve() / 'node_modules'
     with tempfile.TemporaryDirectory(prefix='tianyi-') as tmp:
         root = Path(tmp)
         game = GameProbe(reconnect=args.reconnect, prep_wait=args.prep_wait, twelve=args.twelve) if args.game else None
         try:
-            env = prepare(root, deps, args.game, args.semantic, args.pairs, args.bundle)
-            asyncio.run(run(root, deps, env, args.cycles, args.burst, game))
-            if args.semantic:
-                semantic = semantic_summary(game, env)
+            models = model_environment(args)
+            env = prepare(root, deps, args.game, models, args.bundle)
+            asyncio.run(run(root, deps, env, args.cycles, args.burst, game, args.pairs))
+            if models:
+                semantic = semantic_summary(game, env | models)
         except Exception as error:
             if game is not None:
                 print(json.dumps(game.report(error)))
@@ -361,6 +403,6 @@ if __name__ == '__main__':
             raise
         if game is not None:
             report = game.report()
-            if args.semantic:
+            if models:
                 report['semantic'] = semantic
             print(json.dumps(report))

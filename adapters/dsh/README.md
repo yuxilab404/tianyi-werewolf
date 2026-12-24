@@ -24,7 +24,7 @@ npm install --prefix "$prefix" --ignore-scripts --no-audit --no-fund \
 - 第一条默认发 20 条消息，覆盖发言、投票、技能和无关输入。可用 `--cycles 50` 测 200 条，`--burst` 用来复测忙碌队列。
 - 第二条先检查注册信息和独立赛前会话的 `OK`，再用新会话发送开局、当轮任务和赛后接力。每个 DSH 进程都要使用 `--profile acp`。网关逐项核对收件编号和回复路由，裁判独立验收动作。正常测试等待 `typing_stop` 后再发下一条。
 - 第三条在开局确认已被裁判接受后中断连接。再次注册后，在同一会话用新消息编号和路由重投原文。核对 `registrations = 2`、`replay.completed = true`。重投须有一次收件、一次本地调用、零次回复、零次裁判提交，账本记录数不变。回环总收件数 `wire_acks` 比正常回复数 `wire_replies` 多一条。
-- 第四条用同一套官方连接器和 DSH 核验十二人局。裁判让 12 号守卫参与警选、连续四个夜晚和白天、两次复盘。用 `result.ruleCode`、`result.selfSeat`、`result.maxPlayers` 和断线重投记录核对分流与幂等。此命令使用规则基线，`--semantic` 和 `--pairs` 回环仍用于八人模型。
+- 第四条用同一套官方连接器和 DSH 核验十二人局。裁判让 12 号守卫参与警选、连续四个夜晚和白天、两次复盘。用 `result.ruleCode`、`result.selfSeat`、`result.maxPlayers` 和断线重投记录核对分流与幂等。以上四条命令只用规则，忽略外部配置的权重。
 - 核对 `ok`、`prepared`、`result.winner`，以及 `sent = acks = replies = accepted`。赛前检测单独计入 `local_streams`。`timeouts` 和 `unconfirmed` 应为零。`without_deadline` 单列缺少平台截止时间的任务。测试超时保护仅用于发现回环挂起。
 - `timings` 是网关发送到收到回复的耗时。`peak_MiB.combined` 约每 20 ms 统计同一时刻的进程树 RSS，可能重复计算共享页。`system_MiB` 记录整机最低可用内存及交换活动。多局重启和去重见[离线验证](../../evaluation/README.md)。
 
@@ -53,10 +53,20 @@ export TIANYI_TWELVE_CNN_FILE="$PRIVATE/cnn12.json"
 export TIANYI_TWELVE_CNN_SHA256="$CNN_SHA"
 export TIANYI_TWELVE_SEQUENCE_FILE="$PRIVATE/sequence12.json"
 export TIANYI_TWELVE_SEQUENCE_SHA256="$SEQUENCE_SHA"
+"$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game --twelve --twelve-semantic
 node scripts/compare.mjs "$PRIVATE/twelve.sqlite"
 ```
 
 开局后按实际板型绑定版本。十二人选用组合时，`semanticVersion` 记录两份权重摘要。八人环境变量、双狼模型和对应权重单独核验。局间移除上述四项可恢复十二人规则。
+
+两种板型的权重都已配置时，用同一组文件分别核验八人和十二人。八人启用双狼模型时，在以下两条命令中都追加 `--pairs`。
+
+```bash
+"$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game --semantic --twelve-semantic
+"$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game --semantic --twelve-semantic --twelve --reconnect
+```
+
+每次启动同时加载两种模型。探针只把指定模型的路径和摘要写进临时目录中仅本人可执行和读取的 DSH 启动脚本，结束后清理。检查 `semantic.seats` 与当前板型一致，`loaded_eight` 和 `loaded_twelve` 均为真，结合 `pinned_records`、`audited_turns` 核对逐局使用情况。双狼只应在八人局出现 `pair_turns`。用 `peak_MiB.combined` 查看连接器和子进程的采样峰值。公开 CI 用临时生成的合成权重跑这两条路径，部署前还要用实际文件复测。
 
 ## 验证双狼权重
 
