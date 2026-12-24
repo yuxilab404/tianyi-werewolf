@@ -50,6 +50,25 @@ test('自辩时已验狼不在候选里，分开回答怀疑对象和复投建�
   assert.equal(audit.plan.committed, false);
 });
 
+test('复投建议和指定对象的理由各有出处，不能拿另一人的查验算已答', () => {
+  const checks = [{ day: 1, seat: 5, wolf: true }];
+  const run = text => decide({ ...day, role: 'SEER', pk: true, pkSeats: [3, 1], round: 2,
+    events: [{ ...say(1, text), round: 2 }], privateInfo: { checks } });
+  const next = run('3号，你准备投谁？为什么？');
+  assert.match(next.action.speech, /复投.*我和1号.*留下/);
+  const basis = next.audit.delivery.speech.answers.find(a => a.topic === 'basis');
+  assert.equal(basis.field, '判断依据');
+  assert.equal(basis.delivered, true);
+  const named = run('3号，你为什么怀疑1号？');
+  assert.deepEqual(named.audit.plan.questions[0].about, [1]);
+  assert.doesNotMatch(named.action.speech, /回应1号。我第1晚验5号|我怀疑1号/);
+  assert.ok(named.audit.delivery.speech.answers.every(a => a.field !== '查验结果'));
+  const other = run('3号，你为什么怀疑7号？');
+  assert.ok(other.audit.delivery.speech.answers.every(a => !a.delivered));
+  const checked = run('3号，你为什么怀疑5号？');
+  assert.ok(checked.audit.delivery.speech.answers.every(a => a.delivered && a.field === '查验结果'));
+});
+
 test('短限不能只交改票条件而丢失条件所依赖的指认', () => {
   const events = [say(1, '我验3号是狼。')];
   for (const speech of [17, 50, 210]) {

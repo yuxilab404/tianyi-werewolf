@@ -207,6 +207,10 @@ function publicFields(plan, limit) {
         ? [`我建议大家重点看${target}号。`, `看${target}号`]
         : ['建议大家核对票型后再决定。', '请对票'];
     } else if (defense) {
+      if (plan.headToHead && !fields.判断依据 && !plan.checkedWolf) {
+        fields.判断依据 = [`复投只在我和${target}号中选，我想留下。这一票不能证明对方的身份。`,
+          `复投只在我和${target}号中选，我想留下。`];
+      }
       fields.行动计划 = target && target !== self
         ? [`请把我留下，我没有复投权，这轮我建议出${target}号。`, `建议出${target}`]
         : ['请先复查上一轮投我的理由。', '请复查'];
@@ -258,6 +262,8 @@ export function planSpeech(view, chosen, table, checks = [], change, sources = {
   const ballot = intent.goal === 'explain-vote';
   const evidence = ballot ? table : citationTable(table);
   const plan = { actionType, target, ...intent, self: selfSeat, defense: intent.goal === 'defend' };
+  if (plan.defense && target && target !== selfSeat && view.pkSeats?.length === 2 &&
+      [target, selfSeat].every(s => view.pkSeats.includes(s) && alive.includes(s))) plan.headToHead = true;
   if (ballot && change && !change.wasProbe && change.to === target) {
     plan.reconsider = { from: change.from, reason: change.reason };
   }

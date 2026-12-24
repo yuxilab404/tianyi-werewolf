@@ -99,14 +99,18 @@ function topicsFor(body, request, day) {
     }
   }
   if (basis.test(body) && (topics.length || !vote.test(body))) topics.push('basis');
-  if (topics.length) return { topics, timeRef, imperative };
+  if (topics.length) {
+    // 被问的人和被讨论的人是两个槽位。保留谓语后的明确席号，不能用另一席的查验作答。
+    const about = topics.includes('suspicion') ? [...body.matchAll(/(\d+)号/g)].map(m => +m[1]) : [];
+    return { topics, timeRef, imperative, about };
+  }
 }
 
-function include(request, { topics, timeRef, imperative }, start, end) {
+function include(request, { topics, timeRef, imperative, about }, start, end) {
   const prior = request.timeRef;
   // 同日的首投和复投合并核对。切换日期时开新条目，避免把两天的票拼成一次改票。
   if (prior?.day != null && timeRef?.day != null && prior.day !== timeRef.day) {
-    request = { ...request, topics: new Set(), timeRef, span: { start, end } };
+    request = { ...request, topics: new Set(), timeRef, span: { start, end }, about: undefined };
   } else if (prior && timeRef) {
     prior.day ??= timeRef.day;
     prior.changed ||= timeRef.changed;
@@ -114,6 +118,7 @@ function include(request, { topics, timeRef, imperative }, start, end) {
     prior.round = prior.both ? null : prior.round ?? timeRef.round;
   } else if (timeRef) request.timeRef = timeRef;
   if (imperative) request.mode = 'imperative';
+  if (about.length) request.about = [...new Set([...(request.about ?? []), ...about])];
   for (const topic of topics) request.topics.add(topic);
   request.span.end = end;
   return request;
@@ -177,7 +182,8 @@ function question(request, view, ballots) {
   const urgency = topics.includes('ballot') ? 3 : topics.some(t => t === 'plan' || t === 'suspicion') ? 2 : 1;
   const priority = urgency * 2 + Number(addressees.length === 1);
   return { id: 'q-' + eventIndex + '-' + span.start, actor, kind: 'address', eventIndex, span, mode,
-    addressees, topics, topic: topics[0], timeRef, ...(ballot && { ballot }), priority };
+    addressees, topics, topic: topics[0], timeRef, ...(request.about && { about: request.about }),
+    ...(ballot && { ballot }), priority };
 }
 
 export function questionsFor(view, evidence) {

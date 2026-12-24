@@ -61,8 +61,7 @@ export function addressAnswer(plan, fields, required, limit) {
   const note = (q, topic, field) => answers.push({ id: q.id, actor: q.actor, topic, field });
   let suspicion;
   const current = fields.当前判断 ? '当前判断' : '行动计划';
-  const reply = (topic, field, refusal) => {
-    const requests = asks(topic);
+  const reply = (topic, field, refusal, requests = asks(topic)) => {
     if (!requests.length) return;
     if (fields[field] && !refusal) {
       if (!recipients.has(field)) recipients.set(field, new Set());
@@ -82,9 +81,15 @@ export function addressAnswer(plan, fields, required, limit) {
   reply('identity', '身份声明', fields.身份声明 ? null : ['我暂不公开具体身份。', '我暂不亮身份。']);
   reply('checks', '查验结果', fields.查验结果 ? null : ['我没有可以公开的查验结果。', '暂无查验可报。']);
   reply('plan', current);
-  if (asks('suspicion').length) {
-    if (plan.livingHit) reply('suspicion', '查验结果');
-    else {
+  const matches = (q, seat) => !q.about || q.about.length === 1 && q.about[0] === seat;
+  const byCheck = q => plan.livingHit && matches(q, plan.livingHit);
+  const doubts = asks('suspicion');
+  reply('suspicion', '查验结果', null, doubts.filter(byCheck));
+  const opinions = doubts.filter(q => !byCheck(q) && matches(q, plan.target));
+  if (opinions.length) {
+    if (plan.defense && plan.headToHead && !plan.checkedWolf) {
+      reply('suspicion', '判断依据', null, opinions);
+    } else {
       // 票向和身份判断分开批准，同分时不靠轮序点人。
       const compare = plan.lean && plan.stance?.suspicion === plan.target;
       suspicion = compare ? `我更怀疑${plan.target}号。` :
@@ -92,7 +97,7 @@ export function addressAnswer(plan, fields, required, limit) {
           '我还分不出谁最可疑。';
       const variants = options(fields[current]);
       fields[current] = [...variants.map(text => suspicion + text), ...variants];
-      reply('suspicion', current);
+      reply('suspicion', current, null, opinions);
     }
   }
   if (plan.continuity?.history) {
@@ -102,14 +107,16 @@ export function addressAnswer(plan, fields, required, limit) {
       for (const topic of q.topics.filter(t => ['ballot', 'history', 'basis'].includes(t))) note(q, topic, key);
     }
   }
-  const reason = plan.livingHit ? '查验结果' : fields.判断依据 ? '判断依据' :
+  const reason = plan.checkedWolf ? '查验结果' : fields.判断依据 ? '判断依据' :
     plan.rivals || plan.contrary || plan.response?.kind === 'checkWolf' ? '回应质疑' : undefined;
   for (const q of asks('basis')) {
-    if (q.topics.includes('history') || !fields[reason]) continue;
-    note(q, 'basis', reason);
+    const field = q.topics.includes('suspicion') && byCheck(q) ? '查验结果' :
+      matches(q, plan.target) ? reason : undefined;
+    if (q.topics.includes('history') || !fields[field]) continue;
+    note(q, 'basis', field);
     if (!q.topics.some(t => ['suspicion', 'plan', 'identity', 'checks'].includes(t))) {
-      if (!recipients.has(reason)) recipients.set(reason, new Set());
-      recipients.get(reason).add(q.actor);
+      if (!recipients.has(field)) recipients.set(field, new Set());
+      recipients.get(field).add(q.actor);
     }
   }
   const dependsOn = {};
