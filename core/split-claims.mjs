@@ -5,8 +5,10 @@ export function splitClaims(cnn, sequence) {
   if (![cnn, sequence].every(f => typeof f === 'function' && f.boardSize === twelveSeats.length)) {
     throw new Error('INVALID_TWELVE_MODEL');
   }
+  // 票向及修饰标签只来自序列模型。仅当它明确关闭了整组标签时，沿用规则票向。
+  const voteSource = sequence.voteEnabled === false ? 'rules' : 'model';
   return Object.assign(row => [
     ...cnn(row).filter(m => m.kind === 'VILLAGER'),
     ...sequence(row).filter(m => m.kind !== 'VILLAGER'),
-  ], { boardSize: twelveSeats.length });
+  ], { boardSize: twelveSeats.length, voteSource });
 }

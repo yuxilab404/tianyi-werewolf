@@ -48,6 +48,8 @@ node scripts/compare.mjs "$PRIVATE/decisions.sqlite"
 
 十二人按[分项组合](../../docs/research/twelve-speech.md)读取两份 v2 权重。下列四项都未配置时走十二人规则。任何一项缺失、文件不是绝对路径、单文件超过 8 MiB、格式或摘要不匹配，均停止加载。权重保留在受信任的本地目录。
 
+序列模型关闭整组票向标签时，十二人的 `algorithmVersion` 增加 `-rule-votes`，每轮 `audit.evidence.voteSource` 为 `rules`。`semanticVersion` 仍绑定两份文件的摘要。重启前须等本局结束，核验方式见[票向来源](../../docs/adr/0030-twelve-vote-source.md)。
+
 ```bash
 export TIANYI_TWELVE_CNN_FILE="$PRIVATE/cnn12.json"
 export TIANYI_TWELVE_CNN_SHA256="$CNN_SHA"

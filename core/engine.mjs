@@ -204,6 +204,7 @@ function evaluate(input, methods) {
     ...(claimEvidence && { claimEvidence }),
     ...(reportConflicts && { reportConflicts }),
     evidence: { ballots, signals, statements, claims, announced, tentative, cast,
+      ...(table.voteSource && { voteSource: table.voteSource }),
       ...(table.sheriffBallots && { sheriffBallots: table.sheriffBallots }),
       ...(confirmed && { confirmed: { ballots: confirmed.ballots, signals: confirmed.signals, claims: confirmed.claims,
         announced: confirmed.announced, tentative: confirmed.tentative } }) },

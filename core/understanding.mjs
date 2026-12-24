@@ -1,5 +1,5 @@
 // 分类器只接触一段公开发言。模型输出一律作为估计，不能创建平台事实。
-import { isSeatNumber } from './board.mjs';
+import { isSeatNumber, twelveSeats } from './board.mjs';
 import { claimRoles } from './speech-fields.mjs';
 import { exileAnchor, interpret } from './language.mjs';
 import { speechTokens } from './seat-text.mjs';
@@ -146,8 +146,8 @@ export function observations(matches, event, size, acts = []) {
 }
 
 // 规则只补充句式封闭的本人表态：自称或否认身份、退水、弃票和撤票。
-// 规则读出的票向、查验和立场不在此列，避免把它的误读并入估计。
-function explicitActs(events, statements) {
+// 十二席若未启用票向通道，则同时保留原规则的完整票意和修饰，不把它们伪装成模型估计。
+function explicitActs(events, statements, ruleVotes) {
   const acts = new Map();
   let current, cursor;
   for (const { source, ...s } of statements) {
@@ -159,7 +159,8 @@ function explicitActs(events, statements) {
     cursor = at;
     const claim = s.kind === 'claim' && (s.mode === 'direct' || s.mode === 'denied');
     const undo = s.mode === 'direct' && (s.scope === 'claim' || s.scope === 'vote');
-    if (s.ballot || s.actor !== s.speaker || !claim && !undo) continue;
+    const direction = ruleVotes && (s.kind === 'vote' || s.kind === 'pastVote' || s.scope === 'vote');
+    if (!direction && (s.ballot || s.actor !== s.speaker || !claim && !undo)) continue;
     if (!acts.has(current)) acts.set(current, []);
     acts.get(current).push({ ...s, at });
   }
@@ -177,7 +178,8 @@ export function interpretEstimates(events, classify, size, rules = interpret(eve
   verify(classify.boardSize === undefined || classify.boardSize === size);
   const statements = [];
   const claims = {};
-  const explicit = explicitActs(events, rules.statements);
+  const ruleVotes = size === twelveSeats.length && classify.voteSource === 'rules';
+  const explicit = explicitActs(events, rules.statements, ruleVotes);
   for (const [eventIndex, event] of events.entries()) {
     if (event.type !== 'speech') continue;
     const { seat, text, day, round, lastWord = false } = event;
@@ -217,10 +219,10 @@ export function interpretEstimates(events, classify, size, rules = interpret(eve
     }
     applyClaims(claims, seat, acts);
   }
-  return { statements, claims };
+  return { statements, claims, ...(ruleVotes && { voteSource: 'rules' }) };
 }
 
-// 公开举证的依据。规则读出的票向、查验和立场，须有模型在同一段发言里给出相同判断。
+// 已启用模型的票向、查验和立场，须与规则在同一段发言里给出相同判断才可公开引用。
 // 任一方看到新的本人票意而两方不一致时，旧承诺作废，不能据此指称某人改票。
 const checked = new Set(['vote', 'checkGood', 'checkWolf', 'suspect', 'trust']);
 export function corroborate(rules, estimated) {
@@ -252,7 +254,7 @@ export function corroborate(rules, estimated) {
     const entry = at(s.eventIndex);
     const firm = !s.ballot && checked.has(s.kind) && s.actor === s.speaker && (s.mode === 'direct' || s.tentative);
     const support = s.kind === 'vote' && !s.tentative ? committed : agreed;
-    if (!firm || support.has(same(s))) entry.kept.push(s);
+    if (!firm || support.has(same(s)) || s.kind === 'vote' && estimated.voteSource === 'rules') entry.kept.push(s);
     else if (s.kind === 'vote') entry.kept.push(undo(s));
   }
   // 模型一侧的不一致没有可比的先后位置，只用来作废更早发言中的承诺。
