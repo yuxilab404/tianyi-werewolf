@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { eightSeats, standardEight, standardTwelve, twelveSeats } from '../core/board.mjs';
 import { citationTable } from '../core/citations.mjs';
-import { decide } from '../core/engine.mjs';
+import { createDecider, decide, versions } from '../core/engine.mjs';
 import { readTable } from '../core/evidence.mjs';
 import { assessStance } from '../core/stance.mjs';
 import { suspicionBasis } from '../core/suspicion.mjs';
@@ -88,6 +88,31 @@ test('神职被多人施压时亮身份，只有一人质疑时仍隐藏', () =>
     assert.doesNotMatch(decide(state([3, 4])).action.speech, new RegExp(name));
     assert.match(decide(state([3, 4, 5])).action.speech, new RegExp('我是' + name));
   }
+});
+
+test('集火人数不计已撤回的怀疑和票向，重新表态后恢复', () => {
+  const potions = [{ day: 1, seat: 5, kind: 'save' }];
+  const run = (events, decider = decide, extra = {}) => decider(view(events, { role: 'WITCH', privateInfo: { potions }, ...extra }));
+  const both = [say(3, '我怀疑2号。'), say(4, '我怀疑2号。')];
+  const retract = [3, 4].map(s => say(s, '撤回我刚才的怀疑。'));
+  const quiet = [[...both, ...retract], [...both, retract[0]],
+    [say(3, '我投2号。'), say(4, '我投2号。'), say(3, '撤回我刚才的票。'), say(4, '我改投6号。')]];
+  for (const events of quiet) {
+    const { action, audit } = run(events);
+    assert.equal(audit.plan.identity, undefined);
+    assert.doesNotMatch(action.speech, /女巫|解药/);
+  }
+  // 别人的撤回、对其他席位的撤回都不影响，重新表态按新的一次算。
+  for (const events of [[...both, say(5, '撤回我刚才的怀疑。')], [...both, say(3, '撤回对6号的怀疑。')],
+    [...both, ...retract, say(3, '听完一圈，我怀疑2号。'), say(4, '听完一圈，我怀疑2号。')]]) {
+    assert.deepEqual(run(events).audit.plan.pressedBy, [3, 4]);
+  }
+  // 规则听不懂、只有模型听到的怀疑照样算施压，撤回后同样失效。
+  const vague = [say(3, '2号这张牌我不放心。'), say(4, '2号这张牌我不放心。')];
+  const heard = createDecider({ ...versions, semanticVersion: 'fixture', classify: Object.assign(({ text }) =>
+    text.includes('不放心') ? [{ kind: 'suspect', target: 2, score: .9, anchor: [0, 2] }] : [], { boardSize: 8 }) });
+  assert.deepEqual(run(vague, heard).audit.plan.pressedBy, [3, 4]);
+  assert.equal(run([...vague, ...retract], heard).audit.plan.identity, undefined);
 });
 
 test('不请报查杀的人核对自己的查杀', () => {

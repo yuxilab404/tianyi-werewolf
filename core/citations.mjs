@@ -102,7 +102,8 @@ function confirms(c, s) {
     (topic(s.kind) !== 'vote' || isExile(c) === isExile(s));
 }
 
-export function citationTable(table, counts = table.counts) {
+// 逐句核对本人的撤回和自相矛盾的报验。withdrawn 返回使某条表态失效的那次改口，重新表态后不再算失效。
+function trackRevisions(table, counts) {
   const sources = new Map();
   const revisions = [];
   const cast = new Set();
@@ -151,15 +152,8 @@ export function citationTable(table, counts = table.counts) {
       revisions.push({ ...change, index, actor, window, at, clauses });
     }
   }
-  const supported = s => sources.get(s.eventIndex)?.some(c => confirms(c, s));
-  const rejected = new Set((table.statements ?? []).filter(s => s.actor === s.speaker &&
-    (s.mode === 'direct' || s.tentative) &&
-    ['claim', 'checkWolf', 'checkGood', 'vote', 'abstain', 'pastVote', 'suspect', 'trust'].includes(s.kind) &&
-    !supported(s)));
-  if (!revisions.length && !rejected.size) return table;
   // 先匹配撤销范围，再核对同一条原文中的先后。只有原表认可的来源能重新生效。
-  function revoked(s) {
-    if (rejected.has(s)) return { index: s.eventIndex };
+  function withdrawn(s) {
     const subject = topic(s.kind);
     const last = revisions.findLast(r => r.actor === s.actor && r.index >= s.eventIndex &&
       refers(r, s.target) && (!r.except || r.except !== s.target) && (!r.kind || r.kind === s.kind) &&
@@ -169,6 +163,33 @@ export function citationTable(table, counts = table.counts) {
     const renewed = last.clauses.some((c, i) => i > last.at && confirms(c, s));
     if (!renewed) return last;
   }
+  return { sources, revisions, withdrawn };
+}
+
+// 只去掉本人已撤回的矛头，仍保留仅由模型听到的表态。用于判断有没有被集火，不能用于公开举证。
+export function standingPressure(table, counts = table.counts) {
+  const { signals = [], announced = {}, tentative = {}, statements = [] } = table;
+  const { revisions, withdrawn } = trackRevisions(table, counts);
+  if (!revisions.length) return { signals, announced, tentative };
+  // 票向的撤回按轮次核对，汇总后的信号和去向没有轮次，要找回原表态。
+  const active = (actor, target) => {
+    const source = statements.findLast(s => ownVote(s) && s.actor === actor && s.target === target);
+    return !source || !withdrawn(source);
+  };
+  const directions = map => Object.fromEntries(Object.entries(map).filter(([seat, target]) => active(Number(seat), target)));
+  return { announced: directions(announced), tentative: directions(tentative),
+    signals: signals.filter(s => s.kind === 'vote' ? active(s.actor, s.target) : !withdrawn(s)) };
+}
+
+export function citationTable(table, counts = table.counts) {
+  const { sources, revisions, withdrawn } = trackRevisions(table, counts);
+  const supported = s => sources.get(s.eventIndex)?.some(c => confirms(c, s));
+  const rejected = new Set((table.statements ?? []).filter(s => s.actor === s.speaker &&
+    (s.mode === 'direct' || s.tentative) &&
+    ['claim', 'checkWolf', 'checkGood', 'vote', 'abstain', 'pastVote', 'suspect', 'trust'].includes(s.kind) &&
+    !supported(s)));
+  if (!revisions.length && !rejected.size) return table;
+  const revoked = s => rejected.has(s) ? { index: s.eventIndex } : withdrawn(s);
   const claims = { ...table.claims };
   for (const [actor, role] of Object.entries(claims)) {
     const source = table.statements?.findLast(s => s.actor === Number(actor) && s.actor === s.speaker &&

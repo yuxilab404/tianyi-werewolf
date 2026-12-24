@@ -5,6 +5,7 @@ import { isTwelveAction, twelveData } from './twelve-actions.mjs';
 import { readTable } from './evidence.mjs';
 import { forecastVotes } from './forecast.mjs';
 import { pressureOn } from './suspicion.mjs';
+import { standingPressure } from './citations.mjs';
 import { infer, weight } from './worlds.mjs';
 import { evaluateCandidates, rankCandidates, scoreAction, strategy } from './candidates.mjs';
 import { reviewPlan, planSpeech } from './plans.mjs';
@@ -172,7 +173,7 @@ function evaluate(input, methods) {
     supports: (eventIndex, kind, target) => !methods.classify || table.statements.some(s =>
       s.eventIndex === eventIndex && s.actor === s.speaker && s.kind === kind && s.target === target &&
       s.estimate && !s.estimate.withheld && !s.estimate.conflict && !s.estimate.conditional && s.mode === 'uncertain'),
-    pressure: () => pressureOn(view, table),
+    pressure: () => pressureOn(view, standingPressure(table, view.counts)),
     tied: () => methods.rank === rankCandidates && alternatives[1]?.score === selected.score,
   };
   // 推测可参与加权和预测。公开举证只用规则与模型都认可的说法，不能仅据模型命中指称某人跳身份或改票。
