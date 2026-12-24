@@ -59,7 +59,7 @@ export function remember(classify, limit = 128) {
     recent.set(key, result);
     if (recent.size > limit) recent.delete(recent.keys().next().value);
     return structuredClone(result);
-  }, { boardSize: classify.boardSize });
+  }, { boardSize: classify.boardSize, ...(classify.voteSource && { voteSource: classify.voteSource }) });
 }
 
 export function loadClassifier(env, size) {
@@ -109,7 +109,8 @@ function loadTwelve(env) {
   }, 'INVALID_TWELVE_MODEL');
   const classify = remember(splitClaims(load(cnn, a, 'seat-cnn-v2', createClassifier),
     load(sequence, b, 'seat-bilstm-v2', createSequence)));
-  const selected = Object.freeze({ ...twelveVersions, semanticVersion: 'twelve-split-v1:' + a + ':' + b });
+  const selected = Object.freeze({ ...twelveVersions, semanticVersion: 'twelve-split-v1:' + a + ':' + b,
+    ...(classify.voteSource === 'rules' && { algorithmVersion: twelveVersions.algorithmVersion + '-rule-votes' }) });
   return Object.freeze({ versions: selected, decide: createDecider({ ...selected, classify }) });
 }
 

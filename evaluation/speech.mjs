@@ -11,12 +11,15 @@ function valid(ok) {
 
 // 把基线的单段判断投影到与模型相同的评分字段。原话中的转述与当前本人表态分别计分。
 export function ruleLabels(speech, size) {
+  return projectRules(speech, interpret([{ ...speech, type: 'speech', day: 1, round: 1 }], size));
+}
+
+function projectRules(speech, { statements, claims }) {
   const current = new Map();
-  const { statements, claims } = interpret([{ ...speech, type: 'speech', day: 1, round: 1 }], size);
   for (const s of statements) {
     let { target, kind, mode, actor } = s;
     const direct = mode === 'direct' && actor === speech.seat;
-    if (kind === 'claim' || s.scope === 'claim') continue;
+    if (s.ballot || kind === 'claim' || s.scope === 'claim' || s.scope === 'sheriff') continue;
     if (kind === 'vote' || kind === 'pastVote') {
       if (mode === 'reported' && actor && actor !== speech.seat && !s.negated && !s.conditional) kind = 'reported';
       else if (kind === 'pastVote' || actor !== speech.seat) continue;
@@ -43,12 +46,17 @@ export function ruleLabels(speech, size) {
 
 // 与运行端共用冲突、降级和规则补充。未决候选只保留在审计中，不计分。
 function modelLabels(speech, size, classify) {
-  const { statements, claims } = interpretEstimates([{ ...speech, type: 'speech', day: 1, round: 1 }], classify, size);
+  const events = [{ ...speech, type: 'speech', day: 1, round: 1 }];
+  const rules = interpret(events, size);
+  const { statements, claims, voteSource } = interpretEstimates(events, classify, size, rules);
   const labels = claims[speech.seat] ? [{ kind: claims[speech.seat], target: 0 }] : [];
+  if (voteSource === 'rules') {
+    labels.push(...projectRules(speech, rules).filter(label => voteFields.includes(label.kind)));
+  }
   for (const { kind, target, estimate, scope } of statements) {
     if (kind === 'claim' || estimate?.conflict || estimate?.withheld) continue;
     if (estimate) labels.push({ kind: estimate.label, target, owners: (estimate.owners ?? []).map(s => [s, target]) });
-    else if (kind === 'withdraw' && scope === 'vote' && target) labels.push({ kind, target });
+    else if (voteSource !== 'rules' && kind === 'withdraw' && scope === 'vote' && target) labels.push({ kind, target });
   }
   return labels;
 }
