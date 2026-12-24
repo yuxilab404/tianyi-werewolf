@@ -98,7 +98,7 @@ function speech(row, section, line) {
     : { type: 'speech', day: row.day, seat: actor, text });
 }
 
-export function groupPublicRows(text) {
+export function groupPublicRows(text, knownDays = []) {
   const days = new Map();
   const summary = {};
   const get = day => {
@@ -144,5 +144,6 @@ export function groupPublicRows(text) {
       }
     }
   }
+  for (const day of knownDays) get(day);
   return { rows: [...days.values()].sort((a, b) => a.day - b.day), summary };
 }

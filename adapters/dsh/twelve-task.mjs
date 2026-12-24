@@ -51,10 +51,12 @@ function rosterField(board, key) {
   return seats;
 }
 
-function checkIdentity(identity, { primary, role, selfSeat }, publicState) {
+function checkIdentity(identity, { primary, role, selfSeat }, publicState, fullIdentity) {
   const badges = identity.split('\n').filter(l => l === '- 你是当前警长。');
   const kings = identity.split('\n').filter(l => l === '- 你是白狼王，属于狼人阵营。');
-  check(kings.length === Number(role === 'WHITE_WOLF_KING'), 'WRONG_PLAYER');
+  // 随座位表下发的完整身份已经在 readTurn 核对过角色和阵营，短版另有标记。
+  check(role === 'WHITE_WOLF_KING' ? kings.length === 1 || fullIdentity && !kings.length
+    : !kings.length, 'WRONG_PLAYER');
   check(badges.length <= 1, 'SHERIFF_IDENTITY');
   if (badges.length) {
     check(publicState.sheriffSeat === undefined || publicState.sheriffSeat === selfSeat, 'SHERIFF_IDENTITY');
@@ -65,29 +67,62 @@ function checkIdentity(identity, { primary, role, selfSeat }, publicState) {
   }
 }
 
+function checkElection(context, publicState) {
+  const { board, primary, selfSeat, day, alive, sheriffPk, options, window } = context;
+  const { sheriffEntrants, sheriffCandidates, sheriffSeat, events } = publicState;
+  const signing = ['SHERIFF_JOIN', 'SHERIFF_DECLINE'].includes(primary);
+  const voting = primary === 'SHERIFF_VOTE';
+  const speaking = primary === 'SHERIFF_SPEAK';
+  if (!signing && !voting && !speaking && !window?.startsWith('警上')) return;
+  check(day === 1 && sameSet(alive, twelveSeats) && sheriffSeat === undefined, 'SHERIFF_WINDOW');
+  const { panel, panelWithdrawn: withdrawn, priorElection } = context;
+  const entrants = sheriffEntrants ?? panel;
+  if (signing) return check(!entrants, 'SHERIFF_WINDOW');
+  check(!panel || sameSet(panel, entrants), 'SHERIFF_CANDIDATES');
+  check(!entrants || entrants.length >= 2 && entrants.length < alive.length, 'SHERIFF_WINDOW');
+  check(!entrants || withdrawn.every(s => entrants.includes(s)), 'SHERIFF_CANDIDATES');
+  const active = (sheriffCandidates ?? entrants)?.filter(s => !withdrawn.includes(s));
+  // 退水不改变最初的发言队列和警下名单。只剩一人时走完首轮发言，随后直接当选。
+  if (!sheriffPk && !voting) {
+    if (speaking) check(active?.includes(selfSeat), 'SHERIFF_CANDIDATES');
+    return;
+  }
+  const declared = sheriffPk ? rosterField(board, 'PK 台候选') : undefined;
+  const voted = events.some(e => e.type === 'sheriffVote' || e.type === 'missedVote' && e.sheriff);
+  const knownPk = priorElection?.pk ? priorElection.candidates : undefined;
+  const choices = voting ? options[0].targets : declared ?? knownPk ?? (voted ? active : undefined);
+  if (sheriffPk && entrants) check(entrants.length <= alive.length - 2 &&
+    (!active || active.length >= 2), 'SHERIFF_CANDIDATES');
+  if (priorElection?.candidates && choices) {
+    check(priorElection.pk ? sheriffPk && sameSet(choices, priorElection.candidates) :
+      choices.every(s => priorElection.candidates.includes(s)), 'SHERIFF_CANDIDATES');
+  }
+  if (voting) check(!entrants?.includes(selfSeat) && !withdrawn.includes(selfSeat) &&
+    !choices.includes(selfSeat), 'SHERIFF_CANDIDATES');
+  if (speaking) check((choices ?? active)?.includes(selfSeat), 'SHERIFF_CANDIDATES');
+  if (!choices) {
+    // 缺首投又没有给 PK 名单时，仍在竞选的人并不一定都上了 PK 台。
+    delete publicState.sheriffCandidates;
+    return;
+  }
+  if (sheriffPk && entrants) check(choices.length <= alive.length - entrants.length, 'SHERIFF_CANDIDATES');
+  check(choices.length >= 2 && choices.length < alive.length && !choices.some(s => withdrawn.includes(s)) &&
+    (!declared || sameSet(declared, choices)), 'SHERIFF_CANDIDATES');
+  // 首投缺失时只核对 PK 名单是否仍有资格。实票已公开时必须恰好是并列最高者。
+  if (active) check(sheriffPk && !voted ? choices.every(s => active.includes(s)) : sameSet(choices, active),
+    'SHERIFF_CANDIDATES');
+  publicState.sheriffCandidates = choices;
+}
+
 function checkCandidates(context, publicState) {
-  const { board, primary, selfSeat, day, alive, pk, sheriffPk, options } = context;
+  const { board, primary, selfSeat, alive, pk, options } = context;
   const targets = name => options.find(o => o.actionType === name)?.targets;
-  const { sheriffEntrants, sheriffCandidates } = publicState;
   for (const [key, action] of [['可带走目标', 'WOLF_KING_EXPLODE'], ['可开枪目标', 'HUNTER_SHOOT'],
     ['可传徽候选', 'SHERIFF_BADGE'], ['可投候选人', 'SHERIFF_VOTE']]) {
     const seats = rosterField(board, key);
     if (seats) check(sameSet(seats, targets(action)), 'TARGET_MISMATCH');
   }
-  if (primary.startsWith('SHERIFF_') && !['SHERIFF_ORDER', 'SHERIFF_BADGE'].includes(primary)) {
-    check(day === 1 && sameSet(alive, twelveSeats), 'SHERIFF_WINDOW');
-    if (primary === 'SHERIFF_SPEAK') {
-      const seats = rosterField(board, sheriffPk ? 'PK 台候选' : '警上候选人');
-      const known = sheriffPk ? sheriffCandidates : sheriffEntrants;
-      check((seats || known)?.includes(selfSeat) && (!seats || !known || sameSet(seats, known)) &&
-        (!sheriffCandidates || sheriffCandidates.includes(selfSeat)) &&
-        !rosterField(board, '已退水')?.includes(selfSeat), 'SHERIFF_CANDIDATES');
-    }
-    if (primary === 'SHERIFF_VOTE') {
-      check(!sheriffEntrants?.includes(selfSeat) && !targets(primary).includes(selfSeat) &&
-        (!sheriffCandidates || sameSet(sheriffCandidates, targets(primary))), 'SHERIFF_CANDIDATES');
-    }
-  }
+  checkElection(context, publicState);
   const declarations = ['本次只能投票给平票候选', '平票候选', '放逐 PK 台候选']
     .map(key => rosterField(board, key)).filter(Boolean);
   if (!pk) {
@@ -113,8 +148,9 @@ function checkLife({ primary, phase, day, selfSeat, board, alive, options }, eve
   const hunter = primary.startsWith('HUNTER_');
   const words = primary === 'LAST_WORD';
   const badge = primary === 'SHERIFF_BADGE';
-  const swallowed = events.some(e => e.type === 'sheriffResult' && e.day === day && e.reason === 'EXPLODE_SWALLOWED');
-  if (swallowed) check(hunter, words ? 'LAST_WORD_WINDOW' : 'DAY_WINDOW');
+  const exploded = events.some(e => e.day === day && (e.type === 'death' && e.cause === 'selfDestruct' ||
+    e.type === 'sheriffResult' && e.reason === 'EXPLODE_SWALLOWED'));
+  if (exploded) check(hunter, words ? 'LAST_WORD_WINDOW' : 'DAY_WINDOW');
   const reasons = board.split('\n').filter(l => l.startsWith('- 触发原因：'));
   const matchesTrigger = reasons.length === 1 && reasons[0] === '- 触发原因：' + hunterReasons.get(own?.cause);
   const conflict = deaths.filter(d => alive.includes(d.seat));
@@ -150,7 +186,7 @@ function kingStage(board, primary) {
   return one(board, /^- 此刻处于(警上发言|警上PK发言|普通白天发言|放逐PK发言)阶段，可以发动自爆。$/gm, 'KING_WINDOW')[1];
 }
 
-export function readTwelveTurn({ identity, board, hidden, history }, brief, previous, turn) {
+export function readTwelveTurn({ identity, table, board, hidden, history }, brief, previous, turn) {
   const { selfSeat, role, counts } = brief;
   const { options, day, phaseName, phase, limits } = turn;
   const primary = options[0].actionType;
@@ -158,10 +194,15 @@ export function readTwelveTurn({ identity, board, hidden, history }, brief, prev
   const window = kingStage(board, primary);
   const sheriffPk = phaseName.startsWith('天警长竞选') && phaseName.includes('PK') || window === '警上PK发言';
   const pk = phaseName.startsWith('天平票 PK ') || window === '放逐PK发言';
-  const context = { ...turn, selfSeat, role, counts, board, primary, sheriffPk, pk };
+  const panel = rosterField(board, '警上候选人');
+  const panelWithdrawn = rosterField(board, '已退水') ?? [];
+  const priorElection = previous && (previous.sheriffPk || previous.options[0].actionType === 'SHERIFF_VOTE')
+    ? { pk: previous.sheriffPk, candidates: previous.sheriffCandidates } : undefined;
+  const context = { ...turn, selfSeat, role, counts, board, primary, sheriffPk, pk, window,
+    panel, panelWithdrawn, priorElection };
   const publicState = readTwelvePublic(history, { ...context, previous });
   const { events } = publicState;
-  checkIdentity(identity, context, publicState);
+  checkIdentity(identity, context, publicState, table !== undefined);
   const live = checkLife(context, events);
   const pkSeats = checkCandidates(context, publicState);
   const facts = readTwelvePrivate({ identity, hidden }, brief, previous, { ...context, events });
@@ -177,7 +218,6 @@ export function readTwelveTurn({ identity, board, hidden, history }, brief, prev
   };
   if (window) {
     const sheriff = window.startsWith('警上');
-    if (sheriff) check(day === 1 && sameSet(live.alive, twelveSeats), 'SHERIFF_WINDOW');
     const spoken = events.filter(e => ['speech', 'missedSpeech'].includes(e.type) && !e.lastWord &&
       e.day === day && e.sheriff === sheriff && e.round === round);
     view.windowKey = (sheriff ? 'sheriff-' : 'day-') + spoken.length;

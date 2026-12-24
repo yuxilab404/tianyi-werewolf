@@ -150,7 +150,7 @@ export function readContract(phase, boundary, output, alive, counts = standardEi
   return { options, limits };
 }
 
-export function validateAction({ options, limits, counts, selfSeat, role }, action) {
+export function validateAction({ options, limits, counts, selfSeat, role, alive }, action) {
   check(object(action) && sameSet(Object.keys(action), ['actionType', 'actionData', ...Object.keys(limits)]),
     'ACTION_FIELDS');
   const option = options.find(o => o.actionType === action.actionType);
@@ -159,7 +159,9 @@ export function validateAction({ options, limits, counts, selfSeat, role }, acti
   if (twelve) {
     check(option.actionDataSchema && twelveValues(option.actionDataSchema, action.actionData), 'ILLEGAL_PARAMETERS');
     if (Object.hasOwn(action.actionData, 'targetSeat')) {
-      check(option.targets.includes(action.actionData.targetSeat), 'ILLEGAL_TARGET');
+      // 枚举保留平台原文。出局触发技能时还要核对本轮公开死亡修正后的座位表。
+      const { targetSeat } = action.actionData;
+      check(option.targets.includes(targetSeat) && (alive === undefined || alive.includes(targetSeat)), 'ILLEGAL_TARGET');
     }
     if (role !== undefined) check(twelveActor(option.actionType, role, selfSeat, option.targets), 'SKILL_ROLE');
   } else {

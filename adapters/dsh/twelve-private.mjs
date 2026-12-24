@@ -74,7 +74,7 @@ function wolfRound(text, { alive, board, primary, selfSeat }, teammates) {
   return { round, proposals };
 }
 
-function records(text, role, { day, primary, selfSeat, events }) {
+function records(text, role, { day, primary, selfSeat, events }, skips) {
   const rows = text.split('\n').filter(line => line.startsWith('- 你此前的记录：'));
   if (role === 'GUARD' && day !== null) {
     const single = [...text.matchAll(/^- 上一夜(守护目标：|你守护了)([1-9]\d*)号。$/gm)];
@@ -112,6 +112,7 @@ function records(text, role, { day, primary, selfSeat, events }) {
     if (skip && role === 'WITCH') {
       check(night !== day || !primary.startsWith('WITCH_') ||
         skip[1] === '解药' && primary.endsWith('_POISON'), 'POTION_CONFLICT');
+      skips.push({ day: night, kind: skip[1] === '解药' ? 'save' : 'poison' });
       continue;
     }
     const result = role === 'SEER' && scan
@@ -140,36 +141,91 @@ function mergeRecords(prior, current) {
   return [...nights.values()].sort((a, b) => a.day - b.day);
 }
 
-function potions(text, current, { options, day, primary, alive, selfSeat }, previous) {
+// 每种药只有一瓶。只检查是否存在与全部记录相容的用药时间，不补写用药结果。
+function checkPotions({ skips = [], victims = [], states = {}, noSave = [] }, facts) {
+  function range(kind) {
+    const used = facts.find(f => f.kind === kind);
+    let available = states[kind]?.availableThrough ?? 0;
+    const spent = states[kind]?.spentBy ?? Infinity;
+    for (const skip of skips) if (skip.kind === kind) available = Math.max(available, skip.day);
+    if (kind === 'save') {
+      for (const victim of victims) {
+        // 能看到当夜刀口，说明此前尚未用掉解药。
+        available = Math.max(available, victim.day - 1);
+        if (victim.day === used?.day) check(victim.seat === used.seat, 'VICTIM');
+      }
+    }
+    check(available < spent && (!used || used.day > available && used.day <= spent), 'POTION_CONFLICT');
+    return { first: used?.day ?? available + 1, last: used?.day ?? spent };
+  }
+  // 明示跳毒或只能在某一夜用毒时，排除同夜用解药。毒药有多个可行夜次时总能错开。
+  const poison = range('poison');
+  const excluded = new Set([...noSave, ...skips.filter(s => s.kind === 'poison').map(s => s.day)]);
+  if (poison.first === poison.last) excluded.add(poison.first);
+  const save = range('save');
+  while (excluded.has(save.first)) save.first++;
+  check(save.first <= save.last, 'POTION_CONFLICT');
+}
+
+function potions(text, current, skips, { options, day, primary, alive, selfSeat, events }, previous) {
   const facts = mergeRecords(previous?.privateInfo.potions, current);
   const spent = new Set(previous?.privateInfo.spentPotions);
   check(new Set(facts.map(r => r.kind)).size === facts.length, 'POTION_CONFLICT');
   for (const { kind } of facts) spent.add(kind === 'save' ? 'WITCH_SAVE' : 'WITCH_POISON');
+  const proof = structuredClone(previous?.privateInfo.potionProof ?? {});
+  for (const skip of skips) {
+    proof.skips ??= [];
+    if (!proof.skips.some(s => s.day === skip.day && s.kind === skip.kind)) proof.skips.push(skip);
+  }
+  const acting = primary.startsWith('WITCH_');
   const states = text.split('\n').filter(l => l.startsWith('- 你当前的药瓶状态：'));
   if (states.length) {
     const match = /^- 你当前的药瓶状态：解药(可用|已用)；毒药(可用|已用)。$/.exec(states[0]);
     check(states.length === 1 && match, 'POTION_STATE');
-    for (const [name, status] of [['WITCH_SAVE', match[1]], ['WITCH_POISON', match[2]]]) {
+    // 询问技能时当夜尚未结算，遗言和警选时已过当夜。无日期的警徽处置只能追溯本人出局日。
+    const through = acting ? day - 1 : day ?? events.find(e => e.type === 'death' && e.seat === selfSeat)?.day;
+    for (const [kind, status] of [['save', match[1]], ['poison', match[2]]]) {
+      const name = kind === 'save' ? 'WITCH_SAVE' : 'WITCH_POISON';
       if (status === '已用') spent.add(name);
       else check(!spent.has(name), 'POTION_CONFLICT');
+      if (through == null) continue;
+      proof.states ??= {};
+      const state = proof.states[kind] ??= {};
+      if (status === '已用') state.spentBy = Math.min(state.spentBy ?? through, through);
+      else state.availableThrough = Math.max(state.availableThrough ?? 0, through);
     }
   }
-  check(options.every(o => !spent.has(o.actionType)), 'POTION_SPENT');
+  check(options.every(o => !spent.has(o.actionType.replace('WITCH_SKIP_', 'WITCH_'))), 'POTION_SPENT');
   const info = {};
   if (facts.length) info.potions = facts;
   if (spent.size) info.spentPotions = [...spent].sort();
-  if (!primary.startsWith('WITCH_')) return info;
-
-  const afterSave = previous?.day === day && previous.options[0].actionType.endsWith('_SAVE') &&
-    primary.endsWith('_POISON');
-  const prior = afterSave ? previous.privateInfo.victim : null;
-  const victims = [...text.matchAll(/^- 狼刀目标是([1-9]\d*)号。$/gm)];
-  const victim = victims.length ? +victims[0][1] : prior;
-  check(victims.length <= 1 && (!prior || prior === victim) &&
-    (victim === null || alive.includes(victim) && !spent.has('WITCH_SAVE')), 'VICTIM');
-  const save = options.find(o => o.actionType === 'WITCH_SAVE');
-  if (save) check(sameSet(save.targets, [victim]) && (day === 1 || victim !== selfSeat), 'VICTIM');
-  return { ...info, victim };
+  if (acting) {
+    const afterSave = previous?.day === day && previous.options[0].actionType.endsWith('_SAVE') &&
+      primary.endsWith('_POISON');
+    const prior = afterSave ? previous.privateInfo.victim : null;
+    const victims = text.split('\n').filter(line => line.startsWith('- 狼刀目标是'));
+    const victim = victims.length ? Number(/^- 狼刀目标是([1-9]\d*)号。$/.exec(victims[0])?.[1]) : prior;
+    check(victims.length <= 1 && (!prior || prior === victim) &&
+      (victim === null || alive.includes(victim) && !spent.has('WITCH_SAVE')), 'VICTIM');
+    const save = options.find(o => o.actionType === 'WITCH_SAVE');
+    if (save) check(sameSet(save.targets, [victim]) && (day === 1 || victim !== selfSeat), 'VICTIM');
+    // 询毒说明当夜没有救人，但解药可能早已用完。只有当轮实有用药选项才证明此前可用。
+    if (!save) {
+      proof.noSave ??= [];
+      if (!proof.noSave.includes(day)) proof.noSave.push(day);
+    }
+    for (const [action, kind] of [['WITCH_SAVE', 'save'], ['WITCH_POISON', 'poison']]) {
+      if (!options.some(o => o.actionType === action)) continue;
+      proof.states ??= {};
+      const state = proof.states[kind] ??= {};
+      state.availableThrough = Math.max(state.availableThrough ?? 0, day - 1);
+    }
+    if (victim !== null) proof.victims = mergeRecords(proof.victims, [{ day, seat: victim }]);
+    info.victim = victim;
+  }
+  checkPotions(proof, facts);
+  if (Object.keys(proof).length) info.potionProof = proof;
+  return info;
 }
 
 export function readTwelvePrivate(sections, brief, previous, context) {
@@ -194,7 +250,8 @@ export function readTwelvePrivate(sections, brief, previous, context) {
     }
     return { privateInfo: info, round };
   }
-  const current = records(text, role, context);
+  const skips = [];
+  const current = records(text, role, context, skips);
   for (const result of current) {
     check(!context.events.some(e => (e.type === 'death' || e.type === 'rosterExit') &&
       e.day < result.day && e.seat === result.seat), 'DEATH_CONFLICT');
@@ -224,7 +281,7 @@ export function readTwelvePrivate(sections, brief, previous, context) {
       check(context.options.every(o => o.actionType !== 'GUARD_ACT' || !o.targets.includes(last.seat)), 'GUARD_CONFLICT');
     }
   } else if (role === 'WITCH') {
-    Object.assign(info, potions(text, current, context, previous));
+    Object.assign(info, potions(text, current, skips, context, previous));
   }
   return { privateInfo: info, round: 1 };
 }
