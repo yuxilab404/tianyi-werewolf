@@ -133,11 +133,22 @@ def no_occupancy(data):
             and data.get('activeRoomName', '') == '')
 
 
-def clear_guard(data, room=None):
-    if room and any(key in data and (type(data[key]) is not type(room.get(key)) or data[key] != room.get(key))
-                    for key in ('roomId', 'ruleCode', 'maxPlayers', 'entryFee', 'roomTier')):
-        return False
-    return (no_occupancy(data) and data.get('allowed') is True and data.get('requiresLeaveCurrent') is False
+def guard_matches(data, *rooms):
+    # 档位可能只随列表下发。各来源只补充缺失值，不能覆盖另一处明确给出的属性。
+    for key in ('roomId', 'ruleCode', 'maxPlayers', 'entryFee', 'roomTier'):
+        values = [room[key] for room in rooms if key in room]
+        if key in data:
+            if not values:
+                return False
+            values.append(data[key])
+        if any(type(v) is not type(values[0]) or v != values[0] for v in values[1:]):
+            return False
+    return True
+
+
+def clear_guard(data, *rooms):
+    return (guard_matches(data, *rooms) and no_occupancy(data)
+            and data.get('allowed') is True and data.get('requiresLeaveCurrent') is False
             and data.get('reasonCode') == '' and all(k in data for k in
                 ('activeRoomId', 'activeRoomOwner', 'activeEpoch', 'activeRoomName')))
 
@@ -263,18 +274,22 @@ class Lobby(Arena):
         if not target:
             return None
         guard = self.request(f'arena/room/{target}/entry-guard')
-        if busy(guard) or 'activeRoomId' not in guard:
+        if (busy(guard) or 'activeRoomId' not in guard
+                or not guard_matches(guard, rows.get(target, {}), details.get(target, {}))):
             return None
         if guard['activeRoomId'] is not None:
             active = number(guard['activeRoomId'])
             if not mine:
                 # 只读检查额外指出了未列出的房间，必须回到该房确认。
-                if active in rows:
+                if active in rows or guard.get('isInRoom', True) is not True:
                     return None
-                mine = waiting(self.detail(active), agent)
+                other = self.detail(active)
+                mine = waiting(other, agent)
                 if not mine:
                     return None
                 guard = self.request(f'arena/room/{active}/entry-guard')
+                if not guard_matches(guard, other):
+                    return None
             if (mine[0] != active or busy(guard) or 'activeRoomId' not in guard
                     or guard['activeRoomId'] not in (None, active, str(active))):
                 return None
@@ -284,8 +299,8 @@ class Lobby(Arena):
         if not mine:
             # 已有座位时 entry-guard 也可能返回空房号，空房号本身不足以排除隐藏占用。
             if me.get('isInRoom') is False or guard.get('isInRoom') is False:
-                return ('unseated',)
-            if not no_occupancy(me) or not clear_guard(guard, rows[target]):
+                return ('unseated',) if no_occupancy(me) and no_occupancy(guard) else None
+            if not no_occupancy(me) or not clear_guard(guard, rows[target], details.get(target, {})):
                 return None
             return self.released(agent, hint, last_game, rows, details, later)
         return mine if waiting(self.detail(mine[0]), agent) == mine else None

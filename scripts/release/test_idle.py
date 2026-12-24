@@ -492,6 +492,68 @@ class IdleTest(unittest.TestCase):
         self.details.clear()
         self.assertFalse(self.player.idle())
 
+    def test_explicit_absence_requires_consistent_occupancy_on_both_responses(self):
+        self.write_log(READY)
+        self.details[12] = room(players=[], currentPlayers=0)
+        empty = dict(activeEpoch='', activeRoomName='', activeRoomOwner=False)
+        for flag in (self.me, self.guard):
+            with patch.dict(flag, isInRoom=False):
+                self.assertEqual(self.player.idle().location, ('unseated',))
+                with patch.dict(self.me, empty), patch.dict(self.guard, empty):
+                    self.assertEqual(self.player.idle().location, ('unseated',))
+                for data in (self.me, self.guard):
+                    for change in (dict(activeEpoch='1'), dict(activeRoomName='busy'), dict(activeRoomOwner=True),
+                                   dict(activeRoomId=12), dict(isInRoom=True), dict(matching=True), dict(gameId=123)):
+                        with self.subTest(flag_on_me=flag is self.me, conflict_on_me=data is self.me, change=change):
+                            with patch.dict(data, change):
+                                self.assertIsNone(self.player.idle())
+
+    def test_guard_must_correspond_to_requested_room_even_with_explicit_absence(self):
+        self.write_log(READY)
+        for seated in (False, True):
+            self.details[12] = room() if seated else room(players=[], currentPlayers=0)
+            with patch.dict(self.me, isInRoom=seated):
+                with patch.dict(self.guard, roomId=12, ruleCode=RULE, maxPlayers=8):
+                    self.assertIsNotNone(self.player.idle())
+                for change in (dict(roomId=34), dict(ruleCode=TWELVE), dict(maxPlayers=12)):
+                    with self.subTest(seated=seated, change=change), patch.dict(self.guard, change):
+                        self.assertIsNone(self.player.idle())
+
+    def test_list_can_supply_tier_omitted_from_detail_but_must_not_conflict(self):
+        self.write_log(READY)
+        self.details[12].update(roomTier='BEGINNER', entryFee=70)
+        self.guard.update(roomId=12, roomTier='BEGINNER', entryFee=70)
+
+        def get(path):
+            data = self.get(path)
+            if path == 'arena/room/12':
+                del data['roomTier']
+            return data
+
+        self.client.return_value = get
+        self.assertEqual(self.player.idle().location[:2], (12, 1))
+        with patch.dict(self.guard, roomTier='OTHER'):
+            self.assertIsNone(self.player.idle())
+        # 即使详情与入场检查相同，也不能覆盖列表里的不同费用或档位。
+        self.client.return_value = lambda path: (
+            dict(self.get(path), entryFee=80) if path == 'arena/room/12' else self.get(path))
+        with patch.dict(self.guard, entryFee=80):
+            self.assertIsNone(self.player.idle())
+
+    def test_hidden_room_recheck_keeps_first_guard_occupancy_signal(self):
+        self.write_log(READY)
+        self.details[12] = room(players=[], currentPlayers=0)
+        self.details[34] = room(roomId=34, visibility='PRIVATE')
+        first = dict(self.guard, activeRoomId=34)
+        self.client.return_value = lambda path: first if path == 'arena/room/12/entry-guard' else self.get(path)
+        for data in (self.me, first, self.guard):
+            with patch.dict(data, isInRoom=False):
+                self.assertIsNone(self.player.idle())
+        first.update(isInRoom=True, activeRoomOwner=True, activeRoomName='busy', activeEpoch='1')
+        self.assertEqual(self.player.idle().location[:2], (34, 1))
+        with patch.dict(self.guard, roomId=12):
+            self.assertIsNone(self.player.idle())
+
     def test_unlisted_seat_and_missing_occupancy_signal(self):
         self.write_log(READY)
         self.details[12] = room(players=[], currentPlayers=0)
