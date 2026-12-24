@@ -4,6 +4,7 @@ import { postgame } from "../adapters/dsh/postgame.mjs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { playTask } from "../adapters/dsh/player.mjs";
 import { opening, turn } from "../evaluation/tasks.mjs";
 import { play } from "../evaluation/referee.mjs";
@@ -306,6 +307,32 @@ test("最后一席首次复盘也能收尾，照常投锅和皇冠，重投不�
     { blameTargetSeat: null, mvpTargetSeat: 1, nextSpeakerSeat: 3 });
   assert.throws(() => postgame(end.replace("本轮必须收尾", "本轮还不能收尾")), /postgame-/);
   assert.throws(() => postgame(optional.replace("本轮可以收尾", "本轮必须收尾")), /postgame-relay/);
+});
+
+test("无合法下一位时直接收尾，接力规则、候选和空值类型必须一致", t => {
+  const directory = mkdtempSync(join(tmpdir(), "ty-direct-end-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const direct = "没有合法的下一位，本轮直接收尾。";
+  const task = review({ end: true }).replace("本轮必须收尾。", direct);
+  const send = text => playTask({ directory, text, sessionId: "direct", agentId: "90001" });
+  send(opening(play({ selfSeat: 1, role: "VILLAGER" }).next().value));
+  assert.deepEqual(send(task).actionData, { blameTargetSeat: 2, mvpTargetSeat: 3, nextSpeakerSeat: null });
+  assert.equal(send(task), null);
+  const second = review({ round: 2, end: true }).replace("本轮必须收尾。", direct);
+  assert.deepEqual(postgame(second).action.actionData, { nextSpeakerSeat: null });
+  const db = new DatabaseSync(join(directory, "decisions.sqlite"), { readOnly: true });
+  try {
+    const rows = db.prepare("SELECT data FROM decisions ORDER BY id").all().map(row => JSON.parse(row.data));
+    assert.deepEqual(rows.map(row => row.type), ["brief", "settlement"]);
+    assert.equal(rows[1].gameId, "demo");
+    assert.equal(rows[1].audit.roles[1], "VILLAGER");
+  } finally {
+    db.close();
+  }
+  assert.throws(() => postgame(review().replace("本轮还不能收尾。", direct)), /postgame-relay/);
+  assert.throws(() => postgame(task.replace('"nextSpeakerSeat":{"type":"null"}',
+    '"nextSpeakerSeat":{"type":"integer","enum":[3]}')), /postgame-null/);
+  assert.throws(() => postgame(task.replace(direct, direct + "本轮还不能收尾。")), /postgame-field/);
 });
 
 test("拒绝不明任务、身份、候选、轮次、长度、Schema 或接力规则冲突", () => {

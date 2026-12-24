@@ -456,9 +456,9 @@ function review(text, brief) {
     ? ["blameTargetSeat", "mvpTargetSeat", "nextSpeakerSeat"] : ["nextSpeakerSeat"]);
   const relay = split(intro, /^### 接力规则$/m)[1];
   const next = one(list, /^- 下一位：(.+)$/gm)[1];
-  const mode = one(relay, /本轮(还不能|必须|只能|可以)收尾/g)[1];
+  const mode = one(relay, /本轮(还不能|必须|只能|直接|可以)收尾/g)[1];
   const canEnd = mode !== "还不能";
-  const mustEnd = mode === "必须" || mode === "只能";
+  const mustEnd = canEnd && mode !== "可以";
   check(!mustEnd || next === "无", "postgame-relay");
   // 最后一席第一次发言时也可能已经轮遍全桌。能否收尾由本轮接力规则和候选契约决定。
   const options = targets(ctx, next, spec.nextSpeakerSeat, p => p !== ctx.me && p.used < 2, canEnd);
