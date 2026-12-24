@@ -47,6 +47,20 @@ for (const [title, counts] of [['八人', standardEight], ['十二人', standard
   });
 }
 
+test('同段撤回后重新报验，问及原说法只承认最后获准的版本', () => {
+  for (const counts of [standardEight, standardTwelve]) {
+    const change = talk(5, '我验7号是狼。我撤回对7号的查杀。我验7号是好人。');
+    for (const prompt of ['你怎么看5号？', '你怎么看5号报7号金水？']) {
+      const result = decide(state([change, ask(prompt)], {}, counts));
+      assert.match(result.action.speech, /5号报7号金水/);
+      assert.doesNotMatch(result.action.speech, /5号报7号查杀/);
+      assert.equal(answer(result)[0].delivered, true);
+    }
+    const old = decide(state([change, query], {}, counts));
+    assert.equal(answer(old)[0].delivered, false);
+  }
+});
+
 test('未获准公开任何查验时可以明确拒答，但不算披露了某夜或某人的结果', () => {
   for (const counts of [standardEight, standardTwelve]) {
     for (const role of ['WITCH', 'VILLAGER', 'SEER']) {

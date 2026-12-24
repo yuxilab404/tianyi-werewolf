@@ -14,9 +14,25 @@ const check = kind => kind === 'checkGood' || kind === 'checkWolf';
 const topic = kind => check(kind) ? 'check' : kind === 'abstain' ? 'vote' :
   kind === 'suspect' || kind === 'trust' ? 'stance' : kind;
 
+// 未分类分句里的第一个数字可能是夜次、票轮或数量。席号已经由原解析器按板型归一化。
+// 只认有席号标志或动作明确指向的宾语。没说清对象时停用该人的相关依据。
+function objects(body) {
+  const seats = new Set();
+  for (const item of body.matchAll(/[1-9]\d*/g)) {
+    const before = body.slice(0, item.index);
+    const after = body.slice(item.index + item[0].length);
+    if (after.startsWith('号') || !/^[晚夜天日轮次张人]/.test(after) &&
+        /(?:对|给|验|查|投|出|查杀|金水|怀疑|信|相信|验了|查了|投了)$/.test(before)) seats.add(+item[0]);
+  }
+  return seats.size ? { targets: seats } : {};
+}
+function refers(change, seat) {
+  return change.targets ? change.targets.has(seat) : !change.target || change.target === seat;
+}
+
 // 只撤回本人提到的主张。否定须修饰撤回本身，不能用前半句的否定替代。
 function cancellation(clause, previous) {
-  const { body, kind, target, mention } = clause;
+  const { body, kind, mention } = clause;
   if (mention?.denied && ['vote', 'check', 'checkWolf', 'checkGood', 'claim', 'suspect', 'trust'].includes(mention.kind)) {
     return { topic: topic(mention.kind), target: mention.target, role: mention.role,
       kind: check(mention.kind) || topic(mention.kind) === 'stance' ? mention.kind : undefined };
@@ -33,14 +49,15 @@ function cancellation(clause, previous) {
       /(?:\d+号|你|他|她|别人|有人)(?:本人|自己|刚才|已经|想|要|打算)*$/u.test(subject)) return;
   if (/提问|问题|追问/u.test(body)) return;
   if (/身份|起跳/u.test(body)) return { topic: 'claim' };
+  const scope = objects(body);
   if (/报验|查验|查杀|金水|验人/u.test(body)) {
     const wolf = body.includes('查杀'), good = body.includes('金水');
-    return { topic: 'check', target, kind: wolf === good ? undefined : wolf ? 'checkWolf' : 'checkGood' };
+    return { topic: 'check', ...scope, kind: wolf === good ? undefined : wolf ? 'checkWolf' : 'checkGood' };
   }
-  if (/怀疑|质疑|指控|评价/u.test(body)) return { topic: 'stance', target };
-  if (/票|投/u.test(body)) return { topic: 'vote', target };
-  if (previous && !target && /(?:刚才|这|那|上)(?:一)?句/u.test(body)) return previous;
-  return { topic: 'all', target };
+  if (/怀疑|质疑|指控|评价/u.test(body)) return { topic: 'stance', ...scope };
+  if (/票|投/u.test(body)) return { topic: 'vote', ...scope };
+  if (previous && !scope.targets && /(?:刚才|这|那|上)(?:一)?句/u.test(body)) return previous;
+  return { topic: 'all', ...scope };
 }
 
 const affectsReports = change => change.topic === 'check' || change.topic === 'all' ||
@@ -113,8 +130,9 @@ export function citationTable(table, counts) {
         checks.set(target, { index, kind, conflict });
         if (conflict) change = { topic: 'check', target };
       } else if (change && affectsReports(change)) {
-        if (!change.target) checks.clear();
-        else if (!change.kind || checks.get(change.target)?.kind === change.kind) checks.delete(change.target);
+        for (const [seat, prior] of checks) {
+          if (refers(change, seat) && (!change.kind || prior.kind === change.kind)) checks.delete(seat);
+        }
       }
       if (!change) continue;
       const window = !event.sheriff && !event.lastWord && isExile(clause) && !cast.has(windowKey(event)) &&
@@ -127,7 +145,7 @@ export function citationTable(table, counts) {
   function revoked(s) {
     const subject = topic(s.kind);
     const last = revisions.findLast(r => r.actor === s.actor && r.index >= s.eventIndex &&
-      (!r.target || r.target === s.target) && (!r.except || r.except !== s.target) && (!r.kind || r.kind === s.kind) &&
+      refers(r, s.target) && (!r.except || r.except !== s.target) && (!r.kind || r.kind === s.kind) &&
       (subject !== 'vote' || r.window === windowKey(s)) && (subject !== 'claim' || !r.role || r.role === s.role) &&
       (r.topic === 'all' || r.topic === subject || subject === 'check' && affectsReports(r)));
     if (!last || s.eventIndex < last.index) return last;

@@ -11,12 +11,9 @@ const applies = (s, relation) => !relation ||
   s.actor === relation.actor && s.target === relation.target && s.kind === relation.kind;
 
 function confirmed(s, statements) {
-  const related = statements.filter(o => o.actor === s.actor && o.speaker === s.actor && o.target === s.target &&
-    (isCheck(s) ? isCheck(o) : s.kind === o.kind));
-  // 同一份报验给出相反结论，或随后本人否认，不从中挑一句充当可信版本。
-  if (related.some(o => o.eventIndex >= s.eventIndex && (o.mode === 'denied' ||
-      o.mode === 'direct' && o.kind !== s.kind))) return false;
-  return related.some(o => o.eventIndex === s.eventIndex && o.mode === 'direct' && o.kind === s.kind);
+  // 撤回、相反说法和重报次序已经由引用层逐句核准。这里只复核原始来源确为本人直述。
+  return statements.some(o => direct(o, s.actor) && o.target === s.target &&
+    o.eventIndex === s.eventIndex && o.kind === s.kind);
 }
 
 function reportAssessment(s, reports, signals, ballots) {

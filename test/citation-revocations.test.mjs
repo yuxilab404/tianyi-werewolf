@@ -151,3 +151,20 @@ test('警选与放逐、复投分开，实投后的否认不重写承诺和下�
   assert.deepEqual(proof.cast, raw.cast);
   assert.deepEqual(raw, original);
 });
+
+test('撤回限定报验对象，夜次和票轮不能被错当成席号', () => {
+  for (const counts of [standardEight, standardTwelve]) {
+    for (const text of ['我撤回第1晚对8号的查杀。', '我第2夜对８号的查杀作废。',
+      '我撤回第1晚的查杀。', '我撤回对7号和8号的查杀。', '我收回第2夜验8的查杀。']) {
+      concealed(view([hit, say(text)], counts));
+    }
+    for (const n of [1, 2, 5, 7, 8]) {
+      const tail = say('我撤回第' + n + '晚对7号的查杀。');
+      assert.deepEqual(shown([hit, say('我验7号是狼。'), tail], counts).signals.map(s => s.target), [8]);
+    }
+    const inv = shown([say('我投8号。'), say('我撤回第1轮投8号的承诺。')], counts);
+    assert.deepEqual(inv.announced, {});
+  }
+  const events = [say('我验11号是狼。', 2), say('我撤回第1晚对十一号的查杀。', 2)];
+  concealed(view(events, standardTwelve, 'GUARD', 11));
+});
