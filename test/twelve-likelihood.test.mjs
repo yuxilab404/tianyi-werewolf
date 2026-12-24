@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { standardTwelve as counts, twelveSeats as seats } from '../core/board.mjs';
+import { decide } from '../core/engine.mjs';
 import { infer } from '../core/worlds.mjs';
 import { readTable } from '../core/evidence.mjs';
 import { twelveEvidence, twelveLikelihood } from '../core/twelve-likelihood.mjs';
@@ -108,4 +109,31 @@ test('只报查验没说身份的人按自称预言家计分，撤回后恢复�
   const claimed = events => items(events).claims.find(c => c.seat === 1).claimed;
   assert.equal(claimed([speech(1, '我验4号是狼人。')]), 'SEER');
   assert.equal(claimed([speech(1, '我验4号是狼人。'), speech(1, '我撤回身份声明。', 2)]), 'none');
+});
+
+test('历史里有重复发言时，出局先后仍按原始下标比较', () => {
+  const alive = seats.filter(s => s !== 5);
+  const core = [speech(2, '我怀疑5号。'), death(5, 'exile')];
+  const again = Array(3).fill(speech(1, '过。'));
+  const wolf = events => decide(viewOf(events, { alive, options: [{ actionType: 'DAY_SPEAK', targets: [] }],
+    limits: { speech: 210 } })).audit.wolfProbabilities;
+  assert.deepEqual(wolf([...again, ...core]), wolf([again[0], ...core]));
+  const view = viewOf([...again, ...core], { alive });
+  const table = readTable(view);
+  const compact = twelveEvidence({ ...view, events: table.events }, table).choices;
+  assert.deepEqual(compact.map(c => [c.actor, c.target]), [[2, 5]]);
+  assert.ok(compact[0].options.includes(5));
+});
+
+test('首轮没有投票记录的人，复投票也不当成首轮票', () => {
+  assert.deepEqual(items([vote(3, 4, 1, 2)]).choices, []);
+  assert.equal(items([vote(3, 4, 1, 1)]).choices.length, 1);
+});
+
+test('没有计分的条件报验不吞掉同段的直接怀疑', () => {
+  const targets = text => items([speech(1, text)]).choices.map(c => [c.actor, c.target, c.kind]);
+  assert.deepEqual(targets('我是平民。我怀疑5号。'), [[1, 5, 'suspect']]);
+  assert.deepEqual(targets('我是平民。如果我验5号是狼人。我怀疑5号。'), [[1, 5, 'suspect']]);
+  const repeated = '我是预言家。我验5号是狼人。我怀疑5号。';
+  assert.deepEqual(items([speech(1, repeated), speech(1, repeated, 2)]).choices, []);
 });

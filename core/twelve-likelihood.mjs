@@ -52,7 +52,7 @@ const liveRates = claimRates(live);
 const exileRates = claimRates(exile);
 
 // 整理每一项输入，附原事件下标，可直接进入审计。
-export function twelveEvidence(view, { claims, signals, ballots, statements, events }) {
+export function twelveEvidence(view, { claims, signals, ballots, statements, events, eventIndices }) {
   const { selfSeat } = view;
   const spoken = new Set(events.filter(e => e.type === 'speech').map(e => e.seat));
   const exiled = new Set(events.filter(e => e.type === 'death' && e.cause === 'exile').map(e => e.seat));
@@ -63,8 +63,9 @@ export function twelveEvidence(view, { claims, signals, ballots, statements, eve
   const claimed = seats.filter(s => s !== selfSeat && (spoken.has(s) || claims[s])).map(seat =>
     ({ seat, claimed: claims[seat] ?? (implied.has(seat) ? 'SEER' : 'none'), exiled: exiled.has(seat) }));
 
-  const exits = view.events.map((e, index) => ({ ...e, index }))
-    .filter(e => (e.type === 'death' || e.type === 'rosterExit') && !e.private);
+  // 语句和投票记的是去重前的下标，出局记录也换成同一套再比较先后。
+  const exits = events.map((e, i) => ({ ...e, index: eventIndices[i] }))
+    .filter(e => e.type === 'death' || e.type === 'rosterExit');
   const choices = [];
   function choose({ actor, target, kind, eventIndex, day }) {
     if (actor === selfSeat || !target || actor === target) return;
@@ -75,14 +76,17 @@ export function twelveEvidence(view, { claims, signals, ballots, statements, eve
     if (options.includes(target)) choices.push({ actor, target, kind, eventIndex, options });
   }
   // 同一人对同一席的同向表态只计首次。报验带出的立场不是第二条证据。
+  // 假设、转述或已撤回的报验没有计分，不能抵掉同段的立场。
+  const spokenBy = statements.filter(({ actor, speaker, target, mode, tentative, estimate }) =>
+    actor === speaker && target && !tentative && !estimate?.conflict && !estimate?.withheld &&
+    (mode === 'direct' || estimate && mode !== 'denied'));
+  const adopted = new Set(reports.map(r => r.actor + '/' + r.target));
+  const checked = new Set(spokenBy.filter(s => (s.kind === 'checkWolf' || s.kind === 'checkGood') &&
+    adopted.has(s.actor + '/' + s.target)).map(s => [s.eventIndex, s.actor, s.target].join('/')));
   const said = new Set();
-  const checked = new Set(statements.filter(s => s.kind === 'checkWolf' || s.kind === 'checkGood')
-    .map(s => [s.eventIndex, s.actor, s.target].join('/')));
   const saves = new Map();
-  for (const s of statements) {
-    const { actor, target, kind, mode, tentative, estimate, eventIndex } = s;
-    if (actor !== s.speaker || !target || tentative || estimate?.conflict || estimate?.withheld ||
-        mode !== 'direct' && (!estimate || mode === 'denied')) continue;
+  for (const s of spokenBy) {
+    const { actor, target, kind, eventIndex } = s;
     if (kind === 'save' && actor !== selfSeat && actor !== target) {
       saves.set(actor + '/' + target, { actor, target, eventIndex });
     }
@@ -92,14 +96,8 @@ export function twelveEvidence(view, { claims, signals, ballots, statements, eve
     said.add(key);
     choose(s);
   }
-  // 复投只能在平票者中选，与首轮的可选范围不同，只用每人每天的第一张票。
-  const voted = new Set();
-  for (const ballot of ballots) {
-    const key = ballot.day + '/' + ballot.actor;
-    if (voted.has(key)) continue;
-    voted.add(key);
-    choose({ ...ballot, kind: 'vote' });
-  }
+  // 复投只能在平票者中选，与首轮的可选范围不同。首轮漏票的人，复投票也不算首轮。
+  for (const ballot of ballots) if (!(ballot.round > 1)) choose({ ...ballot, kind: 'vote' });
   if (view.role === 'WITCH') {
     for (const p of view.privateInfo.potions ?? []) {
       if (p.kind === 'save' && p.seat !== selfSeat) saves.set(selfSeat + '/' + p.seat, { actor: selfSeat, target: p.seat });
