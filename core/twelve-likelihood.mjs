@@ -1,6 +1,6 @@
 import { standardTwelve as counts, twelveSeats as seats, isWolf } from './board.mjs';
 
-// 十二人局的非个人合计。来源、样本和计数单位见 ADR-0028。
+// 十二人局的非个人合计。来源、样本和计数单位见 ADR-0029。
 // 列依次为未报、预、女、猎、民、守。白狼王单列，其余人按本身份计。
 const kinds = ['none', 'SEER', 'WITCH', 'HUNTER', 'VILLAGER', 'GUARD'];
 const live = {
@@ -42,7 +42,7 @@ const claimRates = table => {
     return [role, row.map(n => (n + 0.5) / (total + 0.5 * kinds.length))];
   }));
   // 自称神职时混入全桌的边际率，单凭一句话不能把某个身份压到近乎不可能。
-  // 好人假跳也要保留。只给本身份和狼混入时，真实局面上的误差更大（ADR-0028）。
+  // 好人假跳也要保留。只给本身份和狼混入时，真实局面上的误差更大（ADR-0029）。
   const size = seats.length;
   const base = kinds.map((_, i) => Object.entries(counts).reduce((sum, [role, n]) => sum + n * rates[role][i], 0) / size);
   return Object.fromEntries(Object.entries(rates).map(([role, row]) => [role, row.map((rate, i) =>

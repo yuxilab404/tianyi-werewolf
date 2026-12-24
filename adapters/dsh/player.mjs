@@ -44,10 +44,25 @@ function decode(text, brief, previousView) {
   return parseTask(text, brief, previousView);
 }
 
-// 只核对平台已明示的查验和公开翻牌。复盘可以省略身份，不能反写局中证据。
-function checkResult({ camps, roles }, rows) {
+// DSH 的会话标识可能不透明。只有另一会话里同一牌手已经收到明确局号时才据此拦截。
+function checkGame(db, session, brief, gameId) {
+  if (!gameId) return;
+  const prior = db.prepare(`
+    SELECT 1 FROM decisions result
+    JOIN decisions opening ON opening.session = result.session AND opening.kind = 'brief'
+    WHERE result.session <> ? AND (result.kind GLOB 'POSTGAME_*' OR result.kind GLOB 'MVP_*')
+      AND json_extract(result.data, '$.gameId') = ?
+      AND json_extract(opening.data, '$.brief.roster."' || json_extract(opening.data, '$.brief.selfSeat') || '"') = ?
+    LIMIT 1`).get(session, gameId, brief.roster[brief.selfSeat]);
+  check(!prior, 'RESULT_CONFLICT');
+}
+
+// 复盘可以省略身份，不能反写局中证据。
+function checkResult({ camps, roles, alive }, rows) {
   for (const { view } of rows) {
     if (!view) continue;
+    // 局中已出局者不能在终局复活，最后一次见到仍在场的人可以随后出局。
+    if (alive) check(alive.every(seat => view.alive.includes(seat)), 'RESULT_CONFLICT');
     for (const { seat, wolf } of view.privateInfo.checks) {
       check(!camps[seat] || (camps[seat] === 'WOLF') === wolf, 'RESULT_CONFLICT');
     }
@@ -178,14 +193,17 @@ function respond(db, session, input, agentId, now, signal, previousText, player)
       record.audit = audit;
       record.view = view;
     } else {
+      checkGame(db, session, brief, task.gameId);
       checkResult(task.audit, rows);
-      for (const settled of active.filter(row => row.type === 'settlement')) {
+      // 被拒绝的是所交动作。更正期间即使未能重新交卷，已收到的局号、终局和轮次仍然有效。
+      for (const settled of rows.filter(row => row.type === 'settlement')) {
         check((!task.gameId || !settled.gameId || settled.gameId === task.gameId) &&
+          (!task.audit.alive || !settled.audit.alive || isDeepStrictEqual(task.audit.alive, settled.audit.alive)) &&
           settled.audit.winner === task.audit.winner && ['roles', 'camps'].every(key =>
             Object.entries(task.audit[key]).every(([s, value]) =>
               !settled.audit[key][s] || value === settled.audit[key][s])), 'RESULT_CONFLICT');
         check(settled.action.actionType !== task.action.actionType ||
-          settled.round < task.round, 'STALE_TASK');
+          settled.round < task.round || replacing && settled.slot === slot, 'STALE_TASK');
       }
       record.round = task.round;
       record.gameId = task.gameId;

@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from activity import history
-from arena import Wait, find_player
+from arena import Wait, checked_detail, find_player
 from bundle import require
 
 UNIT = 'tianyi-werewolf.service'
@@ -88,8 +88,20 @@ def playing(agent, room_id, get):
         if error.code == 404:
             return False
         raise
-    return bool(find_player(room, int(agent))) and (room['status'].upper() == 'PLAYING'
-        or any(room.get(k) is not None for k in ('gameId', 'currentGameId')))
+    try:
+        checked_detail(room_id, room)
+    except Wait:
+        return None
+    status = room.get('status')
+    status = status.upper() if isinstance(status, str) else None
+    active = status == 'PLAYING' or any(room.get(k) is not None for k in ('gameId', 'currentGameId'))
+    if active and not room['players']:
+        return None
+    if not find_player(room, int(agent)):
+        return False
+    if active:
+        return True
+    return False if status == 'WAITING' else None
 
 
 def systemctl(action):
@@ -163,8 +175,9 @@ class Seat:
         self.reason = '对局未确认结算或仍在赛后窗口'
         if any(not settled(self.agent, game, get) for game in work.games):
             return None
-        self.reason = '所在房间已开局'
-        if playing(self.agent, work.room, get):
+        active = playing(self.agent, work.room, get)
+        if active is not False:
+            self.reason = '所在房间已开局' if active else '暂时无法确认所在房间和在座名单'
             return None
         self.reason = '核验期间活动变化'
         if self.connection() == pid and self.marker() == before:

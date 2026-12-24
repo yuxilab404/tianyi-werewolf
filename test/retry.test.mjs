@@ -183,7 +183,10 @@ test('赛后纠错只能替换同一轮的原始任务，第二轮后拒绝迟�
   assert.equal(send(fix), null);
   send(second);
   assert.equal(query().length, 4);
-  send(start, { sessionId: 'partial' });
-  send(second, { sessionId: 'partial' });
-  assert.throws(() => send(first, { sessionId: 'partial' }), /STALE_TASK/);
+  // 下一局首轮由平台兜底，本席先收到自己的第二轮，再收到迟到的首轮。
+  const partial = { sessionId: 'partial' };
+  const next = round => closing(step.value, round, 70002);
+  send(start, partial);
+  send(next(2), partial);
+  assert.throws(() => send(next(1), partial), /STALE_TASK/);
 });
