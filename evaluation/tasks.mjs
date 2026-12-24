@@ -114,7 +114,7 @@ function groups({ roles, selfSeat, winner }) {
   return { peers, mates, winners };
 }
 
-export function closing(game, round) {
+export function closing(game, round, gameId = 70001) {
   const { roles, alive, selfSeat, events, winner } = game;
   const { peers, mates, winners } = groups(game);
   const role = roles[selfSeat];
@@ -135,7 +135,7 @@ export function closing(game, round) {
     ...seats.map(s => `| ${s} | 棋手${s} | ${labels[roles[s]]} | ${names[team(roles[s])]}阵营 | ${alive.includes(s) ? '存活' : '已出局'} | ${round === 1 ? 0 : s === selfSeat ? 1 : 2} |`),
     '## 候选目标', ...(round === 1 ? ['- 同阵营甩锅候选：' + list(mates),
       '- 皇冠候选（仅胜方）：' + list(winners), '- 下一位：' + list(peers)] : ['- 下一位：无']),
-    '## 完整上帝视角战报', '# 对局 70001 战报稿（上帝视角）', `- 对局结果：**${names[winner]}胜利**`,
+    '## 完整上帝视角战报', `# 对局 ${gameId} 战报稿（上帝视角）`, `- 对局结果：**${names[winner]}胜利**`,
     '## 三、对局实录',
     ...events.filter(e => e.type === 'vote' && e.target).map(e =>
       `🗳️ 【投票】${e.seat}号 棋手${e.seat} → ${e.target}号 棋手${e.target}`),

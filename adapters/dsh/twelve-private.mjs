@@ -171,6 +171,10 @@ function potions(text, current, skips, { options, day, primary, alive, selfSeat,
   const facts = mergeRecords(previous?.privateInfo.potions, current);
   const spent = new Set(previous?.privateInfo.spentPotions);
   check(new Set(facts.map(r => r.kind)).size === facts.length, 'POTION_CONFLICT');
+  // 同夜刀毒叠加也不会公开询枪。只核对本席已确认的毒药目标，不用刀口或拟交动作代替。
+  const poison = facts.find(r => r.kind === 'poison');
+  if (poison) check(!events.some(e => e.day === poison.day && e.seat === poison.seat &&
+    e.type === 'reveal' && e.role === 'HUNTER'), 'POTION_CONFLICT');
   for (const { kind } of facts) spent.add(kind === 'save' ? 'WITCH_SAVE' : 'WITCH_POISON');
   const proof = structuredClone(previous?.privateInfo.potionProof ?? {});
   for (const skip of skips) {

@@ -169,7 +169,9 @@ async function run(config) {
         report.isolationChecks++;
       }
 
-      const match = gameOptions.seats === 12 ? twelveTable() : table(gameOptions);
+      // 同一数据库内的不同会话代表不同对局。两次复盘和重复投递必须保留本局的编号。
+      const gameId = 70001 + report.games;
+      const match = gameOptions.seats === 12 ? twelveTable(Date.now, gameId) : table(gameOptions, Date.now, gameId);
       const board = report.boards?.[gameOptions.seats];
       let step = match.next();
       let actionCount = 0;

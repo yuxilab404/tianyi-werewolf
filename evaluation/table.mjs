@@ -5,7 +5,7 @@ function request(prompt, kind, deadlineMs = null) {
   return { type: 'task', kind, prompt, deadlineMs };
 }
 
-export function* table(options = demo, clock = Date.now) {
+export function* table(options = demo, clock = Date.now, gameId) {
   const match = play(options);
   let step = match.next();
   if (step.done) throw new Error('尚未行动就结算');
@@ -27,7 +27,7 @@ export function* table(options = demo, clock = Date.now) {
   }
   const result = step.value;
   for (const round of [1, 2]) {
-    const action = yield request(closing(result, round), 'POSTGAME_REVIEW_SPEAK');
+    const action = yield request(closing(result, round, gameId), 'POSTGAME_REVIEW_SPEAK');
     checkClosing(result, round, action);
     accepted++;
   }

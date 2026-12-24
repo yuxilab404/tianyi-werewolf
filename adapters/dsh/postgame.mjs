@@ -95,7 +95,6 @@ function checkReviewWinner(alive, winner) {
 // 只有复盘任务的「本局玩家」表提供终局存活状态。战报席位表另有列定义。
 function roster(block, reviewWinner = null) {
   const review = reviewWinner !== null;
-  const alive = [];
   const players = new Map();
   const ids = new Set();
   for (const { line } of outsideFences(block)) {
@@ -113,18 +112,21 @@ function roster(block, reviewWinner = null) {
       (role === "WHITE_WOLF_KING" && side === "好人阵营"));
     if (review) {
       check(/^[012]$/.test(result) && ["存活", "已出局"].includes(cells[4]));
-      if (cells[4] === "存活") alive.push(role);
     } else {
       check(/^\d+$/.test(id) && !ids.has(id), "postgame-id");
       ids.add(id);
     }
-    players.set(seat, { seat, role, camp, id, name: nameText(name), used: review ? Number(result) : 0 });
+    players.set(seat, { seat, role, camp, id, name: nameText(name), used: review ? Number(result) : 0,
+      alive: review && cells[4] === "存活" });
   }
   const standard = standardFor(players.size);
   check(seatsFor(standard).every(seat => players.has(seat)), "postgame-roster");
   check(Object.entries(standard).every(([role, count]) =>
     [...players.values()].filter(player => player.role === role).length === count), "postgame-roster");
-  if (review && isTwelve(standard)) checkReviewWinner(alive, reviewWinner);
+  if (review && isTwelve(standard)) {
+    const alive = [...players.values()].filter(p => p.alive);
+    checkReviewWinner(alive.map(p => p.role), reviewWinner);
+  }
   return players;
 }
 
@@ -476,6 +478,7 @@ function review(text, brief) {
   checkBrief(brief, revealed ?? players, seat, role);
 
   const ctx = facts(report, players, seat, role, side, winner, revealed);
+  ctx.audit.alive = seatsFor(standardFor(players.size)).filter(s => players.get(s).alive);
   check(ctx.me.name === nameText(name), "postgame-identity");
   check(ctx.me.used === round - 1, "postgame-round");
   const [rawRules, block] = split(output, /^### JSON Schema$/m);
