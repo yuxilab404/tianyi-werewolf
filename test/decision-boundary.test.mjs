@@ -108,7 +108,8 @@ test('天亮的猎人和首夜遗言看不到稍后的白天发言与放逐', ()
 test('狼刀已经决定胜负时毒药不再虚报制胜，未公开刀口不猜测', () => {
   const night = { ...ballot, day: 3, phase: 'night', role: 'WITCH', alive: [1, 2, 3],
     options: [{ actionType: 'WITCH_POISON', targets: [2, 3] }, { actionType: 'WITCH_SKIP_POISON', targets: [] }],
-    events: [{ type: 'speech', seat: 3, day: 1, text: '我是预言家。' }],
+    // 用翻牌固定末民，隔离身份估值变化。刀口不公开时仍有明确的末狼可毒。
+    events: [{ type: 'reveal', seat: 2, day: 1, role: 'VILLAGER' }],
     privateInfo: { victim: 2 }, limits: { speech: 100 } };
   const known = decide(night);
   const poison = known.audit.alternatives.find(a => a.target === 3);
@@ -119,6 +120,11 @@ test('狼刀已经决定胜负时毒药不再虚报制胜，未公开刀口不�
   const hidden = decide({ ...night, privateInfo: {} });
   assert.equal(hidden.action.actionType, 'WITCH_POISON');
   assert.equal(hidden.audit.alternatives[0].poisonEffective, undefined);
+  assert.equal(hidden.action.actionData.targetSeat, 3);
+  // 仅有一方自称技能身份时，仍要按两种身份组合评估。
+  const soft = decide({ ...night, privateInfo: {}, events: [{ type: 'speech', seat: 3, day: 1, text: '我是预言家。' }] });
+  assert.equal(soft.audit.roleCertainty[3].wolf, null);
+  assert.equal(soft.audit.alternatives.find(a => a.target === 3).poisonEffective, undefined);
 });
 
 test('外部规划不能更改候选、估计、公开依据及原字数契约', () => {
