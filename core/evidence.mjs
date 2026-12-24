@@ -34,6 +34,7 @@ export function readTable(view, classify) {
   if (!classify) return tabulate(view, visible, indices, rules);
   const estimated = interpretEstimates(visible, classify, size, rules);
   return { ...tabulate(view, visible, indices, estimated),
+    ...(estimated.voteSource && { voteSource: estimated.voteSource }),
     confirmed: tabulate(view, visible, indices, corroborate(rules, estimated)) };
 }
 

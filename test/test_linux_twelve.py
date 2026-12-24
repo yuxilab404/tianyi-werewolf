@@ -123,6 +123,22 @@ class SemanticProbe(unittest.TestCase):
             self.assertEqual(summary['seats'], 12 if i else 8)
             self.assertEqual(summary['pinned_records'], count)
             self.assertGreater(summary['estimates'], 0)
+            self.assertEqual(summary['rule_votes'], bool(i))
+            rows, first, last = probe.local_snapshot(env)
+            altered = [list(row) for row in rows]
+            for row in altered:
+                item = json.loads(row[2])
+                if item['type'] == 'turn':
+                    evidence = item['audit']['evidence']
+                    if i:
+                        self.assertEqual(evidence.pop('voteSource'), 'rules')
+                    else:
+                        evidence['voteSource'] = 'rules'
+                    row[2] = json.dumps(item)
+                    break
+            with patch.object(probe, 'local_snapshot', return_value=(altered, first, last)):
+                with self.assertRaisesRegex(ProbeError, '^unexpected vote source$'):
+                    semantic_summary(probe, env)
             self.assertEqual('pair_turns' in summary, not i)
             self.assertNotIn(str(self.root), json.dumps(summary))
             for key, value in both.items():
