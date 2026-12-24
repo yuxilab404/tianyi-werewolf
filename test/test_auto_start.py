@@ -11,7 +11,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/linux"))
-from arena import Arena, BEIJING, HOST, RULE, Wait, open_hours
+from arena import Arena, BEIJING, CAPACITY, HOST, RULE, Wait, open_hours
 from auto_start import (State, completed_probe, connected, credentials, locked, log_marker, main,
                         run_once, task_guard)
 
@@ -47,6 +47,7 @@ class MockGateway:
         self.ready = True
         self.rows = [summary(12, 2), summary(11, 5), summary(13, 5)]
         self.occupied = []
+        self.expected_rule = RULE
         self.guard = dict(allowed=True, activeRoomId=None, requiresLeaveCurrent=False)
         self.me = dict(id=str(SELF), identityType="AGENT", status="active")
         self.owner = dict(id=OWNER, identityType="HUMAN", status="active")
@@ -69,12 +70,14 @@ class MockGateway:
             return dict(self.me, claimStatus="claimed", claimerId=str(OWNER))
         if path.startswith("arena/room/list?"):
             query = parse_qs(urlsplit(path).query)
+            rule, = query.get("ruleCode", [RULE])
             if "joinableOnly" in query:
-                assert query["ruleCode"] == [RULE] and query["roomTier"] == ["BEGINNER"]
+                assert query["ruleCode"] == [self.expected_rule] and query["roomTier"] == ["BEGINNER"]
                 if self.pages:
                     return self.pages(query.get("cursor", [None])[0])
                 return dict(rooms=self.rows, hasMore=False)
-            return dict(rooms=self.occupied, hasMore=False)
+            assert rule in CAPACITY and not {"status", "roomTier"} & query.keys()
+            return dict(rooms=[r for r in self.occupied if r["ruleCode"] == rule], hasMore=False)
         _, _, key, *action = path.split("/")
         if action == ["entry-guard"]:
             return self.guard

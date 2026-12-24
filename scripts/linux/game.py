@@ -20,6 +20,7 @@ PREP = ('clawtopia 狼人杀游戏即将开始，下面是回复能力检测，�
 AGENT_ID = '90001'
 CHAT_ID = '70001'
 ACTION_TIMEOUT = 15
+TWELVE_RULE = 'WEREWOLF_12P_STANDARD'
 
 
 class ProbeError(RuntimeError):
@@ -56,7 +57,8 @@ async def stop_process(proc):
 
 
 class GameProbe:
-    def __init__(self, reconnect=False, prep_wait=0):
+    def __init__(self, reconnect=False, prep_wait=0, twelve=False):
+        self.twelve = twelve
         self.prep_wait = prep_wait
         self.started_at = time.monotonic()
         self.first_task_at = None
@@ -266,9 +268,11 @@ class GameProbe:
         # 只模拟准备完毕到正式开局间的等待。裁判尚未启动，不延长任何任务或重连时限。
         if self.prep_wait:
             await asyncio.sleep(self.prep_wait)
-        role = ['--villager'] if 'TIANYI_PAIR_FILE' in env else []
+        scenario = ['--villager'] if 'TIANYI_PAIR_FILE' in env else []
+        if self.twelve:
+            scenario = ['--twelve']
         table = await asyncio.create_subprocess_exec(
-            'node', 'scripts/table.mjs', *role, cwd=repository, env=env,
+            'node', 'scripts/table.mjs', *scenario, cwd=repository, env=env,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, start_new_session=True, limit=2**20)
         try:
@@ -278,6 +282,10 @@ class GameProbe:
             while message['type'] == 'task':
                 task = message
                 action, typing_stopped = await self.receive(ws, sequence, task)
+                if self.twelve and sequence == 1:
+                    require(task['kind'] == action.get('actionType') == 'CONFIRM_GAME_BRIEF' and
+                            action.get('actionData') == dict(ruleCode=TWELVE_RULE, selfSeat=12),
+                            'twelve-seat opening mismatch')
                 table.stdin.write((json.dumps(action, ensure_ascii=False, allow_nan=False) + '\n').encode())
                 await asyncio.wait_for(table.stdin.drain(), ACTION_TIMEOUT)
                 self.referee_submissions += 1
@@ -296,6 +304,12 @@ class GameProbe:
             require(isinstance(summary, dict) and 'winner' in summary and
                     type(summary.get('accepted')) is int and summary['accepted'] == self.replies and
                     summary['accepted'] == self.accepted + 1, 'table acceptance count mismatch')
+            if self.twelve:
+                require(summary.get('ruleCode') == TWELVE_RULE and summary.get('maxPlayers') == 12
+                        and summary.get('seats') == 12 and summary.get('selfSeat') == 12
+                        and summary.get('role') == 'GUARD' and summary.get('reviews') == 2
+                        and len(self.timings['POSTGAME_REVIEW_SPEAK']) == 2,
+                        'twelve-seat game or review mismatch')
             self.accepted = summary['accepted']
             self.summary = summary
             self.completed_at = time.monotonic()

@@ -1,25 +1,27 @@
 import { claimEvidence, claimLikelihood } from './claim-likelihood.mjs';
 import { inWindow, maySeeCheck } from './visibility.mjs';
-// 仅适用于两狼、预女猎、三民的八人局。固定按座位和角色顺序遍历。
-import { standardEight as board, eightSeats as seats } from './board.mjs';
+import { standardEight as board, eightSeats as seats, twelveSeats, isTwelve, isWolf } from './board.mjs';
+import { inferTwelve } from './twelve-worlds.mjs';
 const roles = Object.keys(board);
 
-function checkSeat(seat) {
-  if (!seats.includes(seat)) throw new Error('座位不在八人名单');
-}
-
-function constraintsFor(view, events, checks) {
+function constraintsFor(view, events, checks, twelve = false) {
   const { counts, selfSeat, role, privateInfo, alive } = view;
-  if (Object.keys(counts).length !== roles.length || roles.some(r => counts[r] !== board[r])) {
+  if (!twelve && (Object.keys(counts).length !== roles.length || roles.some(r => counts[r] !== board[r]))) {
     throw new Error('身份配置与八人局不符');
+  }
+  function checkSeat(seat) {
+    if (!(twelve ? twelveSeats : seats).includes(seat)) throw new Error(twelve ? '座位不在十二人名单' : '座位不在八人名单');
   }
   if (!alive.length || new Set(alive).size !== alive.length) throw new Error('存活座位缺失或重复');
   alive.forEach(checkSeat);
   const constraints = [{ source: 'self', seat: selfSeat, role }];
-  if (role === 'WOLF') {
+  if (twelve ? isWolf(role) : role === 'WOLF') {
     for (const seat of privateInfo.teammates) {
       if (seat === selfSeat) throw new Error('狼同伴与本席冲突');
-      constraints.push({ source: 'teammate', seat, role: 'WOLF' });
+      // 只公布同伴席号时，不猜哪一位是白狼王。
+      const known = twelve ? privateInfo.teammateRoles?.[seat] : 'WOLF';
+      if (known != null && !isWolf(known)) throw new Error('狼同伴身份冲突');
+      constraints.push({ source: 'teammate', seat, ...(known == null ? { wolf: true } : { role: known }) });
     }
   }
   if (role === 'SEER') {
@@ -67,7 +69,7 @@ function constraintsFor(view, events, checks) {
   }
   for (const fact of constraints) checkSeat(fact.seat);
 
-  // 枪杀单列。只有夜死超过一人时，才需要解释狼刀之外的额外死亡。
+  // 枪杀单列。十二人中，守护或解药没有保住的目标，还能证明另一技能位当夜在场。
   const shots = [...deaths.keys()].filter(s => deaths.get(s).cause === 'shot');
   if (shots.length > 1 || hunter && (
     shots.some(s => s !== hunter.target || deaths.get(s).day !== hunter.day) ||
@@ -76,9 +78,13 @@ function constraintsFor(view, events, checks) {
   )) throw new Error('猎人结果与出局记录冲突');
   const publicShot = !!hunter || shots.length > 0;
   for (const [night, dead] of nights) {
-    if (dead.length < 2) continue;
+    const affected = entry => entry.day === night && dead.includes(entry.seat);
+    const guarded = twelve && role === 'GUARD' && privateInfo.guards?.some(affected);
+    const saved = twelve && role === 'WITCH' && privateInfo.potions?.some(p => p.kind === 'save' && affected(p));
+    if (dead.length < 2 && !guarded && !saved) continue;
     const earlier = [...deaths.keys()].filter(s => deaths.get(s).day < night);
     constraints.push({ source: 'nightDeaths', day: night, seats: dead, earlier, publicShot,
+      ...(guarded && { requiresAlive: 'WITCH' }), ...(saved && { requiresAlive: 'GUARD' }),
       ...(view.publicHunter === true && { publicHunter: true }),
       eventIndices: [...dead, ...earlier].map(s => deaths.get(s).eventIndex) });
   }
@@ -89,7 +95,9 @@ function possibleDeaths(world, nights) {
   // 无公开窗口证据时兼容夜间私下开枪。唯一猎人只可能在自己出局当夜补一枪。
   // 剩下的额外死亡每人需要一瓶毒，且女巫在那夜开始前必须还活着。
   let poison = 1;
-  for (const { seats, earlier, publicShot, publicHunter } of nights) {
+  for (const { seats, earlier, publicShot, publicHunter, requiresAlive } of nights) {
+    if (requiresAlive && earlier.some(s => world[s] === requiresAlive)) return false;
+    if (seats.length < 2) continue;
     const canShoot = !publicHunter && !publicShot && seats.some(s => world[s] === 'HUNTER');
     const required = seats.length - 1 - Number(canShoot);
     if (required > poison || required > 0 && earlier.some(s => world[s] === 'WITCH')) return false;
@@ -213,6 +221,13 @@ function totals() {
 }
 
 export function infer(view, evidence, checks, dayAction, weigh = weight) {
+  if (isTwelve(view.counts)) {
+    if (weigh !== weight) throw new Error('十二人分组推理不接受逐组合权重');
+    const constraints = constraintsFor(view, view.events, checks, true);
+    const nights = constraints.filter(c => c.source === 'nightDeaths');
+    return inferTwelve(view, { ...evidence, signals: distinctSignals(evidence.signals) }, constraints,
+      dayAction, layout => possibleDeaths(layout, nights));
+  }
   // 硬约束回指原始视图。语义层去重后，events 中的位置可能与输入不同。
   const { worlds, constraints, excludedByPhase, phaseConflict } = enumerateWorlds(view, view.events, checks, dayAction);
   const { claims, signals, ballots } = evidence;

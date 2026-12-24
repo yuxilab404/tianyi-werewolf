@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
-import { replayPoints, scorePoints, scoringBoard, uniqueRecords } from './scoring.mjs';
+import { isExileVote, replayPoints, scorePoints, scoringBoard, uniqueRecords } from './scoring.mjs';
 import { isSeatKey } from '../core/board.mjs';
 
 function sessionGroups(records) {
@@ -61,13 +61,14 @@ function mergeLabels(sessions, { seats, roles }) {
         if (isSeatKey(seat, seats.length) && roles.includes(role)) merge(roleIndex, roleConflicts, seat, role);
       }
       for (const vote of audit?.votes ?? []) {
-        if (!Number.isSafeInteger(vote.day) || vote.day < 1 || ![1, 2].includes(vote.round) ||
+        if (!isExileVote(vote) || !Number.isSafeInteger(vote.day) || vote.day < 1 || ![1, 2].includes(vote.round) ||
           !seats.includes(vote.seat) || !(vote.target === null || seats.includes(vote.target))) continue;
         const { day, round, seat, target } = vote;
         merge(voteIndex, voteConflicts, `${day}/${round}/${seat}`, { day, round, seat, target });
       }
-      for (const { day, round, seat } of audit?.voteConflicts ?? []) {
-        if (!Number.isSafeInteger(day) || day < 1 || ![1, 2].includes(round) || !seats.includes(seat)) continue;
+      for (const vote of audit?.voteConflicts ?? []) {
+        const { day, round, seat } = vote;
+        if (!isExileVote(vote) || !Number.isSafeInteger(day) || day < 1 || ![1, 2].includes(round) || !seats.includes(seat)) continue;
         const key = `${day}/${round}/${seat}`;
         voteIndex.delete(key);
         voteConflicts.add(key);

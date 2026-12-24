@@ -1,6 +1,6 @@
 import { boardSize, isSeatNumber } from './board.mjs';
 
-const publicSpeech = type => type === 'DAY_SPEAK' || type === 'LAST_WORD';
+const publicSpeech = type => type === 'DAY_SPEAK' || type === 'LAST_WORD' || type === 'SHERIFF_SPEAK';
 const visible = (entry, view, size) => Number.isSafeInteger(entry.day) && entry.day > 0 &&
   entry.day <= view.day && isSeatNumber(entry.seat, size);
 
@@ -64,7 +64,7 @@ export function disclosure(view, plan, evidence, checks) {
       const potions = potionReports(view);
       if (potions.length) result.potions = potions;
     }
-    // 十二席只验证公开规划，不为八人任务添加角色、技能或推理权限。
+    // 空守没有可公开的守护目标。
     if (role === 'GUARD' && challenged) {
       const size = boardSize(counts);
       const guards = (view.privateInfo.guards ?? []).filter(g => visible(g, view, size))

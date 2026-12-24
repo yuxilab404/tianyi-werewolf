@@ -2,6 +2,7 @@ import { inWindow } from './visibility.mjs';
 import { boardSize } from './board.mjs';
 import { corroborate, interpretEstimates } from './understanding.mjs';
 import { interpret } from './language.mjs';
+import { isExile } from './ballot-scope.mjs';
 
 // 过滤和去重时保留 view.events 的下标。票型按天、轮次和投票人唯一。
 function visibleEvents(view) {
@@ -11,10 +12,10 @@ function visibleEvents(view) {
   for (const [index, event] of view.events.entries()) {
     if (!inWindow(view, event)) continue;
     const { type, seat, text, lastWord, target } = event;
-    if (type === 'speech' || type === 'vote') {
-      const key = JSON.stringify([type, event.day, event.round, seat, !!lastWord, text]);
+    if (type === 'speech' || type === 'vote' || type === 'sheriffVote') {
+      const key = JSON.stringify([type, event.day, event.round, seat, !!event.sheriff, !!lastWord, text]);
       if (seen.has(key)) {
-        if (type === 'vote' && target !== seen.get(key)) throw new Error('同轮实投记录冲突');
+        if (type !== 'speech' && target !== seen.get(key)) throw new Error('同轮实投记录冲突');
         continue;
       }
       seen.set(key, target);
@@ -40,8 +41,9 @@ function tabulate(view, events, indices, parsed) {
   const { day, selfSeat, round } = view;
   // 原话留在视图，结构化审计只保留出处。转述和假设可复核，不更新当事人状态。
   const statements = parsed.statements.map(({ source, eventIndex, ...rest }) =>
-    ({ ...rest, eventIndex: indices[eventIndex] }));
+    ({ ...rest, eventIndex: indices[eventIndex], ...(events[eventIndex].sheriff && { sheriff: true }) }));
   const ballots = [];
+  const sheriffBallots = [];
   const votes = new Map();
   const positions = new Map();
   const estimatedPositions = new Map();
@@ -65,6 +67,9 @@ function tabulate(view, events, indices, parsed) {
     lastDay = e.day;
     if (e.round != null) lastRound = e.round;
     const actor = e.seat;
+    if (e.type === 'sheriffVote') {
+      sheriffBallots.push({ day: e.day, round: e.round, actor, target: e.target, eventIndex, sheriff: true });
+    }
     if (e.type === 'vote') {
       const promise = votes.get(actor);
       const ballot = { day: e.day, round: e.round, actor, target: e.target, promised: null, eventIndex };
@@ -81,6 +86,8 @@ function tabulate(view, events, indices, parsed) {
     while (statements[cursor]?.eventIndex === eventIndex) {
       const s = statements[cursor++];
       const { kind, target, mode, tentative } = s;
+      // 警上可以报身份、报查验。竞选拉票与放逐表态没有共用的承诺。
+      if (!isExile(s) && (kind === 'vote' || s.scope === 'vote')) continue;
       if (s.estimate?.conflict || s.estimate?.withheld || actor !== s.actor || mode !== 'direct' && mode !== 'denied' && !tentative &&
           !(s.estimate && (kind !== 'vote' || s.scope === 'vote'))) continue;
       const item = { actor, target, kind, eventIndex, day: e.day };
@@ -117,7 +124,8 @@ function tabulate(view, events, indices, parsed) {
   const announced = {};
   const tentative = {};
   for (const [seat, s] of votes) (s.tentative ? tentative : announced)[seat] = s.target;
-  return { events, eventIndices: indices, statements, ballots, claims: parsed.claims, signals,
+  return { events, eventIndices: indices, statements, ballots, ...(sheriffBallots.length && { sheriffBallots }),
+    claims: parsed.claims, signals,
     announced, tentative, cast: Object.fromEntries(latest) };
 }
 

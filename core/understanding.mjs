@@ -1,7 +1,7 @@
 // 分类器只接触一段公开发言。模型输出一律作为估计，不能创建平台事实。
 import { isSeatNumber } from './board.mjs';
 import { claimRoles } from './speech-fields.mjs';
-import { interpret } from './language.mjs';
+import { exileAnchor, interpret } from './language.mjs';
 import { speechTokens } from './seat-text.mjs';
 
 const types = { good: 'checkGood', wolf: 'checkWolf', save: 'save', poison: 'poison',
@@ -55,7 +55,7 @@ function speakerSpan(vote, matches, event, size) {
   if (!complete(anchor) || !limits.every(m => complete(m.anchor) &&
       (m.anchor[1] <= anchor[0] || m.anchor[0] >= anchor[1]))) return;
   const { statements, intents: current } = interpret([{ type: 'speech', day: 1, seat, text }], size);
-  const last = statements.findLast(s => s.actor === seat &&
+  const last = statements.findLast(s => !s.ballot && s.actor === seat &&
     (s.kind === 'vote' || s.kind === 'pastVote' || s.scope === 'vote'));
   if (current[seat] !== target || last?.kind !== 'vote' || last.mode !== 'direct' || last.target !== target) return;
   const begin = text.indexOf(last.source);
@@ -70,13 +70,16 @@ function speakerSpan(vote, matches, event, size) {
 }
 
 // 本人在说完某个判断之后明确撤回，前面的候选只留作审计。
-function retracted(acts, kind, target, anchor) {
+function retracted(acts, kind, target, anchor, sheriff) {
   const scope = intents.has(kind) ? 'vote' : kind === 'good' || kind === 'wolf' ? 'claim' : null;
-  return scope !== null && acts.some(a => a.scope === scope && a.at >= anchor[0] && (!a.target || a.target === target));
+  return scope !== null && acts.some(a => a.at >= anchor[0] && (!a.target || a.target === target) &&
+    (a.scope === scope || sheriff && scope === 'claim' && a.kind === 'claim' && a.role === 'SEER' && a.mode === 'denied'));
 }
 
-export function observations(matches, { seat, text, lastWord }, size, acts = []) {
+export function observations(matches, event, size, acts = []) {
+  const { seat, text, lastWord } = event;
   verify(Array.isArray(matches) && isSeatNumber(seat, size) && typeof text === 'string');
+  const accepts = exileAnchor(event, size);
   const distinct = new Map();
   const limited = new Map();
   const uncertain = new Set();
@@ -84,7 +87,6 @@ export function observations(matches, { seat, text, lastWord }, size, acts = [])
     verify(m && typeof m.kind === 'string');
     const { kind, target, anchor, score, source, demoted, relationScore } = m;
     verify(m.conditional === undefined || m.conditional === true && intents.has(kind));
-    if (m.conditional || kind === 'conditional') uncertain.add(target);
     let { withheld } = m;
     verify(source === undefined || source === 'sequence' || source === 'relations');
     verify(withheld === undefined || intents.has(kind) &&
@@ -102,12 +104,15 @@ export function observations(matches, { seat, text, lastWord }, size, acts = [])
       intents.has(kind) && source === 'sequence' && !withheld);
     const actors = attributed(m, seat, size);
     if (lastWord && vote || target === seat && (kind === 'suspect' || kind === 'trust')) continue;
+    // 先隔离票种再合并同席候选，警选中的否定、撤票不能撤销另一处放逐票。
+    if (vote && accepts && !accepts(target, anchor)) continue;
+    if (m.conditional || kind === 'conditional') uncertain.add(target);
     if (modifiers.has(kind) && kind !== 'conditional') {
       // 序列模型给出转述所在的那次提及。关系模型只给最像票意的提及，不能证明两处分开。
       const place = kind === 'reported' && source === 'sequence' ? anchor : null;
       limited.set(target, [...limited.get(target) ?? [], place]);
     }
-    if (!withheld && retracted(acts, kind, target, anchor)) withheld = 'withdrawn';
+    if (!withheld && retracted(acts, kind, target, anchor, event.sheriff)) withheld = 'withdrawn';
     const key = kind + '-' + target;
     const existing = distinct.get(key);
     if (existing && (!existing.withheld || withheld)) {
@@ -154,7 +159,7 @@ function explicitActs(events, statements) {
     cursor = at;
     const claim = s.kind === 'claim' && (s.mode === 'direct' || s.mode === 'denied');
     const undo = s.mode === 'direct' && (s.scope === 'claim' || s.scope === 'vote');
-    if (s.actor !== s.speaker || !claim && !undo) continue;
+    if (s.ballot || s.actor !== s.speaker || !claim && !undo) continue;
     if (!acts.has(current)) acts.set(current, []);
     acts.get(current).push({ ...s, at });
   }
@@ -245,7 +250,7 @@ export function corroborate(rules, estimated) {
   }
   for (const s of rules.statements) {
     const entry = at(s.eventIndex);
-    const firm = checked.has(s.kind) && s.actor === s.speaker && (s.mode === 'direct' || s.tentative);
+    const firm = !s.ballot && checked.has(s.kind) && s.actor === s.speaker && (s.mode === 'direct' || s.tentative);
     const support = s.kind === 'vote' && !s.tentative ? committed : agreed;
     if (!firm || support.has(same(s))) entry.kept.push(s);
     else if (s.kind === 'vote') entry.kept.push(undo(s));

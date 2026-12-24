@@ -20,8 +20,13 @@ const safeErrors = new Set(['INVALID_ARGUMENTS', 'INVALID_SEMANTIC_MODEL', 'SEMA
 try {
   const { paths, holdout } = argumentsOf(process.argv.slice(2));
   const player = loadPlayer(process.env);
-  const results = compareDatabases(paths, { holdout, decideFn: player.decide });
-  if (player.versions.semanticVersion) results.versions = player.versions;
+  // 同一份对照只允许一种板型，版本取自真正回放的配置。
+  let selected;
+  const results = compareDatabases(paths, { holdout, decideFn: view => {
+    selected ??= player.forBoard(view.counts);
+    return selected.decide(view);
+  } });
+  if (selected?.versions.semanticVersion) results.versions = selected.versions;
   console.log(JSON.stringify(results, null, 2));
 } catch (error) {
   // SQLite、JSON 及算法异常可能包含私有输入或本机路径。命令行只输出固定错误码。

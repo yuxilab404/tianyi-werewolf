@@ -8,7 +8,7 @@
 4. [候选评分](candidates.mjs)列出合法操作。[投票推演](consequences.mjs)按目标得票数分组枚举未定票，统计每种出局、平票和直接终局的分支。估值按局面分排序。
 5. [发言规划](plans.mjs)先选听众和目的，按需查证、复核先前承诺。[披露选择](disclosure.mjs)按[身份和发言窗口](../docs/adr/0017-role-disclosure.md)选择身份、查验及用药。[改票说明](commitments.mjs)只对外引用已核实的本席票型。[表达函数](speech.mjs)只接收获准的栏目、必选项和当轮长度上限。
 
-毒药候选在女巫确知刀口时按狼刀、毒药依次判胜，`goodFinish` 与 `wolfFinish` 只计该目标额外触发的终局。被刀者不因此锁定阵营。详见[技能事实与回合边界](../docs/adr/0018-confirmed-turn-facts.md)。
+八人局的毒药候选在女巫确知刀口时按狼刀、毒药依次判胜，`goodFinish` 与 `wolfFinish` 只计该目标额外触发的终局。被刀者不因此锁定阵营。详见[技能事实与回合边界](../docs/adr/0018-confirmed-turn-facts.md)。
 
 ## 独立替换方法
 
@@ -28,7 +28,9 @@
 
 `interpret(events, size)` 是规则基线。配置本地模型后，`readTable` 用 `interpretEstimates` 处理公开发言。分类器只接收 `seat`、`text` 和 `lastWord`。输出带目标席号、原文定位和未校准分数。`estimate.owners` 保留转述来源候选，`estimate.conflict` 标记互斥结果。模型输出不能生成承诺或实投。规则读出的身份声明、退水、弃票和撤票补入估计，这些条目没有 `estimate`。`readTable` 另附 `confirmed`，只含可供公开发言引用的说法，口径见 [ADR-0012](../docs/adr/0012-merge-evidence.md)。详见 [ADR-0005](../docs/adr/0005-local-understanding.md)。
 
-`boardSize(counts)` 按开局身份数量计算总席数。规则和分类器支持完整十至十二号的定位。当前行动策略、残局和等权投票结算只用于八人标准局。换板型前分别确认角色构成、技能时序、平票规则、投票权、发言和赛后动作契约。
+`boardSize(counts)` 按开局身份数量计算总席数。规则和分类器支持完整十至十二号的定位。[十二人标准局](../docs/twelve-seat.md)单独核验白狼王、守卫和警选。身份估计按狼队与神职分解，当前仅接受内置估值。局中仍有技能和死因未知时，十二人的终局项按单独移除候选席位计算。推演不把未结算的刀口当成必死。
+
+警上发言保留身份和查验。竞选退水只表示退出竞选。选警票与放逐票分别核对。放逐的普通票权为 1，持徽人有投票权时为 1.5，平票候选不参加放逐复投。每次模拟只对一个当前投票窗口有效。
 
 [组合模型](ensemble.mjs)把[序列判断](sequence.mjs)和[来源关系](relations.mjs)合在同一个分类器中。`estimate.source` 指明主判断来自哪一路，`relationScore` 记录同目标、同类别的另一份分数。引文和关系模型识别的否认会留下 `estimate.withheld`。这些候选只用于审计，不与后续有效票意争占位置。支持不足的唯一定票降为倾向，标 `estimate.demoted`。附条件的票意只作倾向，标 `estimate.conditional`，不能用来公开举证，见 [ADR-0014](../docs/adr/0014-conditional-lean.md)。融合方式详见 [ADR-0006](../docs/adr/0006-ensemble.md)。
 

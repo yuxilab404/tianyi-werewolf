@@ -9,17 +9,29 @@ import { check, validateAction } from './contract.mjs';
 import { parseTask } from './task.mjs';
 import { postgame } from './postgame.mjs';
 import { lastUserText } from './input.mjs';
+import { isTwelve, isWolf } from '../../core/board.mjs';
+
+// 同一次报名、用药或开枪，即使可选动作顺序有变，也仍然是同一个窗口。
+function actionWindow(view) {
+  const names = view.options.map(o => o.actionType);
+  if (names.includes('SHERIFF_SPEAK')) return 'SHERIFF_SPEAK';
+  if (names.includes('DAY_SPEAK')) return 'DAY_SPEAK';
+  return names[0].replace('_SKIP_', '_').replace('DAY_VOTE_ABSTAIN', 'DAY_VOTE')
+    .replace('SHERIFF_DECLINE', 'SHERIFF_JOIN').replace('GUARD_PASS', 'GUARD_ACT')
+    .replace(/^WOLF_KING_.+$/, 'WOLF_KING');
+}
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 function identify(request) {
   if (request.type === 'brief') return 'brief';
   if (request.type === 'settlement') return request.action.actionType + '-' + request.round;
-  const { day, phase, round, options } = request.view;
-  const name = options[0].actionType;
+  const { day, phase, round, windowKey } = request.view;
+  const name = actionWindow(request.view);
   // 本席只出局一次。天数和昼夜的描述不能重复开启猎人技能或遗言。
   if (name.startsWith('HUNTER_')) return 'hunter';
   if (name === 'LAST_WORD') return 'last-word';
-  return [day, phase, round, name.replace('_SKIP_', '_').replace('DAY_VOTE_ABSTAIN', 'DAY_VOTE')].join('-');
+  if (name === 'SHERIFF_BADGE') return 'sheriff-badge';
+  return [day, phase, round, name, ...(windowKey ? [windowKey] : [])].join('-');
 }
 
 function decode(text, brief, previousView) {
@@ -40,18 +52,60 @@ function checkResult({ camps, roles }, rows) {
     }
     for (const e of view.events) {
       if (e.type !== 'hunterResult' && e.type !== 'reveal') continue;
-      check((!roles[e.seat] || roles[e.seat] === 'HUNTER') && camps[e.seat] !== 'WOLF', 'RESULT_CONFLICT');
+      const role = e.type === 'reveal' ? e.role ?? 'HUNTER' : 'HUNTER';
+      check((!roles[e.seat] || roles[e.seat] === role) &&
+        (!camps[e.seat] || (camps[e.seat] === 'WOLF') === isWolf(role)), 'RESULT_CONFLICT');
     }
   }
 }
 
+// 白狼王在每次发言后可能收到相同标题的判断窗口。次序取本轮实际已经发言的席数。
+function twelveStage(view, name) {
+  if (name === 'SHERIFF_JOIN') return [1, 0];
+  if (name === 'SHERIFF_ORDER') return [6, 0];
+  const sheriff = name.startsWith('SHERIFF_') || view.windowKey?.startsWith('sheriff-');
+  const base = (sheriff ? 2 : 7) + (view.round === 2 ? 2 : 0);
+  if (name === 'SHERIFF_VOTE' || name === 'DAY_VOTE') return [base + 1, 0];
+  if (name.endsWith('_SPEAK') || name === 'WOLF_KING') {
+    const count = view.events.filter(e => (e.type === 'speech' || e.type === 'missedSpeech') &&
+      !e.lastWord && !!e.sheriff === sheriff && e.day === view.day && e.round === view.round).length;
+    return [base, count];
+  }
+}
+
+// 身份已由本局开局绑定。警徽处置的标题不标日期，以明示的死亡日检查先后关系。
+function lateExit(previous, current, before) {
+  const deaths = current.events.filter(e => e.type === 'death');
+  const own = deaths.find(e => e.seat === current.selfSeat);
+  const day = own?.day ?? current.day;
+  if (day == null || previous.day > day || before === 'SHERIFF_BADGE') return true;
+  const prior = previous.events.find(e => e.type === 'death' && e.seat === previous.selfSeat);
+  if (prior && (prior.day !== day || own && prior.cause !== own.cause)) return true;
+  if (previous.day !== day) return false;
+  const shooter = current.events.find(e => e.type === 'hunterResult' && e.target === current.selfSeat);
+  const origin = own?.cause === 'shot' ? deaths.find(e => e.seat === shooter?.seat) : own;
+  const dawn = origin?.cause === 'night' || current.lastWordNight;
+  const duringElection = origin?.cause === 'explode' &&
+    current.events.some(e => e.type === 'sheriffResult' && e.reason === 'EXPLODE_SWALLOWED');
+  return (dawn || duringElection) && twelveStage(previous, before)?.[0] >= 6;
+}
+
 // 发言和投票按普通轮、PK 轮顺序进行。出局后的技能和遗言有独立窗口。
 function isLate(previous, current) {
-  const before = previous.options[0].actionType;
-  const after = current.options[0].actionType;
+  const before = actionWindow(previous);
+  const after = actionWindow(current);
+  if (after === 'SHERIFF_BADGE') return lateExit(previous, current, before);
+  if (before === 'SHERIFF_BADGE') return true;
   if (before === 'LAST_WORD') return after !== 'LAST_WORD';
-  if (before.startsWith('HUNTER_') && after === 'LAST_WORD') return previous.day !== current.day;
+  if (before.startsWith('HUNTER_')) return after !== 'LAST_WORD' || previous.day !== current.day;
   if (previous.day !== current.day) return previous.day > current.day;
+  if (isTwelve(previous.counts)) {
+    if (after === 'LAST_WORD' || after.startsWith('HUNTER_')) return lateExit(previous, current, before);
+    const a = twelveStage(previous, before);
+    const b = twelveStage(current, after);
+    // 本席发言与自爆二选一，不能在相同的公开发言进度再开独立窗口。
+    if (a && b) return a[0] > b[0] || a[0] === b[0] && a[1] >= b[1];
+  }
   if (previous.phase !== current.phase) return previous.phase === 'day';
   if (before.endsWith('_POISON') && after.endsWith('_SAVE')) return true;
   if (before.startsWith('DAY_') && after.startsWith('DAY_')) {
@@ -62,7 +116,7 @@ function isLate(previous, current) {
 }
 
 // 一次事务锁定同席的读取、决定和去重。调用者拿到 JSON 前必须已提交事务。
-function respond(db, session, input, agentId, now, signal, previousText, { decide, versions }) {
+function respond(db, session, input, agentId, now, signal, previousText, player) {
   const rows = db.prepare('SELECT kind, data FROM decisions WHERE session = ? ORDER BY id').all(session)
     .map(row => ({ kind: row.kind, ...JSON.parse(row.data) }));
   const brief = rows[0]?.brief;
@@ -72,13 +126,15 @@ function respond(db, session, input, agentId, now, signal, previousText, { decid
   const priorDelivery = rows.findLast(r => r.fingerprint === fingerprint);
   if (priorDelivery && (priorDelivery.slot === last.slot || !last.supersedes ||
       priorDelivery.correction !== 'reference' || last.type !== 'turn')) return null;
-  check(rows.every(r => isDeepStrictEqual(r.versions, versions)), 'VERSION_MISMATCH');
+  const bound = brief && (player.forBoard?.(brief.counts) ?? player);
+  check(rows.every(r => bound && isDeepStrictEqual(r.versions, bound.versions)), 'VERSION_MISMATCH');
   const correction = readCorrection(input);
   // 纠错重放原窗口，不能用被更正的这一轮本身来补齐核验所需的事实。
   const previousView = rows.findLast(row => row.type === 'turn' && (!correction || row !== last))?.view;
   const task = correction
     ? retryTask(correction, last, brief, previousText && digest(previousText.replaceAll('\r\n', '\n').trim()), previousView)
     : decode(input, brief, previousView);
+  const { decide, versions } = bound ?? player.forBoard?.(task.brief?.counts) ?? player;
   const slot = identify(task);
   const replacing = Boolean(correction || task.replacesText);
   if (replacing) {
@@ -90,7 +146,7 @@ function respond(db, session, input, agentId, now, signal, previousText, { decid
   const rejected = new Set(rows.map(r => r.supersedes).filter(Boolean));
   if (replacing) rejected.add(last.kind);
   const active = rows.filter(r => !rejected.has(r.kind));
-  check(task.type === 'settlement' || !active.some(r => r.type === 'settlement'), 'GAME_CLOSED');
+  check(task.type === 'settlement' || !rows.some(r => r.type === 'settlement'), 'GAME_CLOSED');
   check(task.type === 'brief' || active.some(r => r.type === 'brief'), 'BRIEF_REQUIRED');
   const record = { type: task.type, slot, attempt, versions, fingerprint, at: now(), deadlineMs: task.deadlineMs ?? null };
   if (replacing) {
@@ -107,10 +163,11 @@ function respond(db, session, input, agentId, now, signal, previousText, { decid
       const { view, deadlineMs } = task;
       check(deadlineMs === null || now() < deadlineMs, 'EXPIRED');
       const earlier = active.filter(r => r.type === 'turn');
-      const observed = rows.filter(row => row.type === 'turn');
+      const observed = rows.filter(row => row.type === 'turn' && !(replacing && row.slot === slot));
       check(!observed.some(r => isLate(r.view, view)), 'STALE_TASK');
       check(!previousView || view.alive.every(s => previousView.alive.includes(s)), 'REVIVED_SEAT');
-      const prior = earlier.map(r => ({ day: r.view.day, action: r.action, audit: r.audit }));
+      const prior = earlier.map(r => ({ day: r.view.day, ...(isTwelve(view.counts) && { round: r.view.round }),
+        action: r.action, audit: r.audit }));
       const { action, audit } = decide({ ...view, prior });
       record.action = validateAction(view, action);
       record.audit = audit;

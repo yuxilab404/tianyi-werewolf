@@ -14,7 +14,13 @@ import { pairFeatures } from '../core/pair-weight.mjs';
 import { loadClassifier, loadPlayer, remember } from '../adapters/dsh/local-model.mjs';
 import { scoreSpeech } from '../evaluation/speech.mjs';
 import { readTable } from '../core/evidence.mjs';
-import { standardEight } from '../core/board.mjs';
+import { standardEight, standardTwelve } from '../core/board.mjs';
+import { createClassifier } from '../core/cnn.mjs';
+import { splitClaims } from '../core/split-claims.mjs';
+import { parseTask } from '../adapters/dsh/task.mjs';
+import { playTask } from '../adapters/dsh/player.mjs';
+import { table } from '../evaluation/table.mjs';
+import { opening, turn } from './twelve-task-fixtures.mjs';
 
 const fields = ['VILLAGER', 'SEER', 'WITCH', 'HUNTER', 'WOLF', 'good', 'wolf',
   'save', 'poison', 'suspect', 'trust', 'vote', 'lean', 'conditional', 'reported',
@@ -264,13 +270,16 @@ test('归属规则和双狼权重按摘要绑定，旧配置仍可原样加载',
   }
 });
 
+function twelveSequence(active) {
+  const channels = fields.toSpliced(5, 0, 'GUARD');
+  return { ...fixture(12), fields: channels, format: 'seat-bilstm-v2',
+    threshold: channels.map(k => active.includes(k) ? .5 : null),
+    head: zeros(channels.length * 96), headBias: zeros(channels.length) };
+}
+
 test('新序列布局按标签过滤遗言，守卫、信任和票意不串位', () => {
   const sequence = fixture(12);
-  const channels = [...fields];
-  channels.splice(5, 0, 'GUARD');
-  const extended = { ...sequence, fields: channels, format: 'seat-bilstm-v2',
-    threshold: channels.map(k => ['GUARD', 'trust', 'vote'].includes(k) ? .5 : null),
-    head: zeros(channels.length * 96), headBias: zeros(channels.length) };
+  const extended = twelveSequence(['GUARD', 'trust', 'vote']);
   const classify = createEnsemble({ ...ensemble(12), sequence: extended });
   // 规则读不出这种自称，结果只来自模型通道。
   const speech = { text: '守卫牌在我手里。我相信十二号。', seat: 11, lastWord: true };
@@ -285,34 +294,47 @@ test('新序列布局按标签过滤遗言，守卫、信任和票意不串位',
   }
 });
 
-test('十二席离线组合锁定两份摘要，重复的自称通道只用指定来源', t => {
+function twelveModels() {
+  const sequence = twelveSequence(['VILLAGER', 'GUARD', 'trust']);
+  const labels = sequence.fields.slice(0, -1);
+  const cnn = {
+    format: 'seat-cnn-v2', boardSize: 12, fields: labels, dim: 8, alphabet: ['守'],
+    threshold: labels.map(() => null), embedding: zeros(40),
+    layers: [{ dilation: 1, kernel: zeros(192), bias: zeros(8) }],
+    head: zeros(8 * labels.length), bias: zeros(labels.length),
+  };
+  return { cnn, sequence };
+}
+
+function modelWorkspace(t) {
   const dir = mkdtempSync(join(tmpdir(), 'ty-labels-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   function save(name, data) {
     const file = join(dir, name);
     const bytes = JSON.stringify(data);
-    writeFileSync(file, bytes);
+    writeFileSync(file, bytes, { flag: 'wx' });
     return [file, createHash('sha256').update(bytes).digest('hex')];
   }
-  const [items] = save('input.json', [{ group: 'a', boardSize: 12, at: '2025-02-01T00:00:00Z', items: [
-    { seat: 1, text: '守卫牌在我手里。', labels: { claim: 'GUARD' }, includesGuard: true },
-  ] }]);
-  const channels = [...fields];
-  channels.splice(5, 0, 'GUARD');
-  const [seq, digest] = save('seq.json', {
-    ...fixture(12), format: 'seat-bilstm-v2', fields: channels,
-    threshold: channels.map(k => ['VILLAGER', 'GUARD'].includes(k) ? .5 : null),
-    head: zeros(channels.length * 96), headBias: zeros(channels.length),
-  });
-  const cnn = channels.slice(0, -1);
-  const [file, sha] = save('cnn.json', {
-    format: 'seat-cnn-v2', boardSize: 12, fields: cnn, dim: 8, alphabet: ['守'],
-    threshold: cnn.map(() => null), embedding: zeros(40),
-    layers: [{ dilation: 1, kernel: zeros(192), bias: zeros(8) }],
-    head: zeros(8 * cnn.length), bias: zeros(cnn.length),
-  });
+  const { cnn, sequence } = twelveModels();
+  const [file, sha] = save('cnn.json', cnn);
+  const [seq, digest] = save('seq.json', sequence);
+  const config = { TIANYI_TWELVE_CNN_FILE: file, TIANYI_TWELVE_CNN_SHA256: sha,
+    TIANYI_TWELVE_SEQUENCE_FILE: seq, TIANYI_TWELVE_SEQUENCE_SHA256: digest };
+  return { dir, save, config, cnn, sequence, file, sha, seq, digest };
+}
+
+const guard = { selfSeat: 11, role: 'GUARD' };
+const remark = { seat: 12, text: '守卫牌在我手里。我相信十号。' };
+const speak = turn(guard, '第1天白天发言', { DAY_SPEAK: [] }, {
+  history: '### 第1天白天公开发言原文\n- 第1天 12号公开发言原文：“' + remark.text + '”',
+});
+
+test('十二席离线评分和在线决策采用同一通道分工，保留守卫与多位席号', t => {
+  const { save, config, cnn, sequence, file, sha, seq, digest } = modelWorkspace(t);
+  const items = [{ ...remark, labels: { claim: 'GUARD', trust: [10] }, includesGuard: true }];
+  const [input] = save('input.json', [{ group: 'a', boardSize: 12, at: '2025-02-01T00:00:00Z', items }]);
   const script = fileURLToPath(new URL('../scripts/score-speech.mjs', import.meta.url));
-  const run = (...args) => JSON.parse(execFileSync(process.execPath, [script, '12', items, ...args],
+  const run = (...args) => JSON.parse(execFileSync(process.execPath, [script, '12', input, ...args],
     { encoding: 'utf8', env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
       TIANYI_SEMANTIC_FILE: file, TIANYI_SEMANTIC_SHA256: sha }, stdio: 'pipe' }));
   const stats = run('--sequence', seq, digest);
@@ -320,8 +342,104 @@ test('十二席离线组合锁定两份摘要，重复的自称通道只用指�
   assert.equal(stats.sequence.metrics.claim.fn, 1);
   assert.equal(stats.model.metrics.claim.fn, 1);
   assert.equal(stats.splitClaims.metrics.claim.tp, 1);
+  assert.equal(stats.splitClaims.metrics.trust.tp, 1);
   assert.throws(() => run('--sequence', seq, 'a'.repeat(64)));
   assert.throws(() => run('--sequence', seq, digest, '--sequence', seq, digest));
+
+  const classify = splitClaims(createClassifier(cnn), createSequence(sequence));
+  assert.equal(classify.boardSize, 12);
+  assert.deepEqual(scoreSpeech(items, 12, classify), stats.splitClaims);
+  const view = parseTask(speak, parseTask(opening(guard)).brief).view;
+  const player = loadPlayer(config);
+  const decision = player.decide(view);
+  const { audit } = decision;
+  assert.equal(audit.semanticVersion, 'twelve-split-v1:' + sha + ':' + digest);
+  assert.deepEqual(audit.evidence.claims, { 12: 'GUARD' });
+  assert.deepEqual(audit.evidence.statements.map(s => [s.estimate.label, s.target]), [['GUARD', null], ['trust', 10]]);
+  assert.deepEqual(audit.evidence.statements, readTable(view, classify).statements);
+  assert.deepEqual(decision, player.forBoard(standardTwelve).decide(view));
+});
+
+test('十二席平民自称只取卷积，其他结果只取序列，任一路板型不符即拒绝', () => {
+  const { cnn, sequence } = twelveModels();
+  cnn.threshold = cnn.fields.map(k => ['VILLAGER', 'WOLF', 'suspect'].includes(k) ? 0 : null);
+  const first = createClassifier(cnn);
+  const second = createSequence(sequence);
+  const matches = splitClaims(first, second)(remark);
+  assert.deepEqual(matches.map(m => [m.kind, m.score]), [['VILLAGER', 0], ['GUARD', .5], ['trust', .5]]);
+  const eight = createSequence(fixture());
+  for (const [a, b] of [[eight, second], [first, eight], [first, undefined], [null, second]]) {
+    assert.throws(() => splitClaims(a, b), /INVALID_TWELVE_MODEL/);
+  }
+});
+
+test('十二席两份文件和摘要缺一即拒绝，摘要匹配也要检查格式和人数', t => {
+  const { save, config, cnn, sequence } = modelWorkspace(t);
+  for (const key of Object.keys(config)) {
+    for (const value of [undefined, '', key.endsWith('_FILE') ? 'relative.json' : 'A'.repeat(64)]) {
+      assert.throws(() => loadPlayer({ ...config, [key]: value }), { message: 'TWELVE_CONFIG' });
+    }
+  }
+  for (const [name, model] of [['CNN', cnn], ['SEQUENCE', sequence]]) {
+    const file = 'TIANYI_TWELVE_' + name + '_FILE';
+    const sha = 'TIANYI_TWELVE_' + name + '_SHA256';
+    const invalid = changes => assert.throws(() => loadPlayer({ ...config, ...changes }), { message: 'INVALID_TWELVE_MODEL' });
+    invalid({ [sha]: '0'.repeat(64) });
+    invalid({ [file]: config[file] + '.missing' });
+    const [other, hash] = save(name + '-eight.json', { ...model, boardSize: 8 });
+    invalid({ [file]: other, [sha]: hash });
+  }
+  const [legacy, digest] = save('legacy.json', fixture(12));
+  assert.throws(() => loadPlayer({ ...config, TIANYI_TWELVE_SEQUENCE_FILE: legacy,
+    TIANYI_TWELVE_SEQUENCE_SHA256: digest }), /INVALID_TWELVE_MODEL/);
+  assert.throws(() => loadPlayer({ ...config, TIANYI_SEMANTIC_FILE: config.TIANYI_TWELVE_CNN_FILE,
+    TIANYI_SEMANTIC_SHA256: config.TIANYI_TWELVE_CNN_SHA256 }), /INVALID_SEMANTIC_MODEL/);
+});
+
+test('只有旧样例省略配置时默认八人，人数相同但角色不符也拒绝', t => {
+  const { config } = modelWorkspace(t);
+  for (const player of [loadPlayer({}), loadPlayer(config)]) {
+    assert.equal(player.forBoard(), player.forBoard(standardEight));
+    for (const counts of [{}, { ...standardEight, WOLF: 3 }, { ...standardTwelve, GUARD: 0, VILLAGER: 5 }]) {
+      assert.throws(() => player.forBoard(counts), /UNKNOWN_BOARD/);
+    }
+  }
+});
+
+test('同席重启只核对本局板型的权重，八席与十二席独立切换和恢复', t => {
+  const { dir, save, config, cnn, sequence } = modelWorkspace(t);
+  const [file, sha] = save('eight.json', ensemble(8));
+  const eight = { TIANYI_SEMANTIC_FILE: file, TIANYI_SEMANTIC_SHA256: sha };
+  const both = loadPlayer({ ...eight, ...config });
+  const onlyEight = loadPlayer(eight);
+  const onlyTwelve = loadPlayer(config);
+  assert.equal(both.forBoard(standardEight).versions.semanticVersion, 'seat-ensemble-v1:' + sha);
+  assert.deepEqual(both.forBoard(standardEight).versions, onlyEight.versions);
+  assert.deepEqual(both.forBoard(standardTwelve).versions, onlyTwelve.forBoard(standardTwelve).versions);
+  assert.equal(onlyEight.forBoard(standardTwelve).versions.semanticVersion, undefined);
+  assert.equal(onlyTwelve.forBoard(standardEight).versions.semanticVersion, undefined);
+  const send = (sessionId, text, player) => playTask({ directory: dir, sessionId, text, player });
+  const game = table();
+  const first = send('eight', game.next().value.prompt, both);
+  const step = game.next(first).value;
+  send('twelve', opening(guard), both);
+  const guardNight = turn(guard, '第1夜守卫行动', { GUARD_ACT: [10], GUARD_PASS: [] });
+  assert(send('twelve', guardNight, both));
+  const updated = ensemble(8);
+  updated.limits.sequenceVote = .9;
+  const [other, digest] = save('other-eight.json', updated);
+  const changedEight = loadPlayer({ ...config, TIANYI_SEMANTIC_FILE: other, TIANYI_SEMANTIC_SHA256: digest });
+  assert.throws(() => send('eight', step.prompt, changedEight), /VERSION_MISMATCH/);
+  assert.throws(() => send('twelve', speak, onlyEight), /VERSION_MISMATCH/);
+  for (const [name, model] of [['CNN', cnn], ['SEQUENCE', sequence]]) {
+    const [path, hash] = save(name + '-new.json', { ...model, threshold: model.threshold.with(0, .4) });
+    const changed = loadPlayer({ ...eight, ...config,
+      ['TIANYI_TWELVE_' + name + '_FILE']: path, ['TIANYI_TWELVE_' + name + '_SHA256']: hash });
+    assert.throws(() => send('twelve', speak, changed), /VERSION_MISMATCH/);
+  }
+  assert.equal(send('eight', step.prompt, onlyEight).actionType, step.kind);
+  assert.equal(send('twelve', speak, changedEight).actionType, 'DAY_SPEAK');
+  assert.equal(send('twelve', speak, both), null);
 });
 
 test('v3 权重按声明的尺寸加载，尺寸缺项、越界或与权重不符时拒绝', () => {
