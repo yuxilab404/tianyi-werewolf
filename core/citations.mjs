@@ -5,6 +5,7 @@ import { citationClauses } from './language.mjs';
 // 这层只撤销公开引用资格。估值、预测和原始语义审计都继续使用原表。
 // 无法判清收回的是哪一次表态时，同一发言人重新明确表态前不据此亮身份或指控。
 const revision = /撤回|收回|作废|取消|更正|改口|说错|口误|反话|玩笑|才怪|排除/u;
+const retracts = /撤回|收回|作废|取消|更正|说错/u;
 export const revises = text => revision.test(text.replace(/\s/gu, ''));
 
 const ownVote = s => (s.kind === 'vote' || s.kind === 'abstain') && isExile(s) && s.actor === s.speaker;
@@ -153,9 +154,9 @@ function trackRevisions(table, counts) {
     }
   }
   // 先匹配撤销范围，再核对同一条原文中的先后。只有原表认可的来源能重新生效。
-  function withdrawn(s) {
+  function withdrawn(s, accept = () => true) {
     const subject = topic(s.kind);
-    const last = revisions.findLast(r => r.actor === s.actor && r.index >= s.eventIndex &&
+    const last = revisions.findLast(r => r.actor === s.actor && r.index >= s.eventIndex && accept(r) &&
       refers(r, s.target) && (!r.except || r.except !== s.target) && (!r.kind || r.kind === s.kind) &&
       (subject !== 'vote' || r.window === windowKey(s)) && (subject !== 'claim' || !r.role || r.role === s.role) &&
       (r.topic === 'all' || r.topic === subject || subject === 'check' && affectsReports(r)));
@@ -166,19 +167,30 @@ function trackRevisions(table, counts) {
   return { sources, revisions, withdrawn };
 }
 
-// 只去掉本人已撤回的矛头，仍保留仅由模型听到的表态。用于判断有没有被集火，不能用于公开举证。
+// 只去掉本人已撤回的矛头，以及原文限定为设例或转述的说法，仍保留仅由模型听到的表态。
+// 用于判断有没有被集火，不能用于公开举证。
 export function standingPressure(table, counts = table.counts) {
   const { signals = [], announced = {}, tentative = {}, statements = [] } = table;
-  const { revisions, withdrawn } = trackRevisions(table, counts);
-  if (!revisions.length) return { signals, announced, tentative };
+  const { sources, withdrawn } = trackRevisions(table, counts);
+  // 同一主张在原文里只以设例或转述出现，且没有别的分句由本人谈到该席，才排除。
+  // 只是分句里带有“某人说”并不够：真实发言中这类句子多半仍在表达本人的怀疑，交给模型判断。
+  const borrowed = s => {
+    const about = (sources.get(s.eventIndex) ?? []).filter(c => c.target === s.target);
+    return about.some(c => c.kind === s.kind) && !about.some(c => c.personal);
+  };
+  // “排除其他可能”“一次口误”之类没说收回什么，公开举证时从严停用，这里不能当作已经不再施压。
+  // 同一段内还须在原文找到那句表态并排在撤回之前，只有模型听到时无从判断先后。
+  const explicit = s => r => (r.topic !== 'all' || r.targets || retracts.test(r.clauses[r.at].body)) &&
+    (r.index !== s.eventIndex || r.clauses.some((c, i) => i < r.at && confirms(c, s)));
+  const stands = s => !withdrawn(s, explicit(s)) && !borrowed(s);
   // 票向的撤回按轮次核对，汇总后的信号和去向没有轮次，要找回原表态。
   const active = (actor, target) => {
     const source = statements.findLast(s => ownVote(s) && s.actor === actor && s.target === target);
-    return !source || !withdrawn(source);
+    return !source || stands(source);
   };
   const directions = map => Object.fromEntries(Object.entries(map).filter(([seat, target]) => active(Number(seat), target)));
   return { announced: directions(announced), tentative: directions(tentative),
-    signals: signals.filter(s => s.kind === 'vote' ? active(s.actor, s.target) : !withdrawn(s)) };
+    signals: signals.filter(s => s.kind === 'vote' ? active(s.actor, s.target) : stands(s)) };
 }
 
 export function citationTable(table, counts = table.counts) {

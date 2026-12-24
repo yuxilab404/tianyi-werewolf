@@ -115,6 +115,32 @@ test('集火人数不计已撤回的怀疑和票向，重新表态后恢复', ()
   assert.equal(run([...vague, ...retract], heard).audit.plan.identity, undefined);
 });
 
+test('假设和转述不算集火，说完假设又本人表态时照算', () => {
+  const potions = [{ day: 1, seat: 5, kind: 'save' }];
+  const run = (text, decider = decide) => decider(view([3, 4].map(s => say(s, text)), { role: 'WITCH', privateInfo: { potions } }));
+  for (const text of ['我做个假设：我怀疑2号。', '我做个假设：我投2号。', '我做个假设：我验2号是狼。',
+    '假如我怀疑2号，你们怎么看？', '5号说：“我怀疑2号。”']) {
+    const { action, audit } = run(text);
+    assert.equal(audit.plan.pressedBy, undefined, text);
+    assert.equal(audit.plan.identity, undefined, text);
+    assert.doesNotMatch(action.speech, /我是女巫|解药/, text);
+  }
+  assert.deepEqual(run('我做个假设：我怀疑5号。说回来，我怀疑2号。').audit.plan.pressedBy, [3, 4]);
+  // 模型把假设听成怀疑时同样排除。
+  const heard = createDecider({ ...versions, semanticVersion: 'fixture', classify: Object.assign(({ text }) =>
+    [{ kind: 'suspect', target: 2, score: .9, anchor: [text.indexOf('2号'), text.indexOf('2号') + 2] }], { boardSize: 8 }) });
+  assert.equal(run('我做个假设：我怀疑2号。', heard).audit.plan.identity, undefined);
+  assert.deepEqual(run('2号这张牌我不放心。', heard).audit.plan.pressedBy, [3, 4]);
+  // 顺带提到排除、口误或收回旧理由，不等于收回眼前的怀疑。同一段先说后撤才算。
+  for (const text of ['2号这张牌我不放心。不因一次口误定狼。', '2号排除了其他可能，我不放心。', '这条旧理由今天撤回。2号这张牌我不放心。']) {
+    assert.deepEqual(run(text, heard).audit.plan.pressedBy, [3, 4], text);
+  }
+  assert.equal(run('我怀疑2号。我收回刚才这句。').audit.plan.pressedBy, undefined);
+  // 明确撤回后再随口提到口误，撤回仍然有效。
+  const later = ['我怀疑2号。', '撤回我刚才的怀疑。', '不因一次口误定狼。'].flatMap(text => [3, 4].map(s => say(s, text)));
+  assert.equal(decide(view(later, { role: 'WITCH', privateInfo: { potions } })).audit.plan.pressedBy, undefined);
+});
+
 test('不请报查杀的人核对自己的查杀', () => {
   const { action, audit } = decide(view([say(1, '我是预言家。我验7号是狼。')], { counts: standardTwelve, alive: twelveSeats,
     sheriffSeat: 1 }));
