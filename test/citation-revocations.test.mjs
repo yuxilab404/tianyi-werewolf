@@ -325,6 +325,17 @@ for (const { counts, role, selfSeat, name } of [
     assert.deepEqual(shown([say('不做假设。我投3号。')], counts).announced, { 1: 3 });
   });
 
+  test(name + '先核对引语施事者和设例对象，讨论别人的假设不取消自己的报验', () => {
+    const direct = '我是预言家。' + check + '。';
+    for (const lead of ['我这样说：', '我对2号这样说：', '本人跟2号这么讲：', '我会这么说：',
+      '2号的假设有问题。', '我不赞同2号的假设。', '他的例子没道理。', '关于3号的推演，我持保留意见。']) {
+      assert.equal(run(lead + direct).audit.plan.identity, role, lead);
+    }
+    for (const lead of ['他这样说：', '2号对我这么说：', '如果我这样说：', '2号的假设是：']) {
+      assert.equal(run(lead + direct).audit.plan.identity, undefined, lead);
+    }
+  });
+
   test(name + '按说话人和陈述边界恢复直接表态', () => {
     const direct = '我是预言家，' + check + '。';
     for (const line of [direct, '我对2号说：' + direct, direct + '这是我说的。', '我明确声明：' + direct,

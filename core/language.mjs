@@ -222,15 +222,28 @@ const illustration = /假定|假设|假使|设想|想象|试想|换位想|比如
 const quotation = /原话|原句|(?:说|讲)过?的(?!是)|复述|转述|引用|来自\d+号|(?:他|她|别人|某人|有人|\d+号)的(?:话|意思|说法|发言|报验)/u;
 const retrospective = /^(?:这|那|此|刚才|前面|上面|以上|上述|上文|刚刚|前一|说的是)/u;
 const deniedSpeech = /^(?:我)?(?:并)?(?:(?:从来?)?没(?:有)?|从未|不曾)(?:这么|这样)?(?:说|讲|表示|声称|承诺|提到|表述)过?$/u;
-const ownSpeech = /^(?:我|本人)(?:(?:对|向|跟)(?:你|他|她|\d+号))?(?:说|讲|表述)过?$/u;
-const otherVoice = /(?:他|她|有人|别人|某人|\d+号|这样|这么|让我|口气)(?:刚才|昨天|也|会|想|曾经|曾|才|还|这样|这么)*(?:说|讲|表述)过?$/u;
+// 先取施事者，再解析受话人和修饰语。“我对他这样说”和“他对我这样说”的末尾相同。
+const speechVerb = /(?:说|讲|表述)过?$/u;
+const addressee = /(?:对|向|跟)(?:你|他|她|\d+号)$/u;
+const manner = /(?:刚才|昨天|也|会|想|曾经|曾|才|还|这样|这么)+$/u;
+
+function otherVoice(text) {
+  if (!speechVerb.test(text)) return false;
+  const phrase = text.replace(speechVerb, '');
+  const actor = phrase.replace(manner, '').replace(addressee, '').replace(manner, '');
+  if (/^(?:我|本人)$/u.test(actor)) return false;
+  return /(?:他|她|有人|别人|某人|\d+号|让我|口气)$/u.test(actor) || /(?:这样|这么)$/u.test(phrase);
+}
 
 // 在引导词处判断否定，不能用句子中与设例无关的否定排除整个假设。
-function opensExample(text) {
+function opensExample({ text, colon }) {
   const cue = illustration.exec(text);
   if (!cue) return false;
   const before = text.slice(0, cue.index);
   const after = text.slice(cue.index + cue[0].length);
+  // 所属短语把假设当成讨论对象。若后面直接引出正文，仍按引语核对。
+  if (!colon && /(?:他|她|你|我|本人|别人|某人|\d+号)的$/u.test(before) &&
+      !/^(?:是|如下)$/u.test(after)) return false;
   return !/(?:别|不|没|并非|无需|不必)(?:用|要|有|是|需要)?(?:再|在)?(?:做|作|说|举)?(?:个)?$/u.test(before) &&
     !/^(?:并)?不成立/u.test(after);
 }
@@ -254,7 +267,7 @@ function citationFrames(parts, roles, speaker) {
       introduced = false;
       block = [];
     }
-    const demo = opensExample(text);
+    const demo = opensExample(part);
     const pointer = retrospective.test(text) || /^我(?:刚才|只|在)/u.test(text) && (part.end || !next);
     const confirmed = confirmedBySpeaker.test(text);
     const quote = quotation.test(text) && !confirmed && !/失实|误解|不准确|不成立/u.test(text);
@@ -268,7 +281,7 @@ function citationFrames(parts, roles, speaker) {
       continue;
     }
     if (demo || /^(?:我)?(?:如果|假如|要是|倘若|若)(?:$|我(?:是|说|讲))/u.test(text)) example = true;
-    const linked = deniedSpeech.test(text) || otherVoice.test(text) && !ownSpeech.test(text) ||
+    const linked = deniedSpeech.test(text) || otherVoice(text) ||
       quote && (part.colon || /(?:是|如下|原话|说的|一句|念|一下|转述|复述)$/u.test(part.source)) || part.colon && /说话|复读/u.test(text);
     // 另起的有主引文有自己的来源。末尾对这段引文的说明不能追溯到先前本人的报验。
     if (next?.scope.parent === part.scope && (linked || quotedSource(text, part, next, speaker))) block = [];
