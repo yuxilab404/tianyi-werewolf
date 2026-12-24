@@ -7,8 +7,10 @@ function checks({ reports, report }, space) {
   const choices = [
     reports.map(c => `我第${c.day}晚验${c.seat}号是${c.wolf ? '狼' : '好人'}。`).join(''),
     reports.map(c => `第${c.day}晚验${result(c)}。`).join(''),
-    reports.map(result).join('。'),
   ];
+  // 仅当省去标签与称呼后仍无法交代全部夜次，才允许省略时间。
+  if (choices.at(-1).length <= space) return choices;
+  choices.push(reports.map(result).join('。'));
   // 先保全部结果，再保最新结果和承诺对象。标签不能挤掉本来放得下的查验。
   if (choices.at(-1).length > space) {
     const recent = reports.at(-1);
@@ -25,7 +27,7 @@ function medicines(potions) {
   return [used + warning, used, potions.map(p => `${p.day}晚${p.kind === 'save' ? '救' : '毒'}${p.seat}号`).join('、')];
 }
 
-function respond({ rivalRole, rivals, response, contrary }) {
+function respond({ rivalRole, rivals, challenges, contrary }) {
   const parts = [];
   if (rivals) {
     const role = names[rivalRole];
@@ -35,9 +37,9 @@ function respond({ rivalRole, rivals, response, contrary }) {
     const { actor, target, kind } = contrary;
     parts.push(`${actor}号报${target}号${kind === 'checkWolf' ? '查杀' : '金水'}，与我的查验冲突。`);
   }
-  if (response) {
-    const by = response.actor + '号';
-    switch (response.kind) {
+  for (const kind of new Set(challenges?.map(issue => issue.kind))) {
+    const by = challenges.filter(issue => issue.kind === kind).map(issue => issue.actor + '号').join('、');
+    switch (kind) {
       case 'checkWolf': parts.push(`${by}报我查杀，我不认可这次指认。`); break;
       case 'suspect': parts.push(`${by}怀疑我。我不同意，请核对我的发言和票型。`); break;
       case 'vote': parts.push(`${by}说要投我。我不同意，请核对我前后表态。`); break;
@@ -47,21 +49,101 @@ function respond({ rivalRole, rivals, response, contrary }) {
   return parts.join('');
 }
 
-// 在获准的栏目中标明答复对象。保留未加称呼的版本，不挤掉短上限内的查验和定票。
-export function addressAnswer({ response, goal }, fields) {
-  if (response?.kind !== 'address' || goal === 'explain-vote') return fields;
-  const { actor, topic, ballot } = response;
-  const key = { identity: '身份声明', checks: '查验结果', plan: fields.当前判断 ? '当前判断' : '行动计划' }[topic];
-  const texts = fields[key];
-  if (Array.isArray(texts)) return { ...fields, [key]: [`回应${actor}号。${texts[0]}`, ...texts] };
-  let answer;
-  if (topic === 'identity') answer = '我暂不公开具体身份。';
-  else if (topic === 'checks') answer = '我没有可以公开的查验结果。';
-  else if (topic === 'ballot') {
-    answer = ballot ? `第${ballot.day}天${ballot.round === 2 ? '复投' : '首投'}我${ballot.target ? '投了' + ballot.target + '号' : '弃票'}。`
-      : '还没有可核对的本席投票记录。';
+// 一项答复可回应多席。称呼跟着被问的主张，便于缩短时单独省去称呼。
+const address = actors => '回应' + [...new Set(actors)].join('号、') + '号';
+const options = field => Array.isArray(field) ? field : [field];
+
+export function addressAnswer(plan, fields, required, limit) {
+  const questions = plan.questions ?? [];
+  const asks = topic => questions.filter(q => q.topics.includes(topic));
+  const answers = [];
+  const recipients = new Map();
+  const note = (q, topic, field) => answers.push({ id: q.id, actor: q.actor, topic, field });
+  let suspicion;
+  const current = fields.当前判断 ? '当前判断' : '行动计划';
+  const reply = (topic, field, refusal) => {
+    const requests = asks(topic);
+    if (!requests.length) return;
+    if (fields[field] && !refusal) {
+      if (!recipients.has(field)) recipients.set(field, new Set());
+      for (const q of requests) {
+        recipients.get(field).add(q.actor);
+        note(q, topic, field);
+      }
+    } else if (refusal) {
+      const key = '回应质疑';
+      const prefix = address(requests.map(q => q.actor)) + '，';
+      const before = options(fields[key] ?? '');
+      fields[key] = [before[0] + prefix + refusal[0], before.at(-1) + prefix + refusal[1],
+        before.at(-1) + refusal[1]];
+      for (const q of requests) note(q, topic, key);
+    }
+  };
+  reply('identity', '身份声明', fields.身份声明 ? null : ['我暂不公开具体身份。', '我暂不亮身份。']);
+  reply('checks', '查验结果', fields.查验结果 ? null : ['我没有可以公开的查验结果。', '暂无查验可报。']);
+  reply('plan', current);
+  if (asks('suspicion').length) {
+    if (plan.livingHit) reply('suspicion', '查验结果');
+    else {
+      // 票向和身份判断分开批准，同分时不靠轮序点人。
+      const compare = plan.lean && plan.stance?.suspicion === plan.target;
+      suspicion = compare ? `我更怀疑${plan.target}号。` :
+        plan.point?.kind === 'revealed' && plan.point.wolf ? `${plan.target}号已翻狼。` :
+          '我还分不出谁最可疑。';
+      const variants = options(fields[current]);
+      fields[current] = [...variants.map(text => suspicion + text), ...variants];
+      reply('suspicion', current);
+    }
   }
-  return answer ? { ...fields, 回应质疑: (fields.回应质疑 ?? '') + `回应${actor}号，${answer}` } : fields;
+  if (plan.continuity?.history) {
+    const key = fields.回应质疑 ? '票型核对' : '回应质疑';
+    fields[key] = plan.continuity.history;
+    for (const q of asks('history')) {
+      for (const topic of q.topics.filter(t => ['ballot', 'history', 'basis'].includes(t))) note(q, topic, key);
+    }
+  }
+  const reason = plan.livingHit ? '查验结果' : fields.判断依据 ? '判断依据' :
+    plan.rivals || plan.contrary || plan.response?.kind === 'checkWolf' ? '回应质疑' : undefined;
+  for (const q of asks('basis')) {
+    if (q.topics.includes('history') || !fields[reason]) continue;
+    note(q, 'basis', reason);
+    if (!q.topics.some(t => ['suspicion', 'plan', 'identity', 'checks'].includes(t))) {
+      if (!recipients.has(reason)) recipients.set(reason, new Set());
+      recipients.get(reason).add(q.actor);
+    }
+  }
+  const dependsOn = {};
+  const bind = (key, ...refs) => {
+    const present = refs.filter(other => fields[other]);
+    if (fields[key] && present.length) dependsOn[key] = present;
+  };
+  const premise = plan.stance?.drivers.includes('contested-report') ? '回应质疑' : reason;
+  bind('争票', current, fields.当前判断 && premise);
+  bind('改票条件', current, premise);
+  if (fields.跟进 && fields.跟进 === plan.stance?.condition) bind('跟进', current, premise);
+  if (plan.stance?.topicSeat && fields.当前判断) bind('判断依据', '当前判断');
+  // 极短上限由决策层明确降级，普通倾向没有“过”或“待定”这样的等义变体。
+  let degraded;
+  if (required.includes('当前判断') && limit < Math.min(...fields.当前判断.map(s => [...s].length))) {
+    degraded = { field: '当前判断', reason: 'limit', strength: plan.stance?.strength };
+    fields.当前判断 = ['待定', '过'];
+  }
+  for (const [key, actors] of recipients) {
+    const texts = options(fields[key]);
+    fields[key] = [...texts.map(text => address(actors) + '。' + text), ...texts];
+  }
+  // 同一栏目内可能只留下票向。记录可回答各问题的实际变体，裁短后不冒记已答。
+  for (const item of answers) {
+    const { field, topic } = item;
+    item.variants = options(fields[field]).flatMap((text, i) => {
+      if (topic === 'suspicion' && field === current && !text.includes(suspicion)) return [];
+      if (degraded?.field === field) return [];
+      return [i];
+    });
+  }
+  const priority = [...new Set(['改票说明', '票型核对', '回应质疑', current,
+    ...answers.map(a => a.field), '判断依据', '身份声明', '改票条件', '争票', '跟进', '追问'])].filter(k => fields[k]);
+  return { fields, required, priority, dependsOn, answers, ...(degraded && { degraded }) };
 }
 
 export function roleFields(plan, limit, action) {

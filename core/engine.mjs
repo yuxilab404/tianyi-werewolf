@@ -6,11 +6,11 @@ import { forecastVotes } from './forecast.mjs';
 import { infer, weight } from './worlds.mjs';
 import { evaluateCandidates, rankCandidates, scoreAction, strategy } from './candidates.mjs';
 import { reviewPlan, planSpeech } from './plans.mjs';
-import { express } from './speech.mjs';
+import { deliver } from './speech.mjs';
 
 const daytime = new Set(['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN']);
 
-export const versions = Object.freeze({ algorithmVersion: 'local-rules-14', strategyVersion: strategy.version });
+export const versions = Object.freeze({ algorithmVersion: 'local-rules-15', strategyVersion: strategy.version });
 
 // 替换函数仅用于受控的本地对照。任务解析、合法性、可见性和提交仍由同一条路径负责。
 export function createDecider({ algorithmVersion, strategyVersion, semanticVersion, classify, predict = forecastVotes, weigh = weight,
@@ -82,6 +82,41 @@ function ordered(candidates, view, rank) {
   return result.map(v => original.get(v));
 }
 
+// 可替换的选择器只在当前决策已批准的语句中取舍。即使目标字段没变，也不允许换掉主张文字。
+function checkSelection(plan, approved) {
+  if (plan?.actionType !== approved.actionType || plan.target !== approved.target || !plan.fields ||
+      !Array.isArray(plan.required) || approved.required.some(k => !plan.required.includes(k))) {
+    throw new Error('发言规划与已选动作不符');
+  }
+  for (const [key, items] of Object.entries(plan.fields)) {
+    const allowed = [approved.fields[key]].flat();
+    if (!Object.hasOwn(approved.fields, key) || [items].flat().some(text => !allowed.includes(text)) ||
+        approved.dependsOn?.[key]?.some(k => !plan.dependsOn?.[key]?.includes(k))) {
+      throw new Error('发言规划包含未批准的主张');
+    }
+  }
+  // 筛选器不能把试探写入跨轮承诺，也不能伪造历史答复。按获准原句重新映射下标。
+  const { fields, required, priority, dependsOn } = plan;
+  const answers = approved.answers?.map(item => {
+    const texts = item.variants.map(i => [approved.fields[item.field]].flat()[i]);
+    const variants = [fields[item.field]].flat().flatMap((s, i) => texts.includes(s) ? [i] : []);
+    return { ...item, variants };
+  });
+  return { ...approved, fields, required, priority, dependsOn, ...(answers && { answers }) };
+}
+
+function answerDelivery(plan, selected) {
+  return plan.questions.flatMap(q => q.topics.map(topic => {
+    const approved = plan.answers.find(a => a.id === q.id && a.topic === topic);
+    const kept = selected.find(item => item.field === approved?.field);
+    const delivered = Boolean(kept && approved.variants.includes(kept.variant));
+    const result = { id: q.id, actor: q.actor, eventIndex: q.eventIndex, topic, delivered };
+    if (approved) result.field = approved.field;
+    if (!delivered) result.reason = !approved ? 'not-approved' : kept ? 'variant' : 'omitted';
+    return result;
+  }));
+}
+
 function evaluate(input, methods) {
   const table = readTable(input, methods.classify);
   const view = visibleView(input, table.events);
@@ -109,19 +144,30 @@ function evaluate(input, methods) {
   const queries = {
     estimate: seat => snapshot(estimates[seat]), prediction: seat => votePredictions[seat],
     consequences: () => snapshot(selected),
+    compare: () => snapshot(alternatives),
+    supports: (eventIndex, kind, target) => !methods.classify || table.statements.some(s =>
+      s.eventIndex === eventIndex && s.actor === s.speaker && s.kind === kind && s.target === target &&
+      s.estimate && !s.estimate.withheld && !s.estimate.conflict && !s.estimate.conditional && s.mode === 'uncertain'),
     tied: () => methods.rank === rankCandidates && alternatives[1]?.score === selected.score,
   };
   // 推测可参与加权和预测。公开举证只用规则与模型都认可的说法，不能仅据模型命中指称某人跳身份或改票。
   const publicTable = table.confirmed ?? table;
-  const plan = methods.plan(...snapshot([view, selected, publicTable, checks, change]), queries);
-  if (customPlan && (plan?.actionType !== actionType || plan.target !== target)) {
-    throw new Error('发言规划与已选动作不符');
-  }
+  const args = [view, selected, publicTable, checks, change];
+  const proposed = methods.plan(...snapshot(args), queries);
+  const plan = customPlan ? checkSelection(proposed, planSpeech(...args, queries)) : proposed;
   const spoken = actionType === 'DAY_SPEAK' || actionType === 'LAST_WORD';
   const action = { actionType, actionData: target && !spoken ? { targetSeat: target } : {} };
+  const delivery = {};
   for (const field of ['speech', 'voteReason']) {
     const limit = view.limits?.[field];
-    if (limit != null) action[field] = express({ fields: plan.fields, required: plan.required }, limit);
+    if (limit == null) continue;
+    const { fields, required, priority, dependsOn } = plan;
+    const result = deliver({ fields, required, priority, dependsOn }, limit);
+    action[field] = result.text;
+    delivery[field] = result.delivery;
+    if (field === 'speech' && plan.questions?.length) {
+      delivery[field].answers = answerDelivery(plan, result.delivery.selected);
+    }
   }
   const { ballots, signals, claims, statements, announced, tentative, cast } = table;
   const { confirmed } = table;
@@ -134,7 +180,7 @@ function evaluate(input, methods) {
     evidence: { ballots, signals, statements, claims, announced, tentative, cast,
       ...(confirmed && { confirmed: { ballots: confirmed.ballots, signals: confirmed.signals, claims: confirmed.claims,
         announced: confirmed.announced, tentative: confirmed.tentative } }) },
-    alternatives, selected: { actionType, target }, plan, change,
+    alternatives, selected: { actionType, target }, plan, delivery, change,
     wolfProbabilities: Object.fromEntries(Object.entries(estimates).map(([s, v]) => [s, v.wolf])),
     roleCertainty: Object.fromEntries(Object.entries(estimates).map(([s, v]) => [s, v.certain])),
   };

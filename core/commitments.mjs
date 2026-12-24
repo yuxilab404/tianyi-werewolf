@@ -37,34 +37,3 @@ export function reasonText({ from, reason }, self) {
     case 'vote-shift': return '我重新比较了各票向的出局风险。';
   }
 }
-
-// 只说明最近一次已核实的失约。跨天只追溯到上一天，不重复交代。
-export function confirmedChange(view, evidence) {
-  const { prior, day, selfSeat } = view;
-  if (!prior?.length) return;
-  for (let index = prior.length - 1; index >= 0; --index) {
-    const row = prior[index];
-    if (row.day < day - 1) break;
-    if (!voting(row.action.actionType)) continue;
-    const change = row.audit?.change;
-    if (!change || change.wasProbe || !reasonText(change, selfSeat)) continue;
-    const pledged = prior[index - 1];
-    if (pledged?.day !== row.day || pledged.action.actionType !== 'DAY_SPEAK' ||
-        !pledged.audit?.plan?.committed || pledged.audit.plan.target !== change.from) continue;
-    const target = row.action.actionData?.targetSeat ?? null;
-    if (target !== change.to || target === change.from) continue;
-    const spoken = evidence.events.some(e => e.type === 'speech' && e.seat === selfSeat &&
-      e.day === row.day && !e.lastWord && e.text === pledged.action.speech);
-    const ballot = evidence.ballots.find(b => b.actor === selfSeat && b.day === row.day &&
-      b.round === 1 && b.target === target);
-    if (!spoken || !ballot) continue;
-    if (prior.slice(index + 1).some(p => p.audit?.plan?.correction?.day === row.day &&
-      p.action.speech?.includes('【改票说明】'))) return;
-    return { day: row.day, from: change.from, to: target, reason: change.reason, eventIndex: ballot.eventIndex };
-  }
-}
-
-export function correctionText(change, self) {
-  const cast = change.to ? `实际投了${change.to}号` : '实际弃票';
-  return `第${change.day}天我说投${change.from}号，${cast}。` + reasonText(change, self);
-}

@@ -1,8 +1,11 @@
 import { disclosure } from './disclosure.mjs';
 import { roleFields, addressAnswer } from './role-fields.mjs';
-import { confirmedChange, correctionText, reasonText, wolfStatus } from './commitments.mjs';
-import { boardSize } from './board.mjs';
-import { speechTokens } from './seat-text.mjs';
+import { reasonText, wolfStatus } from './commitments.mjs';
+import { citationTable } from './citations.mjs';
+import { questionsFor } from './questions.mjs';
+import { assessStance } from './stance.mjs';
+import { appealFor } from './appeal.mjs';
+import { continuityFor } from './continuity.mjs';
 
 export { reviewPlan } from './commitments.mjs';
 
@@ -29,7 +32,7 @@ function publicPoint(target, evidence, alive) {
     if (defense) return { kind: 'conflict', by: accusation.actor, against: defense.actor };
   }
   const moved = evidence.ballots.findLast(b => b.actor === target && b.promised && b.promised !== b.target);
-  if (moved) return { kind: 'switch', day: moved.day, from: moved.promised, to: moved.target,
+  if (moved) return { kind: 'switch', day: moved.day, round: moved.round, from: moved.promised, to: moved.target,
     eventIndex: moved.eventIndex, promiseEventIndex: moved.promiseEventIndex };
   if (accusation) return { kind: 'accused', by: accusation.actor };
   if (evidence.claims[target] === 'SEER') {
@@ -129,46 +132,22 @@ function voteOutlook(target, { announced, tentative }, sources, { alive, selfSea
   return { actor, tied: result.leaders.length > 1 };
 }
 
-// 只处理句首写明受话人的直接提问。问题只选择已有栏目，不能授权亮牌或增加事实。
-function addressedQuestion(text, view, ballots) {
-  const [seat, suffix] = speechTokens(text, boardSize(view.counts));
-  if (seat?.target !== view.selfSeat || suffix?.c !== '号') return;
-  const body = text.slice(suffix.end).normalize('NFKC').replace(/[^\S\n\r]/gu, '');
-  const question = body.match(/^(?:[,:]|(?=你))([^。!?"'“”‘’「」『』\n\r]+)\?/)?.[1];
-  const verb = question?.match(/(投|票)|(验|金水|查杀)|身份|预言家|猎人|女巫|守卫|平民|村民|狼人/);
-  if (!verb || /[号我他她]/.test(question.slice(0, verb.index))) return;
-  if (!verb[1]) return { topic: verb[2] ? 'checks' : 'identity' };
-  const day = /昨天|昨日/.test(question) ? view.day - 1 : /今天|今日/.test(question) ? view.day : null;
-  const round = question.includes('首投') ? 1 : question.includes('复投') ? 2 : null;
-  // “投给谁了”与“已经决定投谁了”只有前者表示已投。缺少时态时仍按原计划发言。
-  const earlier = /昨天|昨日|上(?:一)?轮|上次|刚才|之前/.test(question);
-  const intent = /打算|会|准备|计划|决定|倾向|想投|要投/.test(question);
-  const cast = /已(?:经)?(?:投|弃票|改票)|实投|投过|(?:投|票)[^,;]*了|弃了/.test(question);
-  if (!earlier && (intent || !cast && !round && !question.includes('改票'))) {
-    if (intent || /今天|今日|本轮|这轮|下轮|现在/.test(question)) return { topic: 'plan' };
-    return;
-  }
-  const ballot = ballots.findLast(b => b.actor === view.selfSeat && (day === null || b.day === day)
-    && (!round || b.round === round));
-  return { topic: 'ballot', ...(ballot && { ballot }) };
-}
-
 // 优先回应对本席的直接查杀、怀疑和票向。
 function responseTo(view, evidence) {
   const { day, selfSeat } = view;
+  const addressed = new Map();
   for (const kind of ['checkWolf', 'suspect', 'vote']) {
-    const issue = evidence.signals?.findLast(s => s.target === selfSeat && s.day === day && s.kind === kind);
-    if (issue) return { actor: issue.actor, kind, eventIndex: issue.eventIndex };
+    const issues = evidence.signals?.filter(s => s.target === selfSeat && s.day === day && s.kind === kind) ?? [];
+    for (const { actor, eventIndex } of issues.reverse()) {
+      if (!addressed.has(actor)) addressed.set(actor, { actor, kind, eventIndex });
+    }
   }
-  const lean = Object.keys(evidence.tentative ?? {}).map(Number)
-    .find(actor => actor !== selfSeat && evidence.tentative[actor] === selfSeat);
-  if (lean) return { actor: lean, kind: 'lean' };
-  for (let index = evidence.events.length - 1; index >= 0; index--) {
-    const e = evidence.events[index];
-    if (e.type !== 'speech' || e.day !== day || e.seat === selfSeat || !/[?？]/.test(e.text)) continue;
-    const question = addressedQuestion(e.text, view, evidence.ballots);
-    if (question) return { actor: e.seat, kind: 'address', eventIndex: evidence.eventIndices[index], ...question };
+  for (const actor of Object.keys(evidence.tentative ?? {}).map(Number)) {
+    if (actor !== selfSeat && evidence.tentative[actor] === selfSeat && !addressed.has(actor)) {
+      addressed.set(actor, { actor, kind: 'lean' });
+    }
   }
+  return [...addressed.values()];
 }
 
 function requiredFields(plan) {
@@ -209,10 +188,10 @@ function opposedBy(plan, seat) {
 }
 
 function publicFields(plan, limit) {
-  const { self, target, probe, reconsider, defense, point, actionType, correction } = plan;
+  const { self, target, probe, reconsider, defense, point, actionType } = plan;
   const fields = {};
   const last = actionType === 'LAST_WORD';
-  if (correction) fields.改票说明 = correctionText(correction, self);
+  if (plan.continuity?.correction) fields.改票说明 = plan.continuity.correction;
   if (plan.goal === 'explain-vote') {
     if (reconsider) fields.改票说明 = reasonText(reconsider, self);
     fields.判断依据 = ballotBasis(plan);
@@ -229,55 +208,70 @@ function publicFields(plan, limit) {
         : ['建议大家核对票型后再决定。', '请对票'];
     } else if (defense) {
       fields.行动计划 = target && target !== self
-        ? [`请把我留下，这轮我建议出${target}号。`, `建议出${target}`]
+        ? [`请把我留下，我没有复投权，这轮我建议出${target}号。`, `建议出${target}`]
         : ['请先复查上一轮投我的理由。', '请复查'];
     } else if (!probe) {
       fields.行动计划 = [`我投${target}号。`, `投${target}`];
-      if (plan.otherHit) fields.改票条件 = '若另一名查杀更有机会出局，我会重新考虑合票。';
+      if (plan.otherHit) fields.改票条件 = ['若另一名查杀更有机会出局，我会重新考虑合票。', '若另一查杀票多，我会考虑合票。'];
     } else if (plan.lean) {
-      fields.当前判断 = [`我倾向投${target}号，尚未定票。`, `倾向${target}号`, '待定', '过'];
+      fields.当前判断 = [`我倾向投${target}号，尚未定票。`, `我倾向投${target}号。`, `倾向${target}号`];
       if (point.kind === 'switch') {
         fields.改票条件 = '如果有新证据能解释改票，我会重新考虑。';
-        if (!plan.alreadySpoke) fields.追问 = `${target}号，哪条信息让你改票？`;
       } else if (plan.rivals?.includes(target)) {
         fields.改票条件 = '若对方退水，我会重新评估。';
       } else if (point.kind === 'accused' || focused) {
         fields.改票条件 = '若查验说法被撤回或出现反证，我会重新评估。';
       }
+    } else if (plan.stance?.strength === 'attention') {
+      fields.当前判断 = [`我先关注${target}号，还没定票。`, `关注${target}号，待定`, `关注${target}号`];
     } else {
-      fields.当前判断 = ['我还没定票。', '待定', '过'];
+      fields.当前判断 = ['我还没定票。', '待定'];
+      if (point?.kind === 'opening' || limit === 1) fields.当前判断.push('过');
       if (plan.tied && !basis) fields.判断依据 = '现有信息不足以区分并列候选。';
-      fields.行动计划 = '我会对照大家的发言和实际投票。';
+      if (!plan.lastSpeaker) fields.行动计划 = '我会对照大家的发言和实际投票。';
       if (point?.kind === 'opening' && !plan.reports) fields.追问 = '请说出你最怀疑的对象和理由。';
     }
   }
+  if (plan.stance?.basis) fields.判断依据 = plan.stance.basis;
+  if (plan.stance?.condition && plan.lean) fields.改票条件 = plan.stance.condition;
+  else if (plan.stance?.condition) fields.跟进 = plan.stance.condition;
+  if (plan.outreach?.appeal) fields.争票 = plan.outreach.appeal;
+  if (plan.outreach?.probe) fields.追问 = plan.outreach.probe;
+  if (plan.continuity?.followup) fields.跟进 = plan.continuity.followup;
+  if (plan.lastSpeaker || plan.continuity?.suppressProbe) delete fields.追问;
+
   const required = requiredFields(plan);
   const action = required.includes('行动计划') ? fields.行动计划 : undefined;
   const approved = { ...roleFields(plan, limit, action), ...fields };
-  return { fields: addressAnswer(plan, approved), required };
+  if (plan.goal === 'explain-vote') return { fields: approved, required };
+  return addressAnswer(plan, approved, required, limit);
 }
 
-export function planSpeech(view, chosen, evidence, checks = [], change, sources = {}) {
+export function planSpeech(view, chosen, table, checks = [], change, sources = {}) {
   const { actionType, target } = chosen;
   const intent = purpose(view, actionType);
   if (intent.audience === 'pack' || intent.audience === 'skill') {
-    return { ...intent, ...skillPlan(view, chosen, evidence) };
+    return { ...intent, ...skillPlan(view, chosen, table) };
   }
   const { day, selfSeat, alive, role } = view;
   const speaking = actionType === 'DAY_SPEAK';
   const ballot = intent.goal === 'explain-vote';
+  const evidence = ballot ? table : citationTable(table);
   const plan = { actionType, target, ...intent, self: selfSeat, defense: intent.goal === 'defend' };
   if (ballot && change && !change.wasProbe && change.to === target) {
     plan.reconsider = { from: change.from, reason: change.reason };
   }
-  if (!ballot) {
-    const correction = confirmedChange(view, evidence);
-    if (correction) plan.correction = correction;
+  if (speaking) {
+    plan.questions = questionsFor(view, evidence);
+    if (view.speaking) plan.lastSpeaker = view.speaking.pending.length === 1;
   }
-  const response = responseTo(view, evidence);
+  const issues = responseTo(view, evidence);
+  if (issues.length) plan.challenges = issues;
+  const response = issues[0] ?? plan.questions?.[0];
   if (response) plan.response = response;
   Object.assign(plan, disclosure(view, plan, evidence, checks));
   if (plan.reports) {
+    if (plan.report?.wolf && alive.includes(plan.report.seat)) plan.livingHit = plan.report.seat;
     const conflict = evidence.signals?.findLast(s => ['checkWolf', 'checkGood'].includes(s.kind) &&
       plan.reports.some(c => c.seat === s.target && c.wolf !== (s.kind === 'checkWolf')));
     if (conflict) plan.contrary = conflict;
@@ -312,5 +306,15 @@ export function planSpeech(view, chosen, evidence, checks = [], change, sources 
         wolfStatus(sources.estimate?.(target)) === false)) plan.lean = true;
   }
   plan.committed = speaking && !plan.defense && !plan.probe;
+  if (speaking && !plan.defense) {
+    plan.stance = assessStance(view, plan, evidence, sources);
+    if (plan.stance.strength === 'lean') plan.lean = true;
+    else delete plan.lean;
+  }
+  if (!ballot) {
+    plan.continuity = continuityFor(view, plan, evidence);
+    if (plan.continuity.change) plan.correction = plan.continuity.change;
+    if (speaking && evidence.statements) plan.outreach = appealFor(view, plan, evidence, sources);
+  }
   return { ...plan, ...publicFields(plan, view.limits?.speech) };
 }
