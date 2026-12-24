@@ -28,3 +28,4 @@
 | [0018](./0018-confirmed-turn-facts.md) | 从同一会话的本席视图恢复已经确认的技能事实 | 已采纳 |
 | [0019](./0019-confirm-seat-release.md) | 在缺少占座标记时核对上局释放 | 已采纳 |
 | [0020](./0020-verified-report-conflicts.md) | 核对冒认预言家的报验与本席事实 | 已采纳 |
+| [0021](./0021-claim-likelihood.md) | 按身份声明的条件似然估计合法组合 | 已采纳 |

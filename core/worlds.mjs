@@ -1,3 +1,4 @@
+import { claimEvidence, claimLikelihood } from './claim-likelihood.mjs';
 import { inWindow, maySeeCheck } from './visibility.mjs';
 // 仅适用于两狼、预女猎、三民的八人局。固定按座位和角色顺序遍历。
 import { standardEight as board, eightSeats as seats } from './board.mjs';
@@ -168,13 +169,19 @@ function contraryReports({ role, selfSeat }, evidence, constraints) {
   return found;
 }
 
-export function weight(world, { claims, signals, ballots, contrary }, selfSeat) {
-  let score = 0;
-  for (const [s, role] of Object.entries(claims)) {
-    if (role === 'VILLAGER' || Number(s) === selfSeat) continue;
-    if (world[s] === role) score += 1.5;
-    else if (world[s] === 'WOLF') score += 0.65;
+// 同一段报验带出的怀疑、信任或票向不是第二条身份证据。保留票向供预测使用。
+function distinctSignals(signals) {
+  const key = s => [s.eventIndex, s.actor, s.target].join('/');
+  const byTarget = new Map();
+  for (const s of signals) {
+    const k = key(s);
+    if (!byTarget.has(k) || s.kind === 'checkWolf' || s.kind === 'checkGood') byTarget.set(k, s);
   }
+  return [...byTarget.values()];
+}
+
+export function weight(world, { signals, ballots, contrary, claimScore }, selfSeat) {
+  let score = 0;
   for (const { actor, target, kind } of signals) {
     const wolf = world[target] === 'WOLF';
     if (kind === 'checkWolf' || kind === 'checkGood') {
@@ -198,7 +205,7 @@ export function weight(world, { claims, signals, ballots, contrary }, selfSeat) 
     const wolf = world[actor] === 'WOLF';
     if (target && world[target] === 'WOLF') score += wolf ? -0.8 : 0.22;
   }
-  return Math.exp(Math.min(35, Math.max(-35, score)));
+  return Math.exp(Math.min(35, Math.max(-35, score)) + (claimScore?.(world) ?? 0));
 }
 
 function totals() {
@@ -210,7 +217,10 @@ export function infer(view, evidence, checks, dayAction, weigh = weight) {
   const { worlds, constraints, excludedByPhase, phaseConflict } = enumerateWorlds(view, view.events, checks, dayAction);
   const { claims, signals, ballots } = evidence;
   const contrary = weigh === weight ? contraryReports(view, evidence, constraints) : null;
-  const context = contrary ? { claims, signals, ballots, contrary } : structuredClone({ claims, signals, ballots });
+  const items = contrary ? claimEvidence(view, evidence) : null;
+  const context = items
+    ? { signals: distinctSignals(signals), ballots, contrary, claimScore: claimLikelihood(items) }
+    : structuredClone({ claims, signals, ballots });
   let logarithmic;
   let largest = -Infinity;
   const weights = worlds.map(world => {
@@ -272,5 +282,6 @@ export function infer(view, evidence, checks, dayAction, weigh = weight) {
     stats.certain = certain;
   }
   return { estimates, worlds: worlds.length, constraints, excludedByPhase, phaseConflict,
+    ...(items && { claimEvidence: items }),
     ...(contrary?.size && { reportConflicts: [...contrary.values()] }) };
 }

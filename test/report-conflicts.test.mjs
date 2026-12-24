@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { standardEight as counts, eightSeats as alive } from '../core/board.mjs';
 import { createDecider, decide, versions } from '../core/engine.mjs';
+import { readTable } from '../core/evidence.mjs';
+import { claimEvidence, claimLikelihood } from '../core/claim-likelihood.mjs';
 import { weight } from '../core/worlds.mjs';
 import { parseTask } from '../adapters/dsh/task.mjs';
 import { opening, turn } from '../evaluation/tasks.mjs';
@@ -14,7 +16,15 @@ const input = {
 };
 const say = (seat, text, day = 1) => ({ type: 'speech', day, seat, text, round: 1 });
 const accusation = say(3, '我是预言家。我验1号是狼。');
-const ordinary = createDecider({ ...versions, weigh: (...args) => weight(...args) });
+// 对照只拿掉报验冲突修正，固定相同的声明似然。替换权重不自动应用默认声明层。
+function ordinary(view) {
+  const items = claimEvidence(view, readTable(view));
+  const claimScore = claimLikelihood(items);
+  const weigh = (world, evidence, self) => weight(world, { ...evidence, claimScore }, self);
+  const result = createDecider({ ...versions, weigh })(view);
+  result.audit.claimEvidence = items;
+  return result;
+}
 
 test('对跳者报出与本席事实相反的结果，单独跟票不能抹去可核实的冲突', () => {
   const events = [accusation, say(4, '我是预言家。我验2号是好人。'), say(5, '我投4号。')];
