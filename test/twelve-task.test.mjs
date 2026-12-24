@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseTask, restoredIdentity } from '../adapters/dsh/task.mjs';
+import { validateAction } from '../adapters/dsh/contract.mjs';
 import { isWolf, standardTwelve, twelveSeats } from '../core/board.mjs';
 import { opening, turn } from './twelve-task-fixtures.mjs';
 
@@ -73,6 +74,27 @@ test('自包含、长局刷新和短版共用同一份开局信息', () => {
     assert.throws(() => parseTask(long.replace('4411', '5511'), game), /REFRESH_ROSTER/);
     assert.throws(() => parseTask(long.replace('普通狼人 | 3', '普通狼人 | 2'), game), /UNSUPPORTED_BOARD/);
   }
+});
+
+test('长版以完整身份段核对白狼王，短版仍需专属标记，其他身份不能夹带标记', () => {
+  const compact = p => turn(p, '第2夜狼人行动', { WOLF_STRIKE: [9] });
+  const refresh = p => {
+    const [, rules, , identity, table] = opening(p).split(/^## .+\n/gm);
+    return compact(p).replace(/## 三、本局你的身份\n[^]*?## 四、/,
+      '## 三、本局你的身份\n' + identity + '## 四、本局玩家\n' + table + '## 五、')
+      .replace('## 五、公开', '## 六、公开').replace('## 六、本人', '## 七、本人')
+      .replace('## 七、本回合', '## 八、本局规则（长局刷新）\n' + rules +
+        '## 九、基础策略（长局刷新）\n观察\n## 十、本回合');
+  };
+  const marker = '- 你是白狼王，属于狼人阵营。\n';
+  const add = text => text.replace('## 四、本局玩家', marker + '## 四、本局玩家');
+  const game = brief(king);
+  assert.deepEqual(parseTask(refresh(king), game), parseTask(compact(king), game));
+  assert.deepEqual(parseTask(add(refresh(king)), game), parseTask(compact(king), game));
+  assert.throws(() => parseTask(compact(king).replace(marker, ''), game), /WRONG_PLAYER/);
+  assert.throws(() => parseTask(add(add(refresh(king))), game), /WRONG_PLAYER/);
+  assert.throws(() => parseTask(add(refresh(wolves)), brief(wolves)), /WRONG_PLAYER/);
+  assert.throws(() => parseTask(refresh(wolves), game), /WRONG_PLAYER/);
 });
 
 test('守卫记住已确认守护和空守，仅在确定连续守护冲突时拒绝', () => {
@@ -204,6 +226,10 @@ test('白狼王带走猎人时以公开死亡和触发原因共同修正滞后�
     assert.deepEqual(v.alive, twelveSeats.filter(s => ![8, 11].includes(s)));
     assert.deepEqual(v.reportedAlive, twelveSeats.filter(s => !dead.includes(s)));
     assert.deepEqual(v.options[0].targets, [1, 8, 10]);
+    const shoot = targetSeat => validateAction(v, { actionType: 'HUNTER_SHOOT', actionData: { targetSeat } });
+    assert.throws(() => shoot(8), /ILLEGAL_TARGET/);
+    assert.equal(shoot(10).actionData.targetSeat, 10);
+    validateAction(v, { actionType: 'HUNTER_PASS', actionData: {} });
   }
   assert.throws(() => read(hunter, stage, actions, { history }), /DEATH_CONFLICT/);
   assert.throws(() => read(hunter, stage, { HUNTER_SHOOT: [11] }, { history, board }), /INVALID_SELF/);

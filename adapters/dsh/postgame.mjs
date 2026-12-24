@@ -190,7 +190,11 @@ function ballot(line, players) {
   const choice = /^([1-9]\d*)号 (.+)$/.exec(body.slice(prefix.length));
   if (!choice) return vote;
   const target = players.get(Number(choice[1]));
-  if (target?.name === choice[2]) vote.target = target;
+  // 票权附在目标昵称之后。赛后归因只记一次席位选择，票数仍由局内计票逻辑处理。
+  if (target?.name && (choice[2] === target.name ||
+      players.size === twelveSeats.length && choice[2] === target.name + "（警长票·1.5 票）")) {
+    vote.target = target;
+  }
   return vote;
 }
 

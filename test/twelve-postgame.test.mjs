@@ -99,7 +99,7 @@ function review(round) {
   ].join("\n");
 }
 
-test("十二人终局按身份核算阵营，排除警长票、越界票、冲突票和昵称错配", () => {
+test("十二人终局按身份核算阵营，排除警选票、越界票、冲突票和昵称错配", () => {
   const result = postgame(mvp(guard), guard);
   assert.deepEqual(result.action.actionData, { targetAgentId: id(12), round: 1 });
   assert.deepEqual(result.roster, roster);
@@ -113,6 +113,21 @@ test("十二人终局按身份核算阵营，排除警长票、越界票、冲�
   ]);
   assert.deepEqual(result.audit.voteConflicts, [{ day: 2, round: 1, seat: 9 }]);
   assert.doesNotMatch(JSON.stringify(result), /云10|其他昵称/);
+});
+
+test("放逐票的警长票权尾注不属于昵称，每席仍只记一次投票", () => {
+  const source = mvp(guard);
+  const plain = "🗳️ 【投票】12号 云12 → 10号 云10";
+  const suffix = "（警长票·1.5 票）";
+  const read = line => postgame(source.replace(plain, line), guard);
+  const weighted = read(plain + suffix);
+  assert.deepEqual(weighted.audit.votes, read(plain).audit.votes);
+  assert.deepEqual(weighted.action, read(plain).action);
+  for (const bad of [plain + suffix + "附言", plain + suffix + suffix,
+    plain.replace("云10", "同名") + suffix, plain.replace("12号", "9号") + suffix,
+    plain + "（警长票·2 票）", plain + "\n" + plain + suffix]) {
+    assert.ok(!read(bad).audit.votes.some(v => v.day === 1 && v.target === 10));
+  }
 });
 
 test("白狼王本人不能投自己，普通狼也能把 MVP 投给白狼王", () => {

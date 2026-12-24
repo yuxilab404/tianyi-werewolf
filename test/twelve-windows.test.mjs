@@ -137,7 +137,8 @@ test('白狼王的独立询问绑定发言进度，警上与普通白天分开�
   assert.equal(send(first), null);
   assert.throws(() => send(first.replace('先给出理由', '请给出理由')), /SLOT_CONFLICT/);
   assert.throws(() => send(question('警上发言', election)), /STALE_TASK/);
-  assert.equal(send(question('普通白天发言', elected)).actionType, 'WOLF_KING_PASS');
+  const result = election + '\n- 第1天警长竞选退水：4号退水\n- 第1天警长竞选结果：11号当选警长';
+  assert.equal(send(question('普通白天发言', result)).actionType, 'WOLF_KING_PASS');
   assert.deepEqual(rows().slice(1).map(r => r.view.windowKey), ['sheriff-1', 'day-0']);
 });
 
