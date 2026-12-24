@@ -213,7 +213,7 @@ class FakeSeat(seat.Seat):
 
     def idle(self, checked=None):
         if self.running and not self.busy:
-            return seat.Snapshot(101, (1, 2, 3, 4), ('unseated',))
+            return seat.Snapshot(101, (1, 2, 3, 4))
         return None
 
     def unregistered(self, anchor):
@@ -257,7 +257,7 @@ class SwitchTest(unittest.TestCase):
     def test_switch_once_and_manual_rollback(self):
         private = self.root / 'private'
         private.write_text('private state fixture')
-        self.assertIn('确认未入座', self.worker.run('check'))
+        self.assertIn('没有进行中的对局和任务', self.worker.run('check'))
         self.assertEqual(self.player.events, [])
         self.worker.run('update')
         self.assertEqual(self.worker.current(), TARGET)
@@ -303,20 +303,20 @@ class SwitchTest(unittest.TestCase):
             fcntl.flock(lock, fcntl.LOCK_EX)
             self.assertIn('持锁', update.run_locked(self.root, 'update'))
             self.latest.assert_not_called()
+        self.verified.side_effect = ValueError()
+        with self.assertRaises(ValueError):
+            self.worker.run('update')
+        self.verified.side_effect = None
         self.player.busy = True
         self.worker.run('update')
         self.player.busy = False
         self.player.running = False
         self.worker.run('update')
-        self.player.running = True
-        self.verified.side_effect = ValueError()
-        with self.assertRaises(ValueError):
-            self.worker.run('update')
         self.assertEqual(self.player.events, [])
         self.assertEqual(self.worker.current(), 'baseline')
 
     def test_countdown_after_staging_does_not_consume_release(self):
-        for changed in (None, 'changed-room'):
+        for changed in (None, 'changed'):
             with self.subTest(changed=changed), patch.object(self.player, 'idle', side_effect=['ready', changed]):
                 self.assertIn('推迟', self.worker.run('update'))
             self.assertEqual(self.worker.current(), 'baseline')
@@ -394,12 +394,30 @@ class SwitchTest(unittest.TestCase):
             self.assertIn('READY', update.run_locked(self.root, 'update'))
         self.latest.assert_called_once()
 
-    def test_busy_does_not_download_a_candidate(self):
+    def test_busy_stages_once_then_switches_without_another_download(self):
         self.player.busy = True
-        self.assertIn('等待', self.worker.run('update'))
-        self.latest.assert_called_once()
-        self.verified.assert_not_called()
+        for _ in range(2):
+            self.assertIn('已备好', self.worker.run('update'))
+        self.verified.assert_called_once_with(CANDIDATE)
+        self.assertEqual((self.worker.current(), self.player.events), ('baseline', []))
         self.assertFalse(self.worker.journal.exists())
+        self.player.busy = False
+        self.verified.side_effect = AssertionError('不应再次下载')
+        self.assertIn('READY', self.worker.run('update'))
+        self.assertEqual(self.worker.current(), TARGET)
+        self.verified.assert_called_once()
+
+    def test_check_never_stages_and_foreign_directory_is_rejected(self):
+        self.player.busy = True
+        self.assertIn('未切换', self.worker.run('check'))
+        target = self.root / 'releases' / TARGET
+        self.assertFalse(target.exists())
+        self.worker.run('update')
+        (target / 'release.json').write_text(json.dumps(dict(META, sha='0' * 40)))
+        self.player.busy = False
+        with self.assertRaises(ValueError):
+            self.worker.run('update')
+        self.assertEqual(self.player.events, [])
 
     def test_never_replace_or_follow_a_lock_link(self):
         lock = self.root / 'update.lock'

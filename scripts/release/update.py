@@ -78,6 +78,14 @@ class Updater:
             sync_dir(self.releases)
         return target.name
 
+    def prepare(self, candidate):
+        name = 'main-' + candidate['sha']
+        if not (self.releases / name).exists():
+            return self.stage(*verified_release(candidate))
+        meta = json.loads((self.directory(name) / 'release.json').read_text())
+        require(all(meta.get(key) == value for key, value in candidate.items()), '同一提交已有不同内容')
+        return name
+
     def point(self, name):
         self.directory(name)
         with tempfile.TemporaryDirectory(dir=self.root) as temp:
@@ -152,16 +160,18 @@ class Updater:
         candidate = latest()
         if candidate['number'] <= self.state['number']:
             return '没有更新的成功发布'
-        proof = self.seat.idle(self.state.get('checked'))
-        if not proof:
-            return '等待服务在线且空闲，' + self.seat.reason
-        meta, files = verified_release(candidate)
         if mode == 'check':
-            return f'已核验，未切换，{proof.describe()} ' + json.dumps(meta)
-        new = self.stage(meta, files)
+            meta, _ = verified_release(candidate)
+            proof = self.seat.idle(self.state.get('checked'))
+            return f'已核验，未切换，{proof.describe() if proof else self.seat.reason} ' + json.dumps(meta)
+        # 忙的时候先把新版备好，空闲后直接换，不再受下载影响。
+        new = self.prepare(candidate)
         if old == new:
             return '已运行目标版本'
-        return self.switch(old, new, meta['number'], proof)
+        proof = self.seat.idle(self.state.get('checked'))
+        if not proof:
+            return '新版已备好，等待空闲，' + self.seat.reason
+        return self.switch(old, new, candidate['number'], proof)
 
 
 def run_locked(root, mode):

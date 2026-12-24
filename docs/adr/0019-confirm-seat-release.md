@@ -1,6 +1,6 @@
 # ADR-0019 在缺少占座标记时核对上局释放
 
-已采纳，2026-12-24。补充 [ADR-0015](0015-waiting-room-update.md) 的无座判定和核验位置规则。结算后另有不同房间的完整能力检测时，按 [ADR-0024](0024-release-after-prep.md) 额外核对两个房间。
+已被 [ADR-0027](0027-only-games-block-update.md) 取代，2026-12-24。原先补充 [ADR-0015](0015-waiting-room-update.md) 的无座判定和核验位置规则。结算后另有不同房间的完整能力检测时，按 [ADR-0024](0024-release-after-prep.md) 额外核对两个房间。
 
 ## 背景
 

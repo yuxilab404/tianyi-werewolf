@@ -5,19 +5,9 @@ from uuid import UUID
 
 
 @dataclass(frozen=True)
-class LaterProbe:
-    game: str
-    game_room: int
-    room: int
-    seat: int
-
-
-@dataclass(frozen=True)
 class History:
     games: tuple[str, ...]
     room: int | None
-    last_game: str | None = None
-    later_probe: LaterProbe | None = None
 
 
 def preparation(agent, key):
@@ -111,17 +101,11 @@ def history(agent, lines, *, project=None, checked_bytes=None):
     deliveries = Deliveries()
     games = {}
     room = None
-    seen, probed, last_game = set(), False, None
-    # 正式局之后只接到另一房的能力检测时，分别保留两处线索。
-    # 不把检测当成开局，也不靠迟到的旧任务恢复先前的离座证明。
-    anchor = later = None
-    probe_ids, probe_seq = set(), set()
-    pending_preps = 0
     ready = False
     for line in lines:
         if checked_bytes is not None:
             if checked_bytes == 0:
-                # 重建已回复会话和房间线索。旧局不重复查平台，切版后的重投仍须重新核实。
+                # 重建已回复会话和最近的房间。旧局不重复查平台，切版后的重投仍须重新核实。
                 if not ready or not deliveries.empty():
                     return None
                 games.clear()
@@ -154,51 +138,21 @@ def history(agent, lines, *, project=None, checked_bytes=None):
             if not deliveries.inbound(fields, intercepted):
                 return None
             if intercepted:
-                # 同一消息的重投没有新增探测证据。只影响能力检测后的无座判定。
-                mid, seq = fields['msg_id'], fields['server_seq']
-                if mid in probe_ids or seq in probe_seq:
-                    anchor = later = None
-                probe_ids.add(mid)
-                probe_seq.add(seq)
                 continue
             if not event.startswith('cloud_web: inbound forwarded to engine '):
                 return None
             key = fields.get('session_key', '')
             session = re.fullmatch(rf'clawtopia:{agent}:arena:([1-9][0-9]*)', key)
             if session:
-                game = session[1]
-                games[game] = None
-                # 旧会话重投不能为新的准备或房间探测提供终局证明。跨切版保留这条关联。
-                if game != last_game:
-                    last_game = game if probed and game not in seen else None
-                    anchor = (game, room) if last_game else None
-                    later = None
-                    pending_preps = 0
-                # 原局收件时仍有未完成的探测，迟到的报告无法关联到新一批准备。
-                if deliveries.models or deliveries.received:
-                    anchor = later = None
-                seen.add(game)
-                probed = False
-            elif preparation(agent, key):
-                probed, last_game = False, None
-                pending_preps += 1
-            else:
+                games[session[1]] = None
+            # 能力检测只要求回复已发出。坐在房间里等人不算开局。
+            elif not preparation(agent, key):
                 return None
         elif event.startswith('arena model query: model reported '):
             if not deliveries.models or not re.fullmatch('[1-9][0-9]*', fields.get('roomId', '')):
                 return None
             deliveries.models -= 1
             room = int(fields['roomId'])
-            probed, last_game = True, None
-            if anchor:
-                seat = fields.get('seatNumber', '')
-                if ((not later and not pending_preps) or room == anchor[1]
-                        or not re.fullmatch('[1-9][0-9]*', seat)
-                        or (later and (later.room, later.seat) != (room, int(seat)))):
-                    anchor = later = None
-                else:
-                    later = LaterProbe(*anchor, room, int(seat))
-                    pending_preps = max(0, pending_preps - 1)
         elif event.startswith('turn complete '):
             if not deliveries.completed(fields):
                 return None
@@ -210,4 +164,4 @@ def history(agent, lines, *, project=None, checked_bytes=None):
             deliveries.sent = None
     if checked_bytes is not None or not ready or not deliveries.empty():
         return None
-    return History(tuple(games), room, last_game, later if not pending_preps else None)
+    return History(tuple(games), room)

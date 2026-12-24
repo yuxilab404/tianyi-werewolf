@@ -1,7 +1,6 @@
 """与八人用例共用内存网关。仅回放合成的列表、详情和席位回执。"""
 import sys
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -14,8 +13,6 @@ import test_auto_start as fake
 from test_auto_start import summary
 from arena import Arena, RULE, Wait
 from auto_start import State, run_once
-with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1] / "scripts/release"), *sys.path]):
-    from seat import Lobby as UpdateLobby
 
 TWELVE = "WEREWOLF_12P_STANDARD"
 SETTING = "TIANYI_ARENA_RULE_CODE"
@@ -156,21 +153,6 @@ class Lobby(unittest.TestCase):
         self.assertEqual(self.tick(g, None, state)["event"], "platform-error")
         self.assertEqual(state.pending, 30)
         self.assertFalse(g.writes)
-
-    def test_updater_rechecks_twelfth_seat_even_with_default_scheduler(self):
-        room = fake.detail(twelve(12, 0), self_seat=12)
-        room["players"][0].update(status="joined", prestartConfirmStatus="NOT_REQUIRED")
-        answers = {"users/me": fake.MockGateway().me, "arena/room/12": room,
-                   "arena/room/12/entry-guard": dict(activeRoomId=12, allowed=True, requiresLeaveCurrent=False)}
-
-        def get(path):
-            if path.startswith("arena/room/list?"):
-                rule, = parse_qs(urlsplit(path).query).get("ruleCode", [RULE])
-                return dict(rooms=[fake.summary(8, 0)] if rule == RULE else [twelve(12, 1)])
-            return answers[path]
-
-        with patch.dict("os.environ", {SETTING: RULE}):
-            self.assertEqual(UpdateLobby(get).location(fake.SELF, None)[:3], (12, 12, 12))
 
     def test_detail_and_write_preflight_reject_changed_contract(self):
         for change in (dict(ruleCode=RULE), dict(maxPlayers=8), dict(entryFee=51), dict(visibility="HIDDEN")):

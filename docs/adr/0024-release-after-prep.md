@@ -1,6 +1,6 @@
 # ADR-0024 在结算后另有能力检测时分别核对两间房
 
-2026-12-24 采纳。补充 [ADR-0019](0019-confirm-seat-release.md)。
+2026-12-24 采纳，同日被 [ADR-0027](0027-only-games-block-update.md) 取代。原先补充 [ADR-0019](0019-confirm-seat-release.md)。
 
 ## 问题
 
