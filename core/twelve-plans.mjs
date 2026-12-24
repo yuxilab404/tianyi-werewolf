@@ -11,8 +11,16 @@ function campaign(view, chosen, evidence, checks) {
     plan.identity === 'SEER' ? ['请警下把警徽给我，后续我会逐晚报验，也请大家按我的查验核对票型。', '我争警徽。', '竞选'] :
       ['我争警徽。归票前我会先核对各家的查验和票型，把对不上的地方摆出来。', '我争警徽。', '竞选'];
   const fields = { ...roleFields(plan, view.limits.speech, action), 行动计划: action };
-  if (plan.report?.wolf) fields.追问 = `请${plan.report.seat}号回应我的查杀。`;
-  else if (plan.rivals) fields.追问 = '请对跳的人说清选验理由和下一步打算。';
+  // 首轮说过话的人可以参加警选 PK。只扣掉本轮已经发言或错过窗口的人。
+  const canReply = seat => seat !== view.selfSeat && view.sheriffCandidates?.includes(seat) &&
+    !evidence.events.some(e => e.sheriff && e.day === view.day && e.seat === seat &&
+      e.round === (view.sheriffPk ? 2 : 1) && ['speech', 'missedSpeech'].includes(e.type));
+  const rivals = plan.rivals?.filter(canReply);
+  if (plan.report?.wolf && canReply(plan.report.seat)) fields.追问 = `请${plan.report.seat}号回应我的查杀。`;
+  else if (rivals?.length) {
+    const topic = plan.rivalRole === 'SEER' ? '选验理由' : plan.rivalRole === 'GUARD' ? '守护思路' : '身份依据';
+    fields.追问 = `请${rivals.join('号、')}号说清${topic}和下一步打算。`;
+  }
   const required = ['身份声明', '查验结果', '行动计划'].filter(key => fields[key]);
   return { ...plan, fields, required, priority: ['回应质疑', '追问'].filter(key => fields[key]) };
 }

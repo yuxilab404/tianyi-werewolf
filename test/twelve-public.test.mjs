@@ -50,7 +50,9 @@ test('时间线遗漏的出局只从核实名单的窗口起生效，不能靠�
     '- 第1天3号白狼王翻牌自爆，带走4号', '- 第1天警长竞选结果：本局无警长(EXPLODE_SWALLOWED)');
   const second = { ...nextNight, selfSeat: 8, dead, alive };
   const previous = { ...second, ...readTwelvePublic(before, second) };
-  assert.deepEqual(previous.events.at(-1), { type: 'rosterExit', day: 2, phase: 'night', seat: 10, beforeVote: true });
+  assert.deepEqual(previous.events.at(-1), {
+    type: 'rosterExit', day: 2, phase: 'night', seat: 10, beforeVote: true, beforeNight: true,
+  });
   const after = lines(nightDeath, '- 第2天投票放逐：11号', '### 公开票线',
     '- 第2天票型（谁投给谁）：' + alive.map(n => n + '号->11号').join('、'), before);
   const third = { ...second, day: 3, dead: [...dead, 11], alive: alive.filter(n => n !== 11) };
@@ -61,6 +63,24 @@ test('时间线遗漏的出局只从核实名单的窗口起生效，不能靠�
   assert.throws(() => readTwelvePublic(after, { ...third, previous, dead: [3, 4, 11] }), /DEATH_CONFLICT/);
   assert.throws(() => readTwelvePublic(lines(nightDeath, '- 第3天公布死亡：10号', before),
     { ...third, previous, phase: 'day', primary: 'DAY_SPEAK' }), /DEATH_CONFLICT/);
+});
+
+test('夜间结算前的名单排除同夜死亡，首夜遗言的名单允许稍后补出同夜死讯', () => {
+  const alive = twelveSeats.filter(s => s !== 10);
+  for (const primary of ['GUARD_PASS', 'WOLF_STRIKE', 'WITCH_SKIP_SAVE', 'SEER_CHECK']) {
+    const turn = { ...nextNight, selfSeat: 11, primary, dead: [10], alive };
+    const previous = { ...turn, ...readTwelvePublic('', turn) };
+    const day = { ...dayOne, day: 2, dead: [10], alive, previous };
+    assert.equal(readTwelvePublic('', day).events[0].beforeNight, true);
+    assert.throws(() => readTwelvePublic(lines(nightDeath, '- 第2天公布死亡：10号'), day), /DEATH_CONFLICT/);
+    assert.equal(readTwelvePublic(lines(nightDeath, '- 第1天公布死亡：10号'), day).events[0].cause, 'night');
+  }
+  const words = { ...nextNight, day: 1, primary: 'LAST_WORD', selfSeat: 12, dead: [12], alive: twelveSeats.slice(0, 11) };
+  const previous = { ...words, ...readTwelvePublic(elect, words) };
+  assert.equal(Object.hasOwn(previous.events.find(e => e.type === 'rosterExit'), 'beforeNight'), false);
+  const badge = { ...words, day: null, phase: null, primary: 'SHERIFF_BADGE', previous };
+  const later = readTwelvePublic(lines(nightDeath, '- 第1天公布死亡：12号'), badge);
+  assert.equal(later.events.at(-1).cause, 'night');
 });
 
 test('选警先于首夜死讯，死亡的警下选民有票。平票重投与放逐票隔离', () => {

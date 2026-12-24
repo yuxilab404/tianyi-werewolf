@@ -61,8 +61,10 @@ function timeline(row, body) {
   let m;
   if ((m = body.match(/^公布死亡：(.+)$/))) setOnce(row, 'night', seats(m[1]));
   else if (body === '黎明：平安夜，无公开死亡') setOnce(row, 'night', []);
-  else if ((m = body.match(/^(?:投票|平票PK)放逐：(\d+)号$/))) setOnce(row, 'exile', seat(m[1]));
-  else if ((m = body.match(/^(\d+)号公开身份为猎人$/))) setOnce(row, 'hunter', seat(m[1]));
+  else if ((m = body.match(/^(投票|平票PK)放逐：(\d+)号$/))) {
+    setOnce(row, 'exile', seat(m[2]));
+    if (m[1] === '平票PK') row.pkExile = true;
+  } else if ((m = body.match(/^(\d+)号公开身份为猎人$/))) setOnce(row, 'hunter', seat(m[1]));
   else if ((m = body.match(/^(\d+)号白狼王翻牌自爆，带走(\d+)号$/))) {
     setOnce(row, 'explosion', { seat: seat(m[1]), target: seat(m[2]), election: row.day === 1 && !row.elected });
   } else if ((m = body.match(/^警徽：(?:警徽传给(\d+)号|警徽被撕毁)$/))) row.badges.push(m[1] ? seat(m[1]) : null);

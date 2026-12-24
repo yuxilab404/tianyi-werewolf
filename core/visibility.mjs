@@ -39,7 +39,7 @@ export function inWindow(view, event) {
   // 放逐链、第二轮可以使用已公布的首投，晨间和普通首投看不到后续发言。
   if (!beforeSpeeches && (round !== 1 || !options?.some(o =>
     ['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN'].includes(o.actionType)))) return true;
-  if (event.afterVote || event.type === 'vote' || event.cause === 'exile') return false;
+  if (event.afterVote || event.type === 'vote' || event.type === 'missedVote' || event.cause === 'exile') return false;
   if (event.type === 'hunterResult' || event.type === 'reveal' && event.role === 'HUNTER') {
     return Boolean(dawn(event.seat));
   }

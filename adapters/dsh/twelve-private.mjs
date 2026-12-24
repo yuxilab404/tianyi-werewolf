@@ -252,14 +252,6 @@ export function readTwelvePrivate(sections, brief, previous, context) {
   }
   const skips = [];
   const current = records(text, role, context, skips);
-  for (const result of current) {
-    check(!context.events.some(e => (e.type === 'death' || e.type === 'rosterExit') &&
-      e.day < result.day && e.seat === result.seat), 'DEATH_CONFLICT');
-    // 结算前的同夜行动名单仍有效。白天公布的死亡不能反过来排除当夜的目标。
-    const before = previous && (previous.day < result.day || previous.day === result.day &&
-      previous.phase === 'night' && /^(GUARD|SEER|WITCH)_/.test(previous.options[0].actionType));
-    if (before && result.seat !== null) check(previous.alive.includes(result.seat), 'PRIVATE_CONFLICT');
-  }
   if (role === 'SEER') {
     info.checks = mergeRecords(previous?.privateInfo.checks, current);
     const camps = new Map();
@@ -282,6 +274,15 @@ export function readTwelvePrivate(sections, brief, previous, context) {
     }
   } else if (role === 'WITCH') {
     Object.assign(info, potions(text, current, skips, context, previous));
+  }
+  // 后续节选可能补齐早先的死讯。复核所有已确认的技能目标，同夜结算出局仍可被选中。
+  for (const { day, seat } of [...info.checks, ...(info.guards ?? []), ...(info.potions ?? [])]) {
+    if (seat === null) continue;
+    const before = previous && (previous.day < day || previous.day === day &&
+      previous.phase === 'night' && /^(GUARD|SEER|WITCH)_/.test(previous.options[0].actionType));
+    if (before) check(previous.alive.includes(seat), 'PRIVATE_CONFLICT');
+    check(!context.events.some(e => e.seat === seat && (e.type === 'death' || e.type === 'rosterExit') &&
+      (e.day < day || e.day === day && e.type === 'rosterExit' && e.beforeNight === true)), 'DEATH_CONFLICT');
   }
   return { privateInfo: info, round: 1 };
 }

@@ -10,7 +10,9 @@ export function confirmedSpeaking(view) {
   if (order.length !== alive.length || new Set(order).size !== alive.length ||
       order.length !== partition.length || partition.some((seat, i) => seat !== order[i] || !alive.includes(seat))) return;
 
-  const current = events.filter(e => e.type === 'speech' && e.day === day && !e.lastWord && !e.sheriff);
+  // 系统未发言也结束该席的发言机会，只影响顺位，不生成任何表态。
+  const current = events.filter(e => (e.type === 'speech' || e.type === 'missedSpeech') &&
+    e.day === day && !e.lastWord && !e.sheriff);
   if (current.length !== spoken.length || current.some((e, i) => e.round !== round || e.seat !== spoken[i])) return;
   return { day, round, channel, order: [...order], spoken: [...spoken], pending: [...pending], source, complete };
 }

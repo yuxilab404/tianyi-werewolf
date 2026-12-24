@@ -199,7 +199,9 @@ export function readTwelveTurn({ identity, table, board, hidden, history }, brie
   const priorElection = previous && (previous.sheriffPk || previous.options[0].actionType === 'SHERIFF_VOTE')
     ? { pk: previous.sheriffPk, candidates: previous.sheriffCandidates } : undefined;
   const context = { ...turn, selfSeat, role, counts, board, primary, sheriffPk, pk, window,
-    panel, panelWithdrawn, priorElection };
+    panel, panelWithdrawn, priorElection,
+    holder: identity.split('\n').includes('- 你是当前警长。') &&
+      (primary === 'SHERIFF_ORDER' || primary.startsWith('DAY_')) };
   const publicState = readTwelvePublic(history, { ...context, previous });
   const { events } = publicState;
   checkIdentity(identity, context, publicState, table !== undefined);
@@ -208,8 +210,9 @@ export function readTwelveTurn({ identity, table, board, hidden, history }, brie
   const facts = readTwelvePrivate({ identity, hidden }, brief, previous, { ...context, events });
   // 放逐 PK 自辩时自爆可能提前触发猎人，尚无二投也要保留已发生的自辩。警选另计。
   const afterRunoff = (primary === 'LAST_WORD' || primary.startsWith('HUNTER_')) &&
-    events.some(e => e.day === day && !e.sheriff && !e.lastWord && e.round === 2 &&
-      ['speech', 'missedSpeech', 'vote', 'missedVote'].includes(e.type));
+    events.some(e => e.day === day && !e.sheriff && !e.lastWord &&
+      (e.type === 'death' && e.cause === 'exile' && e.pk ||
+        e.round === 2 && ['speech', 'missedSpeech', 'vote', 'missedVote'].includes(e.type)));
   const round = pk || sheriffPk || afterRunoff ? 2 : facts.round;
   const view = {
     ...publicState, selfSeat, role, counts, day, phase, phaseName, round, pk, pkSeats, sheriffPk,
