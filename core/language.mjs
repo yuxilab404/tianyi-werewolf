@@ -249,11 +249,16 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
       : attribute(main, speaker, scope, roles);
     const { kind, target = null, role, scope: subject, leaning } =
       classify(body, scope.reference ?? null, actor, field, roles, part.ballot);
-    const lead = instruction.test(value) || indirect.test(value) || source?.actor === null && !next.scope.parent;
+    // 否认说过某句话时，后接的内容属于被否认的引文。只在核对公开依据时收紧范围。
+    const deniedQuote = inspect && /^(?:我)?(?:并)?(?:没(?:有)?|从未|不曾)(?:说|讲|表示|声称|承诺|提到)过?$/.test(value);
+    const lead = instruction.test(value) || indirect.test(value) || deniedQuote || source?.actor === null && !next.scope.parent;
     const introducing = reported && !body;
     if (part.lineEnd && !introducing && !lead && !(part.colon && startsCondition)) part.end = true;
     const conditional = scope.pendingCondition || startsCondition || field === '改票条件'
       || (kind === 'vote' && !part.end && next?.scope === scope && conditionIntro.test(next.text));
+    // 明确否认自己说过的紧邻引语只能撤销同一主张，不能肯定其中的内容。
+    if (deniedQuote && !part.end && next && actor === speaker && !reported && !conditional &&
+        !scope.parent && !scope.nonPersonal && value.startsWith('我')) next.disavowed = true;
     scope.nonPersonal ||= lead;
     const before = parts[i - 1];
     const directed = !main.includes('我') && before?.scope === scope && !before.end && address.test(before.text);
@@ -277,6 +282,8 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
 
     // 公开引用核对时复用完整分句、票种、归属和否定作用域。原始识别输出不增加字段。
     if (inspect && !(introducing && !part.end && next)) inspect({
+      ...(part.disavowed && !conditional && !reported && !part.question && !denial.test(body) &&
+        (actor === speaker || actor == null) && { mention: { kind, target, role, denied: true } }),
       body, ballot: part.ballot, actor, kind, mode, target, tentative, role, scope: subject,
       personal: actor === speaker && !reported && !conditional && !scope.parent && !scope.nonPersonal &&
         !directed && !part.question && field !== '追问' && field !== '争票'
@@ -319,7 +326,7 @@ export function citationClauses(event, size) {
 // 不能凭“没说要投”反推投票方向，或把多识别的报验加入原始证据表。
 function citationMention(body, actor, roles) {
   if (/[吗呢吧]$/.test(body)) return;
-  const text = body.replace(/^(?:我(?!的))?(?:刚才|之前|刚刚|现在|目前|已经|从来?)?(?:我(?!的))?(?:并(?!非))?/, '')
+  const text = body.replace(/^(?:我(?!的))?(?:刚才|之前|刚刚|现在|目前|已经|从来?|昨晚|昨夜|首夜|第(?:[一二三四五六七八九十]+|\d+)[晚夜])?(?:我(?!的))?(?:并(?!非))?/, '')
     .replace(/^([1-9]\d*号?)我(没(?:有)?|不再)(查验|验|查|报|投)过?(查杀|金水)?$/, '$2$3$1$4');
   const content = text
     .replace(/^(?:没(?:有)?|不再|并非|否认|不是我)(?:说过?|表示过?|承诺过?|讲过?)?(?:我(?!的)|自己)?/, '')

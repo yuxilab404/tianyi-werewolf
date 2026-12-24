@@ -109,14 +109,39 @@ function voteTime(body, day, prompt, ballot) {
 // 无法定位到单个已过夜次时返回 null，不能降级为泛问，用任意一夜的报验代答。
 const night = /(?:第([1-9]\d*|[一二三四五六七八九十])|[昨前]天?|首)[晚夜]上?/;
 const nightFollow = new RegExp('^那?' + night.source + '呢?[?]?$');
+const eachNight = /(?:每一?|各|逐)[晚夜]/;
 function checkTime(body, day) {
   if (/(?:准备|打算|计划|想|下次|明天).*验|(?:会|要)(?:查验|验)(?!了|过)/.test(body)) return null;
   const match = body.match(night);
-  if (/[晚夜]|(?:第.+|[昨前那哪])天|[那这上哪几]次/.test(body.replace(night, ''))) return null;
+  if (/[晚夜]|(?:第.+|[昨前那哪])天|[那这上哪几]次/.test(body.replace(match ? night : eachNight, ''))) return null;
   if (!match) return;
   const date = match[1] ? dayNumber(match[1])
     : match[0].startsWith('首') ? 1 : match[0].startsWith('前') ? day - 1 : day;
   return date > 0 && date <= day ? date : null;
+}
+
+// 先分离夜次，再把查验动词的单一宾语作为席号。剩下的数字可能是数量、轮次或另一席，
+// 不能忽略它们再用任意一条结果作答。裸号也沿用席号解析器的整串校验。
+const checkedSeat = /验(?:了|过|的是)?([\p{Nd}零一二三四五六七八九十百千万两]+)号?/u;
+function checkRequest(body, day, size) {
+  const checkDay = checkTime(body, day);
+  if (checkDay === null) return;
+  const rest = body.replace(night, '');
+  const target = rest.match(checkedSeat);
+  if (/\p{Nd}|[零一二三四五六七八九十百千万两]+号/u.test(rest.replace(checkedSeat, ''))) return;
+  const about = [];
+  if (target) {
+    if (!/^[呢吗]?[。!?;】]?$/.test(rest.slice(target.index + target[0].length))) return;
+    const [token] = speechTokens(target[1] + '号', size);
+    if (!token.target || token.end !== target[1].length) return;
+    about.push(token.target);
+  }
+  const wolf = body.includes('查杀'), good = body.includes('金水');
+  const both = wolf && good && !/还是|或/.test(body);
+  const checkKind = both ? 'both' : wolf === good ? undefined : wolf ? 'wolf' : 'good';
+  const checkRange = eachNight.test(body) ? 'dated' :
+    /都|所有|全部|完整|哪些|哪几|分别/.test(body) || both ? 'all' : undefined;
+  return { about, checkDay, checkKind, checkRange };
 }
 
 // 先看主谓关系。“谁”可以是动作的发起者，也可以是待评价的人或听众报的查验对象。
@@ -131,7 +156,7 @@ function asksListener(body, verb, request) {
       /(?:\d+号|查杀|金水)的(?:人)?是(?:谁|哪)|(?:谁|哪[个位])(?:报|给|发|说)/.test(body)) return false;
   // 评价后的“查验呢”可能追问被评价者。“验了谁”则有独立动作，省略的主语沿用听众。
   return !request.topics.has('assessment') || ownsResult || /^(?:你|请|麻烦)/.test(body) ||
-    /验(?:了|过|的是)?(?:谁|哪|几号|\d+号)/.test(body);
+    /验(?:了|过|的是)?(?:谁|哪|几号)/.test(body) || checkedSeat.test(body);
 }
 
 // 同一个问题中的子问继承听众，切换人称、条件、引述时停止继承。
@@ -148,15 +173,19 @@ function topicsFor(body, request, day, topic, prefix, size, detached) {
   const doubt = suspicion.test(verb);
   const joint = doubt && body.match(/(?:和|以及|还有|同时|并)(?!\d+号|他|她)(.*(?:投|票).*)/);
   const voteBody = !doubt ? body : joint ? joint[1] : '';
-  const check = !doubt && (checks.test(body) ||
-    !detached && request.topics.has('checks') && nightFollow.test(body));
-  const checkDay = check ? checkTime(prefix + body, day) : undefined;
-  if (checkDay === null) return;
-  if (doubt || check) {
+  const nextNight = !detached && request.topics.has('checks') && nightFollow.test(body);
+  const check = !doubt && (checks.test(body) || nextNight);
+  const detail = check ? checkRequest(prefix + body, day, size) : undefined;
+  if (check && !detail) return;
+  // “昨晚呢”只改夜次，保留所问对象和类别。“昨晚验了谁”另有谓语，重新判断。
+  if (nextNight && detail) {
+    detail.checkKind = request.checkKind;
+    detail.about = request.about ?? [];
+  }
+  if (doubt) {
     const object = joint ? body.slice(0, joint.index) : body;
     const seats = [...object.matchAll(/([\p{Nd}零一二三四五六七八九十百千万两]+)号/gu)].map(m => m[1]);
     if (!seats.every(key => isSeatKey(key, size))) return;
-    if (check && seats.length && (seats.length !== 1 || !/验(?:了|过|的是)?\d+号[呢吗]?[。!?;】]?$/.test(body))) return;
     about = seats.map(Number);
   }
   if (doubt) topics.push('suspicion');
@@ -172,10 +201,10 @@ function topicsFor(body, request, day, topic, prefix, size, detached) {
     }
   }
   if (basis.test(body) && (topics.length || !vote.test(body))) topics.push('basis');
-  if (topics.length) return { topics, timeRef, imperative, about, checkDay };
+  if (topics.length) return { topics, timeRef, imperative, about, ...detail };
 }
 
-function include(request, { topics, timeRef, imperative, about, relation, checkDay }, start, end) {
+function include(request, { topics, timeRef, imperative, about, relation, checkDay, checkKind, checkRange }, start, end) {
   const prior = request.timeRef;
   // 追问理由沿用当前对象。新的评价、不同的怀疑对象和不同日期的实投各自保留出处。
   const changedBallot = prior && timeRef && (prior.ballot !== timeRef.ballot ||
@@ -183,7 +212,8 @@ function include(request, { topics, timeRef, imperative, about, relation, checkD
   const newQuestion = topics.some(t => t !== 'basis');
   // 查验理由与投票依据分开。只追问“为什么”时沿用原问题的夜次、对象和话题。
   const changedTopic = topics.includes('assessment') || newQuestion && (request.topics.has('assessment') ||
-    request.topics.has('checks') !== topics.includes('checks') || request.checkDay !== checkDay);
+    request.topics.has('checks') !== topics.includes('checks') || request.checkDay !== checkDay ||
+    request.checkKind !== checkKind || request.checkRange !== checkRange);
   const changedSubject = newQuestion && ((request.about?.length ?? 0) !== about.length ||
     about.length && (!request.topics.has(topics[0]) || about.some((n, i) => n !== request.about[i])));
   if (request.topics.size && (changedTopic || changedSubject || changedBallot)) {
@@ -198,6 +228,8 @@ function include(request, { topics, timeRef, imperative, about, relation, checkD
   if (imperative) request.mode = 'imperative';
   if (relation) request.relation = relation;
   if (checkDay) request.checkDay = checkDay;
+  if (checkKind) request.checkKind = checkKind;
+  if (checkRange) request.checkRange = checkRange;
   if (about.length) request.about = [...new Set([...(request.about ?? []), ...about])];
   for (const topic of topics) request.topics.add(topic);
   request.span.end = end;
@@ -269,8 +301,10 @@ function collect(event, eventIndex, size, view, pending) {
       const following = clauses[i + 2] ?? '';
       const nextAddress = /^\d+号$/.test(next) && (/^(?:请|你|麻烦)/.test(following) ||
         query.test(following) && predicate.test(following) && !/^\d+号/.test(following));
+      const bareSeat = item?.topics.includes('checks') &&
+        /^(?:和|与|及|还有)?[\p{Nd}零一二三四五六七八九十百千万两]+[吗呢]?[。!?;】]?$/u.test(next);
       if (item?.about.length && !nextAddress &&
-          /^(?:和|与|及|还有)?\d+号(?:[。!?;】]|(?:也|又)?(?:报|给)|呢|$)/.test(next)) {
+          (bareSeat || /^(?:和|与|及|还有)?\d+号(?:[。!?;】]|(?:也|又)?(?:报|给)|呢|$)/.test(next))) {
         current = undefined;
         break;
       }
@@ -315,6 +349,8 @@ function question(request, view, evidence) {
   return { id: 'q-' + eventIndex + '-' + span.start, actor, kind: 'address', eventIndex, span, mode,
     addressees, topics, topic: topics[0], timeRef, ...(request.about && { about: request.about }),
     ...(request.checkDay && { checkDay: request.checkDay }),
+    ...(request.checkKind && { checkKind: request.checkKind }),
+    ...(request.checkRange && { checkRange: request.checkRange }),
     ...(request.relation && { relation: request.relation }), ...(ballot && { ballot }), priority };
 }
 

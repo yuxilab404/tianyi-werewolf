@@ -168,3 +168,72 @@ test('撤回限定报验对象，夜次和票轮不能被错当成席号', () =>
   const events = [say('我验11号是狼。', 2), say('我撤回第1晚对十一号的查杀。', 2)];
   concealed(view(events, standardTwelve, 'GUARD', 11));
 });
+
+test('两种板型只有当事人的直接声明与报验可以触发亮身份，保留原始识别', () => {
+  for (const [counts, self, role, name] of [[standardEight, 8, 'WITCH', '女巫'], [standardTwelve, 11, 'GUARD', '守卫']]) {
+    const claim = '我是' + name;
+    const check = '我验' + self + '号是狼';
+    const frame = s => '我要是说，' + s + '，你会信吗？';
+    for (const text of [frame(claim), '我如果说，' + check + '，你投谁？', '我没说过：' + claim + '。',
+      '我没有说过：【身份声明】' + claim + '。', check + '。昨晚我没验过' + self + '号。',
+      check + '。我第1晚没有查验过' + self + '号。']) {
+      const state = view([say(text)], counts, role, self);
+      const table = readTable(state);
+      const original = structuredClone(table);
+      const shown = citationTable(table, counts);
+      assert.deepEqual(shown.claims, {}, text);
+      assert.deepEqual(shown.signals, [], text);
+      assert.deepEqual(table, original);
+      const { action, audit } = decide(state);
+      assert.equal(audit.plan.identity, undefined, text);
+      assert.doesNotMatch(action.speech, /女巫|守卫|救了|守护|解药|报我查杀|对跳/, text);
+    }
+    for (const report of [check, claim]) {
+      const conditional = say(frame(report));
+      const raw = readTable(view([conditional], counts, role, self));
+      if (report === claim) assert.equal(raw.claims[1], role);
+      else assert.equal(raw.signals[0].kind, 'checkWolf');
+      const { audit } = decide(view([say(frame(report) + report + '。')], counts, role, self));
+      assert.equal(audit.plan.identity, role);
+    }
+    const filtered = readTable(view([say(frame(claim))], counts, role, self), () => []);
+    assert.equal(filtered.confirmed.claims[1], role);
+    assert.deepEqual(citationTable(filtered.confirmed, counts).claims, {});
+  }
+});
+
+test('同一事件有条件与无条件主张共存，引用按主张匹配，不从假设反推实投失约', () => {
+  const cases = [
+    ['我要是说，我怀疑5号，你会信吗？我投2号。', 'vote', 2],
+    ['我如果说，我投5号，你呢？我怀疑2号。', 'suspect', 2],
+    ['我如果说，我验5号是狼，你呢？我验2号是狼。', 'checkWolf', 2],
+  ];
+  for (const [text, kind, target] of cases) {
+    const proof = shown([say(text)]);
+    assert.deepEqual(proof.signals.map(s => [s.kind, s.target]), [[kind, target]], text);
+  }
+  const events = [say('我如果说，我投5号，你呢？')];
+  const proof = shown(events);
+  assert.deepEqual(proof.announced, {});
+  assert.ok(!proof.statements.some(s => s.kind === 'vote' && s.mode === 'direct'));
+  const cast = citationTable(readTable({ ...view([...events, vote(1, 2)]), day: 2 }), standardEight);
+  assert.equal(cast.ballots[0].promised, null);
+  assert.equal(cast.ballots[0].target, 2);
+});
+
+test('明确否认本人的引语收回同一主张，假设、转述和其他对象的引语不收回', () => {
+  for (const text of ['我没有说过：“我验8号是狼。”', '我没说过：我验8号是狼。',
+    '我没有说过「我验8号查杀」', '我从未讲过，我验8号是狼。']) {
+    const proof = shown([hit, say(text)]);
+    assert.deepEqual(proof.signals, [], text);
+  }
+  for (const text of ['我没说过：2号说“我验8号是狼”。', '我没说过“我验7号是狼”。',
+    '我没说过“我验8号是好人”。', '如果我没说过“我验8号是狼”，你怎么想？',
+    '2号说：“我没说过‘我验8号是狼’。”', '我没说过。你听错了。']) {
+    assert.equal(shown([hit, say(text)]).signals[0]?.target, 8, text);
+  }
+  assert.deepEqual(shown([say('我是女巫。'), say('我没说过：“我是女巫。”')]).claims, {});
+  assert.deepEqual(shown([say('我投3号。'), say('我没说过“我投3号”。')]).announced, {});
+  assert.deepEqual(shown([hit, say('我没有说过“我验8号是狼”。我验8号是好人。')])
+    .signals.map(s => s.kind), ['checkGood']);
+});
