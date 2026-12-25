@@ -246,6 +246,7 @@ function speechActor(actor, speaker) {
 // 只有省略主语、冒号引出原话，或前件以尚未判清用途的另一席作宾语时，才保留来源疑问。
 function unresolvedSource(before, body, speaker, size) {
   if (!before?.unresolved || before.end || before.fieldBoundary || replyTo.test(clauseBody(before.text))) return false;
+  if (!before.colon && address.test(before.text) && body.startsWith('我')) return false;
   const words = speechTokens(before.source, size);
   const other = t => t.target && t.target !== speaker;
   if (before.colon || !body.startsWith('我')) return words.some(other);
@@ -391,7 +392,7 @@ function citationFrames(parts, roles, speaker) {
   }
 }
 
-function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eventIndex, size, inspect) {
+function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eventIndex, size, inspect, anchors) {
   const roles = claimRoles(size).includes('GUARD') ? guardRoles : basicRoles;
   const parts = fragments(text, size, sheriff);
   if (inspect) citationFrames(parts, roles, speaker);
@@ -496,9 +497,20 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
     if (role) statement.role = role;
     if (subject) statement.scope = subject;
     if (tentative) statement.tentative = true;
+    if (anchors && actor === speaker && kind === 'claim' && mode === 'direct') {
+      anchors.push({ role, start: part.start, end: part.endOffset });
+    }
     statements.push(statement);
   }
   return statements;
+}
+
+// 引用核对可能把原解析的一条声明改判为假设。用原解析对应的文本位置连接两次读取，
+// 不把原文或核对状态写回识别输出。
+export function declarationAnchors(event, size) {
+  const anchors = [];
+  parseSpeech(event, 0, size, undefined, anchors);
+  return anchors;
 }
 
 export function citationClauses(event, size) {
@@ -527,26 +539,28 @@ export function citationClauses(event, size) {
 
 // 同一次发言可以先声明、退水、再举例。逐分句核实当前生效的那次声明，
 // 不能让另一处文字相同的主张代为授权。遇到归属不明的上下文只收紧公开引用。
-export function clearDeclaration(clauses, role) {
-  const at = clauses.findLastIndex(c => c.kind === 'claim' && c.role === role && c.mode === 'direct');
+export function declarationUse(clauses, at) {
   const claim = clauses[at];
-  if (!claim?.personal || claim.introduced) return false;
+  if (!claim) return 'blocked';
   const before = clauses[at - 1];
-  if (before?.kind === 'unknown' && !claim.field && quoteCue(before.body)) return false;
+  // 有出处的复述或设例不改变本人的立场。本人说完又否认则连旧声明也不能沿用。
+  if (claim.revokeOnly || claim.mode === 'conditional' || claim.mode === 'reported' ||
+      before?.kind === 'unknown' && !claim.field && quoteCue(before.body)) return 'framed';
+  if (!claim.personal || claim.mode !== 'direct' || claim.introduced) return 'blocked';
   // 下一项可独立核实的主张或明确转向其他席位，结束省略主语的连续表述。
   // 未解分句可能修正前文。不能靠再次出现相同角色名才辨认出回指。
   for (const next of clauses.slice(at + 1)) {
     if (!next.personal || next.field !== claim.field || next.kind !== 'unknown') break;
-    if (retrospective.exec(next.body)?.[1] && (next.target || denial.test(next.body))) return false;
+    if (retrospective.exec(next.body)?.[1] && (next.target || denial.test(next.body))) return 'blocked';
     if (next.target || next.mention) break;
-    if (quoteCue(next.body)) return false;
+    if (quoteCue(next.body)) return 'blocked';
     if (!denial.test(next.body)) continue;
     // 否定夜间信息、技能或意向不等于撤回身份。系词省略宾语才沿用上句主张。
     const verb = attributionVerb.exec(next.body);
-    if (verb && verb.index + verb[0].length === next.body.length) return false;
+    if (verb && verb.index + verb[0].length === next.body.length) return 'blocked';
     break;
   }
-  return true;
+  return 'confirmed';
 }
 
 // 以票作主语、席号作唯一宾语，区分原方向、改向和否定。否定改向不能反推本人投谁。

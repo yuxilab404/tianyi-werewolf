@@ -34,9 +34,13 @@ function cancellation(clause, previous) {
   // 未获确认的新票向只能排除其他旧方向，不能用来指称失约。
   if (mention?.changed) return { topic: 'vote', except: mention.target };
   if (kind !== 'unknown' && kind !== 'withdraw') return;
-  const action = revision.exec(body);
+  // 后置否定须能确定是本人的哪次主张，后续与前置撤回共用对象和话题核对。
+  // 评议别人的身份、说某事不算依据，都不能收回本人的声明。
+  const explicit = revision.exec(body);
+  const action = explicit ?? /不算(?:数)?了?$/u.exec(body);
   if (!action) return;
   const subject = body.slice(0, action.index);
+  if (!explicit && (!/^(?:我|本人)/u.test(subject) || /\d|你|他|她|别人/u.test(subject))) return;
   if (/(?:不(?:会|是|再|要|能|想)?|没(?:有)?|并非|无需)(?:说过?|要|想|打算|我)*$/u.test(subject) ||
       /是否|[吗呢吧]$/u.test(body)) return;
   if (/^(?:请|让|建议|希望|麻烦|你|他|她|别人|有人)|^\d+号的/u.test(subject) ||
@@ -51,7 +55,7 @@ function cancellation(clause, previous) {
   if (/怀疑|质疑|指控|评价/u.test(body)) return { topic: 'stance', ...scope };
   if (/票|投/u.test(body)) return { topic: 'vote', ...scope };
   if (previous && !scope.targets && /(?:刚才|这|那|上)(?:一)?句/u.test(body)) return previous;
-  return { topic: 'all', ...scope };
+  if (explicit) return { topic: 'all', ...scope };
 }
 
 // 两个消费方按同样的分句顺序解释“上一句”。引文可以收紧举证，不能提供新方向。
