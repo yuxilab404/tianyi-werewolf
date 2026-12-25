@@ -228,6 +228,8 @@ const deniedSpeech = /^(?:我)?(?:并)?(?:(?:从来?)?没(?:有)?|从未|不曾)
 // 先取施事者，再解析受话人和修饰语。“我对他这样说”和“他对我这样说”的末尾相同。
 const speechVerb = /所?(?:说|讲|表述)过?$/u;
 const addressee = /(?:对|向|跟)(?:我|你|他|她|大家|你们|\d+号)$/u;
+// 独立的回应引导语只指定听众。冒号和逗号都不提供说话人。
+const replyTo = /^(?:我)?(?:回应|回答|回复|答复|回)(?:\d+号?[、和与及跟])*\d+号$/u;
 const manner = /(?:刚才|刚刚|之前|昨天|也|会|想|曾经|曾|才|还|亲口|这样|这么)+$/u;
 
 function senderOf(phrase) {
@@ -238,6 +240,17 @@ function speechActor(actor, speaker) {
   if (/^(?:我(?:本人|自己)?|本人)$/u.test(actor) || actor === speaker + '号') return 'self';
   if (/^(?:你|他|她|有人|别人|某人|\d+号)$/u.test(actor)) return 'other';
   return 'unknown';
+}
+
+// 明确的转述、设例和引文已按作用域处理。剩余分句里，称呼或提及别席不自动转移下一句的主语。
+// 只有省略主语、冒号引出原话，或前件以尚未判清用途的另一席作宾语时，才保留来源疑问。
+function unresolvedSource(before, body, speaker, size) {
+  if (!before?.unresolved || before.end || before.fieldBoundary || replyTo.test(clauseBody(before.text))) return false;
+  const words = speechTokens(before.source, size);
+  const other = t => t.target && t.target !== speaker;
+  if (before.colon || !body.startsWith('我')) return words.some(other);
+  const last = words.at(-1)?.c === '号' ? words.at(-2) : words.at(-1);
+  return !!last && !!other(last);
 }
 
 function otherVoice({ text, colon }, speaker) {
@@ -460,9 +473,7 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
         ...(part.disavowed && !conditional && !reported && !part.question && !denial.test(body) &&
           (actor === speaker || actor == null) && { mention: { kind, target, role, denied: true } }),
         body, ballot: part.ballot, actor, kind, mode, target, tentative, role, scope: subject,
-        ...(kind === 'claim' && { introduced: !!before && !before.end && !before.fieldBoundary &&
-          (before.colon || !body.startsWith('我')) &&
-          speechTokens(before.source, size).some(t => t.target && t.target !== speaker) }),
+        ...(kind === 'claim' && { introduced: unresolvedSource(before, body, speaker, size) }),
         start: part.start, end: part.endOffset, field,
         personal: personal && !part.framed, dependent: !!dependent,
         ...(personal && part.framed && { revokeOnly: true }),
@@ -497,6 +508,12 @@ export function citationClauses(event, size) {
     if ((c.personal || c.revokeOnly) && (c.kind === 'unknown' || c.kind === 'vote' && c.mode === 'uncertain')) {
       const direction = c.kind === 'unknown' && c.personal && !c.dependent && ballotMention(c.body);
       c.mention = direction || citationMention(c.body, c.actor, roles);
+      // 本人否认的宾语必须能独立还原成声明。否定其他人或其他信息不撤销本人的身份。
+      // 将它交给统一的撤销时间线，跟前一条主张是否在同一段发言无关。
+      if (c.kind === 'unknown' && !c.mention && denial.test(c.body)) {
+        const act = classify(c.body.replace(denial, ''), null, c.actor, c.field, roles, c.ballot);
+        if (act.kind === 'claim') c.mention = { ...act, denied: true };
+      }
       // 语气、时态助词不改变撤销对象。复用原动作语法，只能收回引用，不能新增主张。
       if (c.kind === 'unknown' && !c.mention && c.body.endsWith('了')) {
         const act = classify(c.body.slice(0, -1), null, c.actor, c.field, roles, c.ballot);
@@ -520,14 +537,13 @@ export function clearDeclaration(clauses, role) {
   // 未解分句可能修正前文。不能靠再次出现相同角色名才辨认出回指。
   for (const next of clauses.slice(at + 1)) {
     if (!next.personal || next.field !== claim.field || next.kind !== 'unknown') break;
-    if (retrospective.exec(next.body)?.[1]) return false;
+    if (retrospective.exec(next.body)?.[1] && (next.target || denial.test(next.body))) return false;
     if (next.target || next.mention) break;
     if (quoteCue(next.body)) return false;
     if (!denial.test(next.body)) continue;
     // 否定夜间信息、技能或意向不等于撤回身份。系词省略宾语才沿用上句主张。
     const verb = attributionVerb.exec(next.body);
     if (verb && verb.index + verb[0].length === next.body.length) return false;
-    if ([...guardRoles].some(([word, kind]) => kind === role && next.body.includes(word))) return false;
     break;
   }
   return true;

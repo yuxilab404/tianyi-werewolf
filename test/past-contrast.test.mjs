@@ -38,6 +38,36 @@ test('撤销范围区分否认、竞选退出和撤回身份，公开复核不�
 });
 
 for (const counts of [standardEight, standardTwelve]) {
+  test(seatsFor(counts).length + '人公开身份沿同一席位和话题更新，分段和分日不改变明确的撤回', () => {
+    for (const extra of [['我是平民。', '我不认民了。'], ['我是平民。没定票。我不认民了。'],
+      ['【身份声明】我是平民。【判断依据】我不认民了。'], ['我学一下8号，我是平民。']]) {
+      const events = extra.map((text, i) => speech(4, text, 3 - extra.length + i));
+      const g = game(counts, events);
+      assert.doesNotMatch(explain(g)?.text ?? '', /4号认民|我才把/, extra.join(' / '));
+      const old = readTable({ ...g.now, events });
+      assert.equal(citationTable(old).claims[4], undefined);
+      const renewed = readTable({ ...g.now, events: [...events, speech(4, '我就是平民。', 3)] });
+      assert.equal(citationTable(renewed).claims[4], 'VILLAGER');
+    }
+  });
+  test(seatsFor(counts).length + '人受话人、复述者和真正对跳者分别核实，确认本人身份不等于否认', () => {
+    const roles = { SEER: '预言家', WITCH: '女巫', HUNTER: '猎人', GUARD: '守卫' };
+    for (const [role, label] of Object.entries(roles)) {
+      if (!counts[role]) continue;
+      const mention = '我是' + label + '。';
+      const go = events => decide({ ...game(counts).now, prior: [], role, events, limits: { speech: 210 },
+        privateInfo: { checks: [], guards: [], potions: [] } }).audit.plan.rivals;
+      for (const text of ['我回答8号：' + mention, '回应8号，' + mention,
+        '8号连着追问我，' + mention, '我同意8号的判断，' + mention,
+        mention + '这句话是真的。', mention + '没有其他' + label + '。']) {
+        assert.deepEqual(go([speech(4, text, 3)]), [4], text);
+      }
+      const relay = speech(4, '复述一下8号。' + mention, 3);
+      assert.equal(go([relay]), undefined);
+      assert.deepEqual(go([speech(4, mention), relay]), [4]);
+      assert.equal(go([speech(4, mention), speech(4, '我收回身份声明。'), relay]), undefined);
+    }
+  });
   test(seatsFor(counts).length + '人同一段的身份来源须逐句核对，不能用旧主张替后文背书', () => {
     const speakers = counts === standardEight ? [1, 2, 6] : [1, 2, 6, 8];
     for (const text of [

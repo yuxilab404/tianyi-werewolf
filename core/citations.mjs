@@ -132,9 +132,10 @@ export function citationTable(table, counts = table.counts) {
   }
   const claims = { ...table.claims };
   for (const [actor, role] of Object.entries(claims)) {
+    // 复述或假设不改写上一条已核实的本人声明。找回旧来源时仍须检查中间的撤回和换身份。
     const source = table.statements?.findLast(s => s.actor === Number(actor) && s.actor === s.speaker &&
-      s.kind === 'claim' && s.role === role && s.mode === 'direct');
-    if (source && revoked(source)) delete claims[actor];
+      s.kind === 'claim' && s.mode === 'direct' && !rejected.has(s));
+    if (!source || source.role !== role || revoked(source)) delete claims[actor];
   }
   const votes = table.statements && (contextual.size || [...rejected].some(ownVote) ||
     revisions.some(r => r.window && ['all', 'vote'].includes(r.topic)))
