@@ -66,7 +66,7 @@ export function citationTable(table, counts = table.counts) {
   const cast = new Set();
   const reports = new Map();
   const previous = new Map();
-  const pendingClaim = new Map();
+  const claimLimits = new Map();
   const size = boardSize(counts);
   for (const [i, event] of table.events.entries()) {
     // 实投封存当时的承诺，之后的改口不能改写历史。
@@ -85,20 +85,16 @@ export function citationTable(table, counts = table.counts) {
       // 归属存疑只能收紧引用。仍核对原先生效的否认和冲突，避免挡住撤回后又允许公开旧查杀。
       const review = reviewClause(clause, recent);
       if (!review) continue;
-      // “这句”只回看紧邻分句，和票向复核共用同一语义。另记尚未转移话题的身份，
-      // 仅用于本人评价存疑时收紧披露，不能拿它替换撤回动作的宾语。
+      // “这句”只回看紧邻分句，和票向复核共用同一语义。
       if (review.subject) previous.set(actor, review.subject);
-      if (review.subject?.topic === 'claim') pendingClaim.set(actor, review.subject);
-      else if (review.subject || review.change) pendingClaim.delete(actor);
       // 规则层已经处理明确的身份撤销；只同步报验比对范围，退选不撤身份。
       if (clause.scope === 'claim' && clause.mode === 'direct' ||
           clause.kind === 'claim' && clause.mode === 'denied' && clause.role === 'SEER') checks.clear();
       const { kind, target, denied } = clause.mention ?? clause;
       let { change } = review;
-      if (!change && clause.comment === 'uncertain') {
-        change = pendingClaim.get(actor);
-        pendingClaim.delete(actor);
-      }
+      // 本人是否仍认可旧声明存疑时，身份只能从此后新的本人自述获得引用资格。
+      // 和撤回动作分开记，既不依赖刚谈过的话题，也不改变报验、票向及其冲突记录。
+      if (!change && clause.comment === 'uncertain') claimLimits.set(actor, { index, at });
       // 对照本人的全部报验，含未被批准引用的另一种说法。否认先切断旧报验，
       // 再次明确报验时可恢复；同段内相反的结果不能单靠最后一句定案。
       if (check(kind) && !denied && (clause.mode === 'direct' || clause.mention)) {
@@ -139,10 +135,12 @@ export function citationTable(table, counts = table.counts) {
     if (use === 'framed') framed.add(s);
     if (use !== 'confirmed') rejected.add(s);
   }
-  if (!revisions.length && !rejected.size && !contextual.size) return table;
+  if (!revisions.length && !rejected.size && !contextual.size && !claimLimits.size) return table;
   // 先匹配撤销范围，再核对同一条原文中的先后。只有原表认可的来源能重新生效。
   function revoked(s) {
     if (rejected.has(s)) return { index: s.eventIndex };
+    const limit = anchors.has(s) && claimLimits.get(s.actor);
+    if (limit && (s.eventIndex < limit.index || s.eventIndex === limit.index && anchors.get(s) <= limit.at)) return limit;
     const subject = topic(s.kind);
     const last = revisions.findLast(r => r.actor === s.actor && r.index >= s.eventIndex &&
       concerns(r, s.target) && (!r.kind || r.kind === s.kind) &&

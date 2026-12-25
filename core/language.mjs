@@ -284,21 +284,23 @@ const relay = /复述|转述|引用|模仿|模拟/u;
 const quoteCue = text => quotation.test(text) && !/失实|误解|不准确|不成立/u.test(text);
 
 // 先确定“说的”指向本人，再独立判断后半句是否确认内容。归属明确本身不授权。
-// 无法核实的回指只影响上一条身份自述的引用，不给玩家记一次撤回或新增声明。
+// 所指不明时只限制之前的身份自述，不给玩家记一次撤回或新增声明。
 function selfComment(clause, size) {
   const { body, actor } = clause;
   const voice = /(?:说|讲)过?的/u.exec(body);
   if (!voice || speechActor(senderOf(body.slice(0, voice.index)), actor) !== 'self') return;
   const phrase = body.slice(voice.index + voice[0].length);
+  // 只有说话人，没有后置评价。原话归属已经由 attribution 核对。
+  if (!phrase) return 'attribution';
   // 先拆名词主语和评价，再按和撤回相同的完整宾语核对话题与对象。
   // 并列主语不能只取第一个名词。“没变”也不增加一条此前没有的表态。
-  const assertion = /(?:都|一直|确实)?(?:是(?:真|真实|对)的|属实|没(?:有)?(?:变|变化|错)|不变)$/u.exec(phrase);
-  const verdict = assertion ?? /(?:都|全)?(?:是(?:假|错)的|不属实|有误|不准确|错了)$/u.exec(phrase);
+  const denied = /(?:都|全)?(?:是(?:假|错)的|不属实|有误|不准确|错了)$/u.exec(phrase);
+  const verdict = denied ?? /(?:都|一直|确实)?(?:是(?:真|真实|对)的|属实|没(?:有)?(?:变|变化|错)|不变)$/u.exec(phrase);
   if (!verdict) return 'uncertain';
   const noun = phrase.slice(0, verdict.index);
   const named = namedSubject(noun, size);
-  if (assertion && (named || !noun || noun === '话' || noun === '内容')) return 'confirmed';
-  if (named) clause.mention = { kind: 'withdraw', ...named };
+  if (!denied && (named || !noun || noun === '话' || noun === '内容')) return 'confirmed';
+  if (denied && named) clause.mention = { kind: 'withdraw', ...named };
   return 'uncertain';
 }
 

@@ -82,6 +82,17 @@ for (const counts of [standardEight, standardTwelve]) {
       const result = decide({ ...base, events: [first, speech(4, text)] });
       assert.doesNotMatch(result.action.speech, /我是女巫|解药|救了|对跳/, text);
     }
+    // 无法确认是否仍认可身份的评价必须独立生效。它之前插入的其他话题既不能
+    // 保护旧身份，也不能让后来的转述成为新的本人表态。
+    for (const intervening of ['我说的票向有误。', '我投5号。', '我怀疑5号。', '我说的报验有误。']) {
+      for (const denial of ['我说的身份和票向都是假的。', '我说的都是假的。']) {
+        const prior = speech(4, '我投5号。我是女巫。' + intervening + denial);
+        const events = [prior, speech(4, '举例：我是女巫。', 3)];
+        assert.doesNotMatch(decide({ ...base, events }).action.speech, /我是女巫|解药|救了|对跳/, prior.text);
+        const renewed = [...events, speech(4, first.text, 3)];
+        assert.deepEqual(decide({ ...base, events: renewed }).audit.plan.rivals, [4]);
+      }
+    }
     for (const text of ['我是女巫。举例：我是女巫。', '我刚才说的身份没变。', '我说8号的身份不算。',
       '我觉得猜身份不算数。', '我觉得光报身份不算数。', '我刚才报猎人不算。',
       '8号说我的话不算。', '如果我刚才报女巫不算，那我还要报几遍？']) {
@@ -132,7 +143,8 @@ for (const counts of [standardEight, standardTwelve]) {
       const direct = citationTable(readTable({ ...base, events: [speech(4, retained, 3)] }));
       assert.ok(direct.signals.some(s => s.kind === 'checkWolf'), retained);
     }
-    for (const [subject, stays] of [['查杀没变', true], ['给3号的查杀是假的', false], ['给5号的查杀是假的', true]]) {
+    for (const [subject, stays] of [['查杀没变', true], ['给3号的查杀是假的', false], ['给5号的查杀是假的', true],
+      ['给3号的查杀不属实', false], ['给5号的查杀不属实', true]]) {
       const events = [speech(4, '我验3号是狼。我是猎人。我说的' + subject + '。', 3)];
       const shown = citationTable(readTable({ ...base, events }));
       assert.equal(shown.claims[4], 'HUNTER');
