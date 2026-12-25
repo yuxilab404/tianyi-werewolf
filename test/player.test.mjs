@@ -326,3 +326,37 @@ test('首份结算也必须与本席查验和公开猎人相容，冲突不关�
   assert.equal(read().length, 2);
   assert.equal(send(closing(game, 1)).actionType, 'POSTGAME_REVIEW_SPEAK');
 });
+
+test('八人首夜直接结算时，仍先确认身份、两次赛后发言并隔离新会话', t => {
+  const { send, read } = setup(t);
+  for (const [seed, selfSeat, winner] of [[95867, 3, 'WOLF'], [18520, 5, 'GOOD']]) {
+    const options = { seed, selfSeat, role: 'VILLAGER' };
+    const actual = play(options).next();
+    assert.equal(actual.done, true);
+    const game = table(options, Date.now, seed);
+    const deliver = text => send(text, { sessionId: 'early-' + seed });
+    const opening = game.next().value;
+    assert.equal(opening.kind, 'CONFIRM_GAME_BRIEF');
+    assert.doesNotMatch(opening.prompt, /公布死亡|战报稿|阵营获胜|警上发言/);
+    const brief = deliver(opening.prompt);
+    assert.equal(brief.actionData.selfSeat, selfSeat);
+    let step = game.next(brief);
+    for (let i = 0; i < 2; i++) {
+      assert.equal(step.value.kind, 'POSTGAME_REVIEW_SPEAK');
+      const text = step.value.prompt;
+      assert.throws(() => send(text, { sessionId: 'other-' + seed }), /POSTGAME_SEAT/);
+      const reply = deliver(text);
+      assert.equal(deliver(text), null);
+      step = game.next(reply);
+    }
+    assert.equal(step.done, true);
+    assert.deepEqual(step.value.result, actual.value);
+    assert.equal(step.value.summary.winner, winner);
+    assert.deepEqual(step.value.summary.moves, []);
+    assert.equal(step.value.summary.accepted, 3);
+    const records = read().slice(-3);
+    assert.deepEqual(records.map(r => r.type), ['brief', 'settlement', 'settlement']);
+    assert.equal(records[2].audit.winner, winner);
+  }
+  assert.equal(read().length, 6);
+});
