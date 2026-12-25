@@ -151,6 +151,12 @@ function responseTo(view, evidence) {
       addressed.set(actor, { actor, kind: 'lean' });
     }
   }
+  for (const [seat, mention] of Object.entries(evidence.voteMentions ?? {})) {
+    const actor = Number(seat);
+    if (actor !== selfSeat && mention.target === selfSeat && !addressed.has(actor)) {
+      addressed.set(actor, { actor, kind: 'mention', eventIndex: mention.eventIndex });
+    }
+  }
   return [...addressed.values()];
 }
 
@@ -332,6 +338,11 @@ export function planSpeech(view, chosen, table, checks = [], change, sources = {
       const assessments = assessmentsFor(plan, evidence);
       if (assessments.length) plan.assessments = assessments;
       plan.outreach = appealFor(view, plan, evidence, sources);
+      // 末位有可核对的放逐分歧且确认存在争票机会时，交代当前倾向。投票仍须按投票窗口重算。
+      if (plan.outreach.pressure) {
+        plan.stance.strength = 'lean';
+        plan.lean = true;
+      }
     }
   }
   return { ...plan, ...publicFields(plan, view.limits?.speech, view.counts) };

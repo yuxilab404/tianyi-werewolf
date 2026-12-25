@@ -1,6 +1,7 @@
 import { isEight, isTwelve, seatsFor } from './board.mjs';
 import { chooseAppeal } from './appeal-outcome.mjs';
 import { isExile } from './ballot-scope.mjs';
+import { defenseAppeal } from './defense-appeal.mjs';
 
 // 发言阶段还没有本席的投票契约。仅在已确认板型与票权后模拟下一次投票。
 function windowFor(view, plan) {
@@ -33,6 +34,8 @@ function listen(actor, view, plan, evidence, round) {
   const listener = { actor, asked: plan.questions?.some(q => q.actor === actor) ?? false,
     ...(first && { first: { target: first.target, eventIndex: first.eventIndex } }) };
   if (ballot) return { ...listener, state: 'cast', target: ballot.target, eventIndex: ballot.eventIndex };
+  const mention = evidence.voteMentions?.[actor];
+  if (mention) return { ...listener, state: 'mentioned', ...mention };
   const personal = evidence.statements.filter(s => current(s) && s.speaker === actor && s.mode !== 'reported');
   // 直接质疑和表态投本席可同时存在，只有后者能参与票数假设。
   const challenge = evidence.signals.find(s => s.actor === actor && s.target === view.selfSeat &&
@@ -41,6 +44,9 @@ function listen(actor, view, plan, evidence, round) {
   if (challenge) listener.challenge = { kind: challenge.kind, eventIndex: challenge.eventIndex };
   const mentions = personal.filter(s => s.kind === 'vote' || s.scope === 'vote');
   const recent = mentions.at(-1);
+  if (recent?.kind === 'invalidate') {
+    return { ...listener, state: 'unknown', spoke: true, unverifiedAt: recent.eventIndex };
+  }
   const explicit = mentions.findLast(s => s.tentative || (s.mode === 'direct' && !(s.kind === 'withdraw' && s.target)));
   if (explicit?.kind === 'abstain') return { ...listener, state: 'abstain', target: null, eventIndex: explicit.eventIndex };
   const firm = evidence.announced[actor];
@@ -75,11 +81,11 @@ function listen(actor, view, plan, evidence, round) {
 // 实投固定。公开定向和首投延续仅是假设；条件票、倾向和无表态者仍可投向任何一方。
 function assumptions(view, plan, listeners, { targets, abstain }, sources, missed) {
   const cast = {}, assumed = {};
-  for (const { actor, state, target, first } of listeners) {
+  for (const { actor, state, target, first, unverifiedAt } of listeners) {
     if (state === 'cast') cast[actor] = target;
     else if (state === 'abstain' && abstain) assumed[actor] = null;
     else {
-      const direction = state === 'announced' ? target : state === 'unknown' ? first?.target : null;
+      const direction = state === 'announced' ? target : state === 'unknown' && unverifiedAt == null ? first?.target : null;
       if (targets.includes(direction) && sources.prediction?.(actor) === direction) assumed[actor] = direction;
     }
   }
@@ -96,6 +102,13 @@ function priority({ state, target, first, asked, challenge }, self) {
   return state === 'unknown' && !first ? 4 : 5;
 }
 
+// 只引用可复算的差异。未知票有多种投法，不能把其中一组假设说成当前票数。
+function possibleChange({ before, target }) {
+  return before.kind === 'pk' && before.leaders.includes(target)
+    ? '你这票可能打破平局。'
+    : `票一分散，${target}号就可能留下。`;
+}
+
 function request(view, plan, selection, voters, listeners) {
   const { actors, otherVotes } = selection;
   const listener = listeners.find(l => l.actor === actors[0]);
@@ -103,6 +116,9 @@ function request(view, plan, selection, voters, listeners) {
   const { target } = plan;
   if (actors.length > 1) {
     const group = actors.map(s => `${s}号`).join('、');
+    if (listener.sharedBallot) {
+      return [`${group}，你们当时也投了${plan.stance.exile.seat}号。若${target}号的理由站不住，请一起考虑投${target}号。`];
+    }
     const vote = view.pk ? '复投' : '投';
     const short = `${group}，请一起考虑${vote}${target}号。`;
     const continued = view.pk && listeners.length === voters.length && listeners.every(l =>
@@ -129,10 +145,16 @@ function request(view, plan, selection, voters, listeners) {
     }
     return [`${actor}号，若你认可我的判断，请一起投${target}号。`, short];
   }
+  if (listener.sharedBallot) {
+    const peer = `${actor}号，你当时也投了${plan.stance.exile.seat}号。`;
+    const ask = `若${target}号的理由站不住，请考虑投${target}号。`;
+    return [peer + ask + possibleChange(selection), peer + ask];
+  }
   const basis = { switch: `核对${target}号的表态和实投`, rival: '比较两人的身份说法',
     accused: `核对针对${target}号的查杀`, conflict: '核对两份相反的报验' }[plan.point?.kind];
-  return basis ? [`${actor}号，请先${basis}，再考虑投${target}号。`] :
-    [`${actor}号，若你也有同样的疑点，请考虑投${target}号。`];
+  const ask = basis ? `${actor}号，请先${basis}，再考虑投${target}号。` :
+    `${actor}号，若你也有同样的疑点，请考虑投${target}号。`;
+  return [ask + possibleChange(selection), ask];
 }
 
 function inquiryFor(view, plan, evidence, round, focus) {
@@ -186,7 +208,7 @@ export function appealFor(view, plan, evidence, sources = {}) {
   }
   const listeners = voters.filter(s => s !== view.selfSeat && !missed.includes(s)).map(actor => {
     const item = listen(actor, view, plan, evidence, round);
-    if (item.target === view.selfSeat && item.state !== 'cast') item.pressure = item.state;
+    if (item.target === view.selfSeat && !['cast', 'mentioned'].includes(item.state)) item.pressure = item.state;
     return item;
   });
   const result = { listeners };
@@ -196,14 +218,38 @@ export function appealFor(view, plan, evidence, sources = {}) {
       (stance?.strength !== 'pledge' || stance.pledge === undefined || stance.pledge === target));
   const focus = eligible && (view.pk || ['attention', 'lean', 'pledge'].includes(stance?.strength));
   Object.assign(result, inquiryFor(view, plan, evidence, round, focus));
-  if (!eligible || !view.pk && !['lean', 'pledge'].includes(stance?.strength)) return result;
+  // 有同轮实投可复核、身份判断与行动方向一致，才考虑请人一起核对这一票。
+  const review = !view.pk && stance?.strength === 'attention' && stance.exile &&
+    stance.suspicion === target && stance.comparison?.close === false && stance.drivers.includes('estimate') &&
+    !evidence.signals.some(s => s.kind === 'checkGood' && s.target === target);
+  if (!eligible || !view.pk && !review && !['lean', 'pledge'].includes(stance?.strength)) return result;
   if (targets.length < 2 || (isTwelve(view.counts)
     ? view.sheriffSeat !== null && !view.alive.includes(view.sheriffSeat) : view.sheriffSeat != null)) return result;
   const scenario = assumptions(view, plan, listeners, window, sources, missed);
   result.scenario = scenario;
-  const candidates = listeners.filter(l => l.actor !== target && l.state !== 'cast' &&
-    evidence.announced[l.actor] !== target &&
-    !(l.state === 'unknown' && l.first?.target === target));
+  if (review) {
+    const defense = defenseAppeal(view, plan, evidence, window, scenario, listeners, sources);
+    if (defense) {
+      const { selection, ...pressure } = defense;
+      const audience = selection.actors[0];
+      const allies = pressure.hold.map(s => s + '号').join('、');
+      const group = allies ? allies + '、' + audience + '号' : audience + '号';
+      const appeal = [`${group}，若${target}号的理由站不住，请和我集中投${target}号。`,
+        `${group}，请一起考虑投${target}号。`, `${audience}号，请考虑投${target}号。`];
+      return { ...result, pressure, selection, audience, appeal };
+    }
+  }
+  const candidates = listeners.filter(l => {
+    if (l.actor === target || l.state === 'cast' || evidence.announced[l.actor] === target ||
+        l.state === 'unknown' && l.unverifiedAt == null && l.first?.target === target) return false;
+    if (!review) return true;
+    const { day, round, seat } = stance.exile;
+    const prior = evidence.ballots.find(b => isExile(b) && b.actor === l.actor &&
+      b.day === day && b.round === round && b.target === seat);
+    if (!prior || l.target === target || sources.prediction?.(l.actor) === target) return false;
+    l.sharedBallot = { eventIndex: prior.eventIndex };
+    return true;
+  });
   result.candidates = candidates.map(l => l.actor);
   const rank = listener => priority(listener, view.selfSeat);
   candidates.sort((a, b) => rank(a) - rank(b) || a.actor - b.actor);

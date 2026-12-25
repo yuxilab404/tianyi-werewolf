@@ -1,5 +1,5 @@
 import { inWindow, maySeeCheck } from '../core/visibility.mjs';
-import { boardSize, standardEight, standardTwelve, isTwelve, isWolf, wolfCount } from '../core/board.mjs';
+import { boardSize, standardEight, standardTwelve, isWolf, wolfCount } from '../core/board.mjs';
 import { decide } from '../core/engine.mjs';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -39,7 +39,7 @@ export function replayPoints(records, decideFn = decide) {
     const original = structuredClone({ action, audit });
     const replay = structuredClone(decideFn(structuredClone(view)));
     points.push({ kind, view, original, replay });
-    prior.push({ kind, decision: { day: view.day, ...(isTwelve(view.counts) && { round: view.round }),
+    prior.push({ kind, decision: { day: view.day, round: view.round,
       action: original.action, audit: original.audit } });
   }
   return points;

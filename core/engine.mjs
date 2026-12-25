@@ -3,16 +3,17 @@ import { confirmedSpeaking } from './speaking.mjs';
 import { boardSize, isSeatKey, isTwelve, isWolf } from './board.mjs';
 import { isTwelveAction, twelveData } from './twelve-actions.mjs';
 import { readTable } from './evidence.mjs';
+import { permitsForecast } from './language.mjs';
 import { forecastVotes } from './forecast.mjs';
 import { infer, weight } from './worlds.mjs';
-import { evaluateCandidates, rankCandidates, scoreAction, strategy } from './candidates.mjs';
+import { evaluateCandidates, rankCandidates, scoreAction, strategy, twelveStrategyVersion } from './candidates.mjs';
 import { reviewPlan, planSpeech } from './plans.mjs';
 import { deliver } from './speech.mjs';
 
 const daytime = new Set(['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN']);
 
-export const versions = Object.freeze({ algorithmVersion: 'local-rules-26', strategyVersion: strategy.version });
-export const twelveVersions = Object.freeze({ ...versions, strategyVersion: 'twelve-seat-v2' });
+export const versions = Object.freeze({ algorithmVersion: 'local-rules-27', strategyVersion: strategy.version });
+export const twelveVersions = Object.freeze({ ...versions, strategyVersion: twelveStrategyVersion });
 
 // 替换函数仅用于受控的本地对照。任务解析、合法性、可见性和提交仍由同一条路径负责。
 export function createDecider({ algorithmVersion, strategyVersion, semanticVersion, classify, predict = forecastVotes, weigh = weight,
@@ -166,6 +167,17 @@ function evaluate(input, methods) {
   const snapshot = value => customPlan ? structuredClone(value) : value;
   const queries = {
     estimate: seat => snapshot(estimates[seat]), prediction: seat => votePredictions[seat],
+    forecast: seat => {
+      const reason = voteReasons[seat];
+      if (methods.predict !== forecastVotes || !reason) return;
+      const vote = table.statements.find(s => s.eventIndex === reason.eventIndex && s.actor === seat &&
+        s.speaker === seat && s.kind === 'vote' && s.target === reason.target &&
+        (s.mode === 'direct' || s.tentative));
+      if (!vote || vote.estimate?.conditional || vote.estimate?.withheld || vote.estimate?.conflict) return;
+      if (vote.estimate && !permitsForecast(input.events[vote.eventIndex], boardSize(view.counts),
+        vote.target, vote.estimate.anchor)) return;
+      return { ...reason };
+    },
     consequences: () => snapshot(selected),
     compare: () => snapshot(alternatives),
     supports: (eventIndex, kind, target) => !methods.classify || table.statements.some(s =>
@@ -210,6 +222,7 @@ function evaluate(input, methods) {
         announced: confirmed.announced, tentative: confirmed.tentative } }) },
     alternatives, selected: { actionType, target, ...(isTwelve(view.counts) && { actionData: { ...actionData } }) },
     plan, delivery, change,
+    ...(voting && { ballotMethod: methods.rank === rankCandidates && methods.value === scoreAction ? 'scoreVote' : 'custom' }),
     wolfProbabilities: Object.fromEntries(Object.entries(estimates).map(([s, v]) => [s, v.wolf])),
     roleCertainty: Object.fromEntries(Object.entries(estimates).map(([s, v]) => [s, v.certain])),
   };

@@ -453,6 +453,79 @@ function targets(ctx, line, schema, eligible, allowNull = false) {
   return seats;
 }
 
+// 只用平台公开的席位与动作。核对本席上次点名之后的交接链，防止把残缺历史当成已接话。
+function relayHistory(previous, ctx, round) {
+  const histories = markdownSections(previous ?? "").blocks.filter(block => block.language === "json");
+  check(histories.length <= 1, "postgame-history");
+  const history = histories.length ? parseJson(histories[0].text) : [];
+  check(Array.isArray(history), "postgame-history");
+  const { selfSeat, players } = ctx;
+  const last = history.at(-1);
+  if (history.length) {
+    check(last?.nextSpeakerSeat === selfSeat && players.has(last.actorSeat) && last.actorSeat !== selfSeat, "postgame-relay");
+  }
+  if (!last) return {};
+  const mine = round === 2 ? history.findLastIndex(entry => entry?.actorSeat === selfSeat) : -1;
+  const linked = mine >= 0 && history.slice(mine, -1).every((entry, index) => {
+    const next = history[mine + index + 1];
+    return players.has(entry?.nextSpeakerSeat) && entry.nextSpeakerSeat === next?.actorSeat &&
+      entry.actorSeat !== next.actorSeat && (entry.turnNo === undefined && next.turnNo === undefined ||
+        Number.isSafeInteger(entry.turnNo) && entry.turnNo > 0 && next.turnNo === entry.turnNo + 1);
+  });
+  const prior = linked ? history[mine].nextSpeakerSeat : null;
+  // 本席上次的提名是公开承诺，只有阵营也吻合才据此追问。
+  const blame = linked ? history[mine].blameTargetSeat : null;
+  const nominated = players.get(blame)?.camp === ctx.me.camp && blame !== selfSeat ? blame : null;
+  const { actorSeat } = last;
+  const blamed = last.blameTargetSeat === selfSeat && players.get(actorSeat).camp === ctx.me.camp;
+  const crowned = last.mvpTargetSeat === selfSeat && ctx.me.camp === ctx.audit.winner;
+  return { last: { actorSeat, blamed, crowned }, prior, nominated };
+}
+
+// 只有能定位到同一天、同一轮的两票才能并排核对。
+function compareBallots(ctx, actor) {
+  const { selfSeat, audit } = ctx;
+  const theirs = audit.votes.findLast(v => v.seat === actor && v.target === selfSeat)
+    ?? audit.votes.findLast(v => v.seat === actor && v.target);
+  if (!theirs) return {};
+  const mine = audit.votes.find(v => v.day === theirs.day && v.round === theirs.round && v.seat === selfSeat && v.target);
+  const when = `第${theirs.day}天${theirs.round === 2 ? "平票复投" : "放逐投票"}`;
+  return { theirs, mine, when };
+}
+
+function replyToSender(ctx, last) {
+  const actor = last.actorSeat;
+  const handoff = last.blamed ? `${actor}号把锅投给我` :
+    last.crowned ? `${actor}号给了我皇冠` : `${actor}号把话筒交给我`;
+  const { theirs, mine, when } = compareBallots(ctx, actor);
+  if (!theirs) return handoff + "。";
+  const answer = mine ? `，我投了${label(ctx, mine.target)}` : "";
+  return `${handoff}。${when}，${actor}号投了${label(ctx, theirs.target)}${answer}。`;
+}
+
+function passMic(ctx, options, { last, prior, nominated }, actionData) {
+  // 上家和我有直接交锋时优先接着谈；其余按与本席、提名及上家相关的公开记录接力。
+  const voters = ctx.votes.filter(v => v.target === ctx.me).map(v => v.actor.seat).reverse();
+  const sender = last?.actorSeat;
+  const direct = last?.blamed || last?.crowned || voters.includes(sender) ||
+    ctx.votes.some(v => v.actor === ctx.me && v.target.seat === sender);
+  const candidates = [direct && sender, nominated, ...voters, actionData.blameTargetSeat, actionData.mvpTargetSeat,
+    sender, ...options];
+  const seat = candidates.find(s => s !== prior && options.includes(s)) ?? options[0] ?? null;
+  if (!seat || seat === prior) return { seat };
+  const { theirs, mine, when } = compareBallots(ctx, seat);
+  if (seat === nominated && theirs) {
+    return { seat, question: `${seat}号，我上次把锅给了你。${when}你投了${label(ctx, theirs.target)}，这票你怎么解释？` };
+  }
+  if (theirs?.target === ctx.selfSeat && mine && mine.target !== seat && mine.target !== ctx.selfSeat) {
+    return { seat, question: `${seat}号，${when}你投了我，你当时怎么看我投的${mine.target}号？` };
+  }
+  if (voters.includes(seat)) return { seat, question: `请${seat}号说明当时投我的依据。` };
+  const vote = ctx.votes.findLast(v => v.actor.seat === seat);
+  return { seat, question: vote ? `请${seat}号说说为什么投${label(ctx, vote.target.seat)}。` :
+    `请${seat}号说明本局最关键的判断。` };
+}
+
 function review(text, brief) {
   const [rawIntro, rest] = split(text, /^## 本局玩家$/m);
   const [table, after] = split(rest, /^## 候选目标$/m);
@@ -526,18 +599,8 @@ function review(text, brief) {
   const plan = { fields: {}, required: ["行动计划"] };
   const actions = [];
   const reasons = [];
-  const histories = markdownSections(previous ?? "").blocks.filter(block => block.language === "json");
-  check(histories.length <= 1, "postgame-history");
-  if (histories.length === 1) {
-    const history = parseJson(histories[0].text);
-    check(Array.isArray(history), "postgame-history");
-    if (history.length) {
-      const last = history.at(-1);
-      check(last?.nextSpeakerSeat === seat && players.has(last.actorSeat) && last.actorSeat !== seat, "postgame-relay");
-      plan.fields.当前判断 = last.blameTargetSeat === seat ? `${last.actorSeat}号把锅投给我。` :
-        `${last.actorSeat}号把话筒交给我。`;
-    }
-  }
+  const relayContext = relayHistory(previous, ctx, round);
+  if (relayContext.last) plan.fields.当前判断 = replyToSender(ctx, relayContext.last);
   if (round === 1) {
     const won = side === winner;
     const teamList = one(list, /^- 同阵营甩锅候选：(.+)$/gm)[1];
@@ -558,15 +621,12 @@ function review(text, brief) {
     reasons.push(vote ? `我投过${label(ctx, vote.target.seat)}，目标属于${vote.hit ? "对方" : "同"}阵营。` :
       "现有记录不足以核对我的投票表现。");
   }
-  const involved = ctx.votes.findLast(v => v.target === ctx.me && options.includes(v.actor.seat));
-  const nextSpeaker = involved?.actor.seat ?? [actionData.blameTargetSeat, actionData.mvpTargetSeat]
-    .find(s => options.includes(s)) ?? options[0] ?? null;
+  const { seat: nextSpeaker, question } = passMic(ctx, options, relayContext, actionData);
   actionData.nextSpeakerSeat = nextSpeaker;
   actions.push(nextSpeaker ? `请${nextSpeaker}号接话。` : "本次结束复盘。");
   plan.fields.判断依据 = reasons.join("");
   plan.fields.行动计划 = actions.join("");
-  if (nextSpeaker) plan.fields.追问 = involved ? `请${nextSpeaker}号说明当时投我的依据。` :
-    `请${nextSpeaker}号说明本局最关键的判断。`;
+  if (question) plan.fields.追问 = question;
   const limit = Number(one(rules, /^- `speech`：本轮发言全文，最多(\d+)字/gm)[1]);
   const speech = render(plan, Math.min(limit, top.speech.maxLength ?? limit));
   check(speech.length <= limit && speech.length >= (top.speech.minLength ?? 1) &&

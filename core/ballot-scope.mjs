@@ -41,3 +41,27 @@ export function markBallots(parts, sheriff) {
 }
 
 export const isExile = statement => !statement.sheriff && !statement.ballot;
+
+// 同日可能既投了警长又参与放逐。先限定时间和轮次，再看提问的对象能否区分两张票。
+// 问话里的前提不能更改实投。系统未投只说明该窗口存在，不能据此认领某个目标。
+export function historyTopic(view, evidence, ref) {
+  if (ref.ballot) return ref.ballot;
+  const mine = rows => (rows ?? []).filter(b => b.actor === view.selfSeat);
+  const exile = mine(evidence.ballots), sheriff = mine(evidence.sheriffBallots);
+  for (const e of evidence.events ?? []) {
+    if (e.type === 'missedVote' && e.seat === view.selfSeat && typeof e.sheriff === 'boolean' &&
+        ['timeout', 'error', 'circuit'].includes(e.outcome)) (e.sheriff ? sheriff : exile).push(e);
+  }
+  if (!sheriff.length) return 'exile';
+  const day = ref.day ?? (ref.previous ? (view.round === 2 ? view.day : view.day - 1) :
+    Math.max(...[...exile, ...sheriff].map(b => b.day)));
+  const select = rows => rows.filter(b => b.day === day && (!ref.round || ref.round === b.round));
+  const dayVotes = select(exile), elections = select(sheriff);
+  if (!elections.length) return 'exile';
+  if (!dayVotes.length) return 'sheriff';
+  if (!ref.ambiguous && Object.hasOwn(ref, 'target')) {
+    const matches = b => b.target === ref.target;
+    if (dayVotes.some(matches) !== elections.some(matches)) return dayVotes.some(matches) ? 'exile' : 'sheriff';
+  }
+  return 'unknown';
+}

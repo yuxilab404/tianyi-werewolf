@@ -63,12 +63,13 @@ function cancellation(clause, previous) {
 const affectsReports = change => change.topic === 'check' || change.topic === 'all' ||
   change.topic === 'claim' && (!change.role || change.role === 'SEER');
 
-function voteCitations(table, revoked) {
+function voteCitations(table, revoked, contextual) {
   const { statements, ballots, announced, tentative } = table;
   const voteRevisions = {};
+  const voteMentions = {};
   const visible = statements.filter(s => {
     if (!ownVote(s)) return true;
-    const cutoff = revoked(s);
+    const cutoff = contextual.has(s) ? { index: s.eventIndex } : revoked(s);
     if (!cutoff) return true;
     if (s.mode !== 'reported') voteRevisions[s.actor] = cutoff.index;
     return false;
@@ -77,6 +78,11 @@ function voteCitations(table, revoked) {
   const directions = (map, lean) => Object.fromEntries(Object.entries(map).filter(([seat, target]) => {
     const source = statements.findLast(s => ownVote(s) && s.actor === Number(seat) && s.target === target &&
       (lean ? s.tentative : s.mode === 'direct'));
+    // 只保留仍有效的本人提及。语境不明时可以向当事人澄清，但不能算作承诺、
+    // 公开倾向或指控改票的证据。原始模型预测和身份估计仍读原表。
+    if (contextual.has(source) && !revoked(source)) {
+      voteMentions[seat] = { target, eventIndex: source.eventIndex };
+    }
     if (!visible.includes(source)) return false;
     delete voteRevisions[seat];
     return true;
@@ -91,7 +97,8 @@ function voteCitations(table, revoked) {
     return { ...actual, promised: null };
   });
   return { ...table, statements: visible, ballots: cast,
-    announced: directions(announced, false), tentative: directions(tentative, true), voteRevisions };
+    announced: directions(announced, false), tentative: directions(tentative, true), voteRevisions,
+    ...(Object.keys(voteMentions).length && { voteMentions }) };
 }
 
 // 以原表为上限。每一条肯定表态还要在同一事件中找到由本人直接说出的同一主张。
@@ -152,11 +159,13 @@ export function citationTable(table, counts = table.counts) {
     }
   }
   const supported = s => sources.get(s.eventIndex)?.some(c => confirms(c, s));
+  const contextual = new Set((table.statements ?? []).filter(s => ownVote(s) &&
+    (s.mode === 'direct' || s.tentative) && sources.get(s.eventIndex)?.some(c => c.dependent && confirms(c, s))));
   const rejected = new Set((table.statements ?? []).filter(s => s.actor === s.speaker &&
     (s.mode === 'direct' || s.tentative) &&
     ['claim', 'checkWolf', 'checkGood', 'vote', 'abstain', 'pastVote', 'suspect', 'trust'].includes(s.kind) &&
     !supported(s)));
-  if (!revisions.length && !rejected.size) return table;
+  if (!revisions.length && !rejected.size && !contextual.size) return table;
   // 先匹配撤销范围，再核对同一条原文中的先后。只有原表认可的来源能重新生效。
   function revoked(s) {
     if (rejected.has(s)) return { index: s.eventIndex };
@@ -175,9 +184,9 @@ export function citationTable(table, counts = table.counts) {
       s.kind === 'claim' && s.role === role && s.mode === 'direct');
     if (source && revoked(source)) delete claims[actor];
   }
-  const votes = table.statements && ([...rejected].some(ownVote) ||
+  const votes = table.statements && (contextual.size || [...rejected].some(ownVote) ||
     revisions.some(r => r.window && ['all', 'vote'].includes(r.topic)))
-    ? voteCitations(table, revoked) : table;
+    ? voteCitations(table, revoked, contextual) : table;
   const signals = (table.signals ?? []).filter(s => {
     if (s.kind === 'vote') return votes.announced?.[s.actor] === s.target;
     return supported(s) && !revoked(s);

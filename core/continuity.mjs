@@ -1,15 +1,14 @@
 import { boardSize, isEight, isTwelve, seatsFor, isSeatNumber } from './board.mjs';
+import { ballotReason, ballotRecord, checkedVoteSupport } from './ballot-reasons.mjs';
 import { resolveBallot } from './consequences.mjs';
 import { reasonText } from './commitments.mjs';
 import { revises } from './citations.mjs';
-import { isExile } from './ballot-scope.mjs';
+import { historyTopic, isExile } from './ballot-scope.mjs';
 import { exileAnchor } from './language.mjs';
 import { speechTokens } from './seat-text.mjs';
 
 const roundName = round => round === 1 ? '首投' : '复投';
 const cast = target => target === null ? '弃票' : `投了${target}号`;
-const ballotAction = row => ['DAY_VOTE', 'DAY_VOTE_ABSTAIN'].includes(row.action.actionType);
-const targetOf = row => row.action.actionType === 'DAY_VOTE_ABSTAIN' ? null : row.action.actionData?.targetSeat;
 
 // prior 已由适配器按更正链筛过。跨任务重新定位实际公开文本，不沿用旧视图下标。
 function publicTurns(view, evidence) {
@@ -71,18 +70,20 @@ function checkPledges(view, turns, ballots, evidence) {
       check.status = 'fulfilled';
       continue;
     }
-    const explanation = turns.find(t => t.eventIndex > ballot.eventIndex && t.delivered('改票说明') &&
-      t.plan.correction?.day === day && (t.plan.correction.round ?? 1) === round &&
-      t.plan.correction.from === check.from && t.plan.correction.to === check.to);
-    check.status = explanation ? 'explained' : 'changed';
-    if (explanation) check.explanationEventIndex = explanation.eventIndex;
-    const vote = view.prior[turn.index + 1];
-    const change = vote?.audit?.change;
-    if (vote?.day === day && (vote.round ?? 1) === round && ballotAction(vote) && targetOf(vote) === check.to &&
-        change && !change.wasProbe && change.from === check.from && change.to === check.to) {
-      check.voteIndex = turn.index + 1;
+    const recordOfVote = ballotRecord(view, ballot);
+    const change = recordOfVote?.audit?.change;
+    if (recordOfVote?.index > turn.index && change && !change.wasProbe &&
+        change.from === check.from && change.to === check.to) {
+      check.voteIndex = recordOfVote.index;
       check.reason = change.reason;
     }
+    const matches = c => c?.day === day && c.round === round && c.from === check.from && c.to === check.to;
+    const explanation = turns.find(t => t.eventIndex > ballot.eventIndex && (
+      matches(t.plan.correction) && t.plan.correction.basisApproved && t.delivered('改票说明') ||
+      t.plan.continuity?.requests?.some(q => matches(q.correction) && q.correction.proof &&
+        ['回应质疑', '票型核对'].some(key => t.delivered(key)?.includes(q.correction.proof)))));
+    check.status = explanation ? 'explained' : 'changed';
+    if (explanation) check.explanationEventIndex = explanation.eventIndex;
   }
   return checks;
 }
@@ -92,19 +93,20 @@ function publicReason(view, plan, check) {
   const { change, alternatives } = view.prior[check.voteIndex].audit;
   const { from, to, day } = check;
   // 只有当前获准报验的两席才可带入合票理由。私下的投票理由不能原样引用。
-  if (change.reason === 'another-check' && plan.identity === 'SEER' && [from, to].every(seat =>
+  if (change.reason === 'another-check' && view.role === 'SEER' && plan.identity === 'SEER' && [from, to].every(seat =>
     plan.reports?.some(r => r.day <= day && r.seat === seat && r.wolf === true))) {
-    return reasonText(change, view.selfSeat);
+    if (checkedVoteSupport(view, plan, check)) return { text: '两席都是我的查杀，当时按票型选择合票。' };
+    return { text: '两席都是我的查杀，具体为什么换人我说不准。', partial: true };
   }
   if (change.reason === 'candidate-removed' && alternatives?.some(a => a.target === to) &&
-      !alternatives.some(a => a.target === from)) return '当时' + reasonText(change, view.selfSeat);
-  if (['evidence-updated', 'vote-shift'].includes(change.reason)) return reasonText(change, view.selfSeat);
+      !alternatives.some(a => a.target === from)) return { text: '当时' + reasonText(change, view.selfSeat) };
 }
 
 function correctionFor(view, plan, check) {
   const reason = publicReason(view, plan, check);
+  if (reason && !reason.partial) check.basisApproved = true;
   const facts = `第${check.day}天我说投${check.from}号，${roundName(check.round)}实际${cast(check.to)}。`;
-  return [facts + (reason ?? '具体原因我暂时说不准。')];
+  return [facts + (reason?.text ?? '具体原因我暂时说不准。')];
 }
 
 // 从公开的首投和之前的出局记录还原当日票权。缺任一席的票就无法单凭计票确认候选。
@@ -141,9 +143,10 @@ function runoffReason(view, evidence, first, runoff, request) {
     request.tally = tally;
     return `${first.target}号不在复投候选里。`;
   }
-  const rows = (view.prior ?? []).filter(p => p.day === first.day && ballotAction(p));
-  if (rows.length !== 2 || targetOf(rows[0]) !== first.target || targetOf(rows[1]) !== runoff.target) return;
-  const options = rows[1].audit?.alternatives;
+  const before = ballotRecord(view, first);
+  const after = ballotRecord(view, runoff);
+  if (!before || !after || before.index >= after.index) return;
+  const options = after.audit?.alternatives;
   if (options?.some(a => a.target === runoff.target) && !options.some(a => a.target === first.target)) {
     return `${first.target}号不在复投候选里。`;
   }
@@ -163,53 +166,82 @@ function voteRecords(view, evidence, source, election) {
   return records.sort((a, b) => a.day - b.day || a.round - b.round);
 }
 
-// 从已核实的公开关注和同轮实投核对排序，不引用私下理由、技能或具体分数。
-function rankedReason(view, turns, ballot, request) {
-  if (!ballot.target || ballot.round !== 1) return;
-  const turn = turns.findLast(t => t.day === ballot.day && t.round === ballot.round &&
-    t.eventIndex < ballot.eventIndex);
-  if (!turn || turn.plan.target !== ballot.target || turn.plan.stance?.strength !== 'attention' ||
-      !turn.delivered('当前判断')?.includes('关注' + ballot.target + '号')) return;
-  const vote = view.prior[turn.index + 1];
-  if (vote?.day !== ballot.day || (vote.round ?? 1) !== ballot.round || !ballotAction(vote) ||
-      targetOf(vote) !== ballot.target || vote.audit?.selected?.actionType !== 'DAY_VOTE' ||
-      vote.audit.selected.target !== ballot.target || vote.audit.change) return;
-  const [winner, ...others] = vote.audit.alternatives ?? [];
-  if (winner?.target !== ballot.target || !others.length || !others.every(o => Number.isFinite(o.score) && winner.score > o.score)) return;
-  request.voteIndex = turn.index + 1;
-  request.speechEventIndex = turn.eventIndex;
-  return '当时我已公开关注' + ballot.target + '号，比较出局风险和票型后他排在首位，不等于认定他是狼。';
+// 票向是公开事实，问题中的目标只是待核对的前提。实投和理由各自绑定到同一轮。
+function explainHistory(view, evidence, request, ref, first, runoff, rows, checks, plan) {
+  if (request.ballot === 'sheriff' || request.missing.length || request.missedEventIndices || ref.ambiguous) return;
+  const specified = Object.hasOwn(ref, 'target');
+  if (ref.changed) {
+    if (first && runoff && ref.round !== 1) {
+      if (specified && runoff.target !== ref.target) return;
+      if (first.target === runoff.target) return { text: '两轮实投没有变化。' };
+      const text = runoffReason(view, evidence, first, runoff, request);
+      if (text && specified) {
+        const next = ballotReason(view, runoff);
+        return next ? { ...next, text: text + next.text } : { text: text + '具体为什么选这一票，我说不准。' };
+      }
+      if (text) return { text, driver: 'candidate-removed' };
+      return;
+    }
+    const check = checks.find(c => c.day === request.day && c.round === (ref.round ?? 1) &&
+      c.from !== c.to && (!specified || c.to === ref.target) && c.voteIndex != null);
+    const reason = check && publicReason(view, plan, check);
+    if (reason) {
+      // 改票说明与答问共用同一项。只有实际保留了这段说明才算解释过失约。
+      const { from, to, day, round, voteIndex } = check;
+      const proof = '先前说投' + from + '号。' + reason.text;
+      request.correction = { day, round, from, to, ...(!reason.partial && { proof }) };
+      if (reason.partial) return { text: proof };
+      if (specified && check.reason === 'candidate-removed') {
+        const next = ballotReason(view, rows.find(b => b.round === round));
+        return next ? { ...next, text: proof + next.text } : { text: proof + '至于为什么选这一票，我说不准。' };
+      }
+      return { text: proof, driver: check.reason, voteIndex };
+    }
+    return;
+  }
+  const asked = rows.filter(b => (!ref.round || b.round === ref.round) &&
+    (!specified || b.target === ref.target));
+  if (specified && !asked.length) return { text: '你提到的投法和记录不符。' };
+  if (asked.length !== 1 || ref.both) return;
+  const why = ballotReason(view, asked[0]);
+  if (!why) return;
+  const prefix = rows.length > 1 ? '说到' + roundName(asked[0].round) + '，' : '';
+  return { ...why, text: prefix + why.text };
 }
 
-function historyFor(view, plan, ballots, sheriffBallots, checks, evidence, turns) {
+function historyFor(view, plan, ballots, sheriffBallots, checks, evidence) {
   const requests = [];
   const replies = new Map();
   for (const q of plan.questions ?? []) {
-    if (!q.topics.includes('history') || !isSeatNumber(q.actor, boardSize(view.counts))) continue;
+    if (!q.topics.includes('history') || !isSeatNumber(q.actor, boardSize(view.counts)) ||
+        q.actor === view.selfSeat || q.addressees && !q.addressees.includes(view.selfSeat)) continue;
     const ref = q.timeRef ?? {};
-    if (ref.ballot === 'unknown') {
+    const topic = historyTopic(view, evidence, ref);
+    if (topic === 'unknown') {
       const text = '请说明要核对警长竞选票还是放逐票。';
-      requests.push({ actor: q.actor, eventIndex: q.eventIndex, ballot: ref.ballot, day: ref.day,
+      requests.push({ id: q.id, actor: q.actor, eventIndex: q.eventIndex, ballot: topic, day: ref.day,
         rounds: [], ballotEventIndices: [], missing: [] });
       if (!replies.has(text)) replies.set(text, { actors: new Set(), short: text });
       replies.get(text).actors.add(q.actor);
       continue;
     }
-    const election = ref.ballot === 'sheriff';
+    const election = topic === 'sheriff';
     const source = voteRecords(view, evidence, election ? sheriffBallots : ballots, election);
     const day = ref.day ?? (ref.previous ? (view.round === 2 ? view.day : view.day - 1) :
       source.at(-1)?.day);
     const today = source.filter(b => b.day === day);
     const first = today.find(b => b.round === 1);
     const runoff = today.find(b => b.round === 2);
-    const both = ref.both || runoff && (election ? !ref.round : first);
+    const disputed = Object.hasOwn(ref, 'target') &&
+      today.find(b => b.round === ref.round)?.target !== ref.target;
+    const both = ref.both || first && runoff && (!ref.round || !election && (ref.changed || disputed));
     const rounds = both ? [1, 2] : [ref.round ?? today.at(-1)?.round ?? null];
     const wantsReason = q.topics.includes('basis') || ref.changed;
     const rows = rounds.map(round => today.find(b => b.round === round));
     const missing = rounds.filter((_, i) => !rows[i]);
     const selected = rows.filter(b => b && !b.missed);
     const missed = rows.filter(b => b?.missed);
-    const request = { actor: q.actor, eventIndex: q.eventIndex, day: day ?? null, rounds,
+    const request = { id: q.id, actor: q.actor, eventIndex: q.eventIndex, day: day ?? null, rounds,
       ...(missed.length && { missedEventIndices: missed.map(b => b.eventIndex) }),
       ...(election && { ballot: 'sheriff' }), ballotEventIndices: selected.map(b => b.eventIndex), missing };
     requests.push(request);
@@ -219,27 +251,34 @@ function historyFor(view, plan, ballots, sheriffBallots, checks, evidence, turns
       if (!b) return label + '没有可核对的投票记录。';
       return label + (b.missed ? '系统记录我' + missedReasons.get(b.missed) + '未投票' : '我' + cast(b.target)) + '。';
     }).join('');
-    let reason = '';
-    if (wantsReason && selected.length && !missed.length) {
-      const correction = !election && checks.find(c => c.day === day && c.status === 'changed');
-      const aboutRunoff = ref.round === 2 || ref.both || ref.changed || ref.round == null && runoff;
-      if (ref.changed && first && runoff && first.target === runoff.target) {
-        reason = '两轮实投没有变化。';
-      } else if (!election && aboutRunoff) reason = runoffReason(view, evidence, first, runoff, request);
-      else if (!election && !correction && !missing.length && selected.length === 1) {
-        reason = rankedReason(view, turns, selected[0], request);
-      }
-      if (!reason) reason = correction ? '' : '当时的理由我暂时说不准。';
+    const reply = wantsReason && explainHistory(view, evidence, request, ref, first, runoff, rows, checks, plan);
+    if (reply?.driver) {
+      request.driver = reply.driver;
+      if (reply.voteIndex != null) request.voteIndex = reply.voteIndex;
     }
+    const reason = reply?.text ?? (wantsReason && selected.length && !missed.length && !missing.length
+      ? '当时的理由我暂时说不准。' : '');
     const text = facts + reason;
-    const short = missing.length || missed.length ? text :
-      when + '我' + selected.map(b => roundName(b.round) + (b.target ? b.target + '号' : '弃票')).join('、') + '。' + reason;
-    if (!replies.has(text)) replies.set(text, { actors: new Set(), short });
+    const compactFacts = missing.length || missed.length ? facts :
+      when + '我' + selected.map(b => roundName(b.round) + (b.target ? b.target + '号' : '弃票')).join('、') + '。';
+    if (!replies.has(text)) replies.set(text, { actors: new Set(), short: compactFacts + reason, compactFacts });
     replies.get(text).actors.add(q.actor);
   }
   if (!replies.size) return { requests };
-  const history = [false, true].map(compact => [...replies].map(([text, { actors, short }]) =>
-    `${compact ? '答' : '回应'}${[...actors].join('号、')}号，${compact ? short : text}`).join(''));
+  const history = [];
+  // 每个版本从同一批核实过的项目组成。所有版本保留完整票型，只有带原理由的版本能回答依据。
+  for (const mode of ['full', 'short', 'facts']) {
+    if (mode === 'facts' && !requests.some(q => q.driver)) continue;
+    const text = [...replies].map(([full, { actors, short, compactFacts }]) => {
+      const label = mode === 'full' ? '回应' : '答';
+      const body = mode === 'full' ? full : mode === 'short' ? short : compactFacts ?? full;
+      return label + [...actors].join('号、') + '号，' + body;
+    }).join('');
+    if (mode !== 'facts') {
+      for (const q of requests) if (q.driver) (q.basisVariants ??= []).push(history.length);
+    }
+    history.push(text);
+  }
   if (requests.every(q => !q.ballot && q.day === null && !q.ballotEventIndices.length)) history.push('暂无实投可核对。');
   return { requests, history };
 }
@@ -350,8 +389,9 @@ export function continuityFor(view, plan, table) {
   const ballots = evidence.ballots.filter(own);
   const sheriffBallots = (evidence.sheriffBallots ?? []).filter(own);
   const commitments = checkPledges(view, turns, ballots, evidence);
-  const history = historyFor(view, plan, ballots, sheriffBallots, commitments, evidence, turns);
-  const due = commitments.filter(c => c.status === 'changed');
+  const history = historyFor(view, plan, ballots, sheriffBallots, commitments, evidence);
+  const due = commitments.filter(c => c.status === 'changed' && !history.requests.some(({ correction: q }) =>
+    q && q.day === c.day && q.round === c.round && c.from === q.from && c.to === q.to));
   const outstanding = due.findLast(c => history.requests.some(q => !q.ballot && q.day === c.day)) ??
     due.findLast(c => c.day >= view.day - 1);
   const followup = followupFor(view, plan, evidence, turns);

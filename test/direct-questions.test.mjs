@@ -82,7 +82,7 @@ for (const counts of [standardEight, standardTwelve]) {
       assert.deepEqual(audit.plan.assessments.map(a => a.eventIndices), [[0, 1], [0, 1]]);
       if (limit === 210) {
         assert.equal(hits.length, 1);
-        assert.ok(answers.every(r => r.delivered));
+        assert.ok(answers.every(r => r.delivered === (r.topic !== 'basis')));
         assert.match(text, /首投我投了4号.*说不准/);
       }
     }
@@ -112,16 +112,28 @@ for (const counts of [standardEight, standardTwelve]) {
   });
 }
 
-test('核对过去实际说出口的关注和投票排序，拒绝旧稿、错票、并列和私下理由', () => {
+test('没有绑定到本轮判断的理由请求，不能借别人的问题或当前依据冒记答复', () => {
+  for (const counts of [standardEight, standardTwelve]) {
+    const asks = [speech(1, '3号请说明：先前重点说的是6号，最后却换人，依据是什么？'),
+      speech(2, '3号，你最怀疑谁？哪条信息让你这么判断？')];
+    const result = decide(view([vote(3, 8), ...asks], counts));
+    const answers = result.audit.delivery.speech.answers;
+    assert.ok(answers.some(a => a.actor === 1 && a.topic === 'basis' && !a.delivered));
+    assert.doesNotMatch(result.action.speech, /回应1号/);
+    assert.ok(answers.some(a => a.actor === 2 && a.topic === 'basis' && a.delivered));
+  }
+});
+
+test('只有公开关注和排序不能证明当时的依据，拒绝旧稿、错票、并列和私下理由', () => {
   const attention = '我先关注4号，还没定票。';
   const said = { day: 1, action: { actionType: 'DAY_SPEAK', speech: attention },
     audit: { plan: { target: 4, stance: { strength: 'attention' }, fields: { 当前判断: attention } } } };
-  const past = { day: 1, action: { actionType: 'DAY_VOTE', actionData: { targetSeat: 4 }, voteReason: '绝密线索' },
+  const past = { day: 1, round: 1, action: { actionType: 'DAY_VOTE', actionData: { targetSeat: 4 }, voteReason: '绝密线索' },
     audit: { selected: { actionType: 'DAY_VOTE', target: 4 },
       alternatives: [{ target: 4, score: 1 }, { target: 5, score: 0 }] } };
   const explain = (prior, actual = attention) => decide({ ...view([
     speech(3, actual, 1), vote(3, 4), speech(2, '3号请答为何投4。')]), prior }).action.speech;
-  assert.match(explain([said, past]), /已公开关注4号.*首位/);
+  assert.match(explain([said, past]), /说不准/);
   assert.doesNotMatch(explain([said, past]), /绝密线索/);
   assert.match(explain([said, past], '不表态。'), /说不准/);
   const wrong = structuredClone(past);

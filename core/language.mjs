@@ -447,13 +447,20 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
 
     // 公开引用核对时复用完整分句、票种、归属和否定作用域。原始识别输出不增加字段。
     if (inspect && !(introducing && !part.end && next)) {
+      // 逗号后的票意可能受前一分句制约。前件没有辨明时，仍保留原始判断供推理，
+      // 但不把后件单独拿给他人举证。句末、独立栏目和引号层级隔离这个约束。
+      const dependent = before?.scope === scope && !before.end && !before.fieldBoundary &&
+        before.unresolved && (vote || kind === 'unknown' && body.includes('票'));
+      part.unresolved = kind === 'unknown' && !part.framed && !ownTopic.test(value) &&
+        !scope.parent && !reported && !conditional;
       const personal = actor === speaker && !reported && !conditional && !scope.parent && !scope.nonPersonal &&
         !directed && !part.question && field !== '追问' && field !== '争票';
       inspect({
         ...(part.disavowed && !conditional && !reported && !part.question && !denial.test(body) &&
           (actor === speaker || actor == null) && { mention: { kind, target, role, denied: true } }),
         body, ballot: part.ballot, actor, kind, mode, target, tentative, role, scope: subject,
-        personal: personal && !part.framed,
+        start: part.start, end: part.endOffset, field,
+        personal: personal && !part.framed, dependent: !!dependent,
         ...(personal && part.framed && { revokeOnly: true }),
       });
     }
@@ -489,6 +496,32 @@ export function citationClauses(event, size) {
     clauses.push(c);
   });
   return clauses;
+}
+
+// 模型独立识别的票向可以进入争票推演。回到原始席号所在分句检查作用域，
+// 不从同一事件里的另一处提及借用主语，也不因此产生公开票意或改票证据。
+export function permitsForecast(event, size, target, anchor) {
+  if (!Array.isArray(anchor) || event?.type !== 'speech' || event.sheriff || event.lastWord) return false;
+  const [start, end] = anchor;
+  const tokens = speechTokens(event.text, size).filter(t => t.target);
+  if (!tokens.some(t => t.target === target && t.start === start &&
+      (t.end === end || t.end + 1 === end && event.text[t.end] === '号'))) return false;
+  const clauses = citationClauses(event, size);
+  const at = clauses.findIndex(c => c.start <= start && end <= c.end);
+  const c = clauses[at];
+  if (!c?.personal || c.dependent || c.actor !== event.seat || c.ballot || c.mention?.denied ||
+      c.field && !['当前判断', '行动计划'].includes(c.field)) return false;
+  // 同段存在后来亲自表明的另一方向或撤销时，前一处预测失效。
+  const speaks = part => part.personal && !part.ballot &&
+    (part.kind === 'vote' || part.scope === 'vote' || part.mention?.kind === 'vote' ||
+      part.kind === 'unknown' && part.body.includes('票'));
+  if (clauses.slice(at + 1).some(speaks)) return false;
+  if (c.kind === 'vote') return c.target === target && (c.mode === 'direct' || c.tentative);
+  // 开放措辞的谓词由模型判断。这里只接受本人当前的票、单一对象及肯定语气。
+  // 过去的选择、他人的票和含多个人的比较不能靠一个模型锚点补全。
+  return c.kind === 'unknown' && !denial.test(c.body) && !condition.test(c.body) &&
+    /^(?:我的?|这(?:一)?)?票[^0-9他她你昨前后明了过]*[1-9]\d*号?$/u.test(c.body) &&
+    tokens.filter(t => t.start >= c.start && t.end <= c.end).length === 1;
 }
 
 // 对本人说法拆出否定的宾语，仍按原来的主张语法识别。这里只能阻止引用，
