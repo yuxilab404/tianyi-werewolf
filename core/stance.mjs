@@ -205,7 +205,8 @@ export function assessStance(view, plan, evidence, sources = {}) {
     const alternate = !isWolf(view.role) && sources.standardScores && sources.withoutSupport?.();
     const shift = alternate && alternate !== target && view.alive.includes(alternate);
     return { ...stance, basis: [shift ? '拿掉合票的可能，我会换一个优先核对的人。估计票向不能替我判断身份。' :
-      '我只能估计票会往哪走，还缺能区分身份的依据。', '票向不能证明身份。'] };
+      '我只能估计票会往哪走，还缺能区分身份的依据。',
+      shift ? '不考虑合票，我会换人核对。' : '只估了票向，身份依据不足。'] };
   }
   return { ...stance, basis: ['我还缺能区分身份的依据。', '依据不足。'] };
 }

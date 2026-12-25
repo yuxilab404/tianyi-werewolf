@@ -62,7 +62,7 @@ function combineAssessments(items, limit) {
   const groups = new Map();
   for (const item of items) {
     if (item.field) continue;
-    const key = item.text[0];
+    const key = JSON.stringify(item.text);
     if (!groups.has(key)) groups.set(key, { text: item.text, actors: new Set(), ids: [] });
     const group = groups.get(key);
     group.actors.add(item.actor);
@@ -88,19 +88,23 @@ export function addressAnswer(plan, fields, required, limit) {
   const asks = topic => questions.filter(q => q.topics.includes(topic));
   const answers = [];
   const recipients = new Map();
-  const note = (q, topic, field) => {
+  // 先在获准的原版上按题号核对语义。加称呼只复制变体，不增加获准内容。
+  const note = (q, topic, field, covers = () => true) => {
     const withheld = topic === 'checks' && !plan.report || topic === 'identity' && !plan.identity;
-    answers.push({ id: q.id, actor: q.actor, topic, field, ...(withheld && { withheld: true }) });
+    const variants = options(fields[field]).flatMap((_, i) => covers(i) ? [i] : []);
+    answers.push({ id: q.id, actor: q.actor, topic, field, variants, ...(withheld && { withheld: true }) });
   };
-  let suspicion;
+  const name = (field, actor) => {
+    if (!recipients.has(field)) recipients.set(field, new Set());
+    recipients.get(field).add(actor);
+  };
   const current = fields.当前判断 ? '当前判断' : '行动计划';
-  const reply = (topic, field, refusal, requests = asks(topic)) => {
+  const reply = (topic, field, refusal, requests = asks(topic), covers) => {
     if (!requests.length) return;
     if (fields[field] && !refusal) {
-      if (!recipients.has(field)) recipients.set(field, new Set());
       for (const q of requests) {
-        recipients.get(field).add(q.actor);
-        note(q, topic, field);
+        name(field, q.actor);
+        note(q, topic, field, covers && (i => covers(q, i)));
       }
     } else if (refusal) {
       const key = '回应质疑';
@@ -114,12 +118,10 @@ export function addressAnswer(plan, fields, required, limit) {
   reply('identity', '身份声明', fields.身份声明 ? null : ['我暂不公开具体身份。', '我暂不亮身份。']);
   // 只称呼本版报验实际能回答的人。裁掉某一晚的结果时也撤销对应答复。
   const checkOptions = fields.查验结果 ? checks(plan, 0) : [];
-  const checkSlots = fields.查验结果?.length;
-  const checkCovers = (id, i) => {
-    const q = questions.find(q => q.id === id);
+  const checkCovers = (q, i) => {
     // 没有可公开结果时，明确说明这项限制。它不能代替任何一次获准的查验。
     if (!plan.report) return true;
-    const { included, dated } = checkOptions[i % checkSlots];
+    const { included, dated } = checkOptions[i];
     // 问“昨晚的金水”时，昨晚的查杀和首夜的金水不能拼成答案。
     if ((q.checkDay != null || q.checkRange === 'dated') && !dated) return false;
     const wanted = plan.reports.filter(c => (q.checkDay == null || c.day === q.checkDay) &&
@@ -130,27 +132,39 @@ export function addressAnswer(plan, fields, required, limit) {
     return q.checkRange ? wanted.every(c => included.includes(c)) : wanted.some(c => included.includes(c));
   };
   reply('checks', '查验结果', fields.查验结果 ? null : ['我没有可以公开的查验结果。', '暂无查验可报。'],
-    asks('checks').filter(q => checkCovers(q.id, 0)));
-  reply('plan', current);
+    asks('checks').filter(q => checkCovers(q, 0)), checkCovers);
   const matches = (q, seat) => !q.about || q.about.length === 1 && q.about[0] === seat;
   const byCheck = q => plan.livingHit && matches(q, plan.livingHit);
+  const reportsHit = (_, i) => checkOptions[i].included.some(c => c.seat === plan.livingHit && c.wolf);
   const doubts = asks('suspicion');
-  reply('suspicion', '查验结果', null, doubts.filter(byCheck));
-  const opinions = doubts.filter(q => !byCheck(q) && matches(q, plan.target));
-  if (opinions.length) {
-    if (plan.defense && plan.headToHead && !plan.checkedWolf) {
-      reply('suspicion', '判断依据', null, opinions);
-    } else {
-      // 票向和身份判断分开批准，同分时不靠轮序点人。
-      const compare = plan.stance?.suspicion === plan.target;
-      suspicion = compare ? `我更怀疑${plan.target}号。` :
-        plan.point?.kind === 'revealed' && plan.point.wolf ? `${plan.target}号已翻狼。` :
-          '我还分不出谁最可疑。';
-      const variants = options(fields[current]);
-      fields[current] = [...variants.map(text => suspicion + text), ...variants];
-      reply('suspicion', current, null, opinions);
-    }
+  reply('suspicion', '查验结果', null, doubts.filter(byCheck), reportsHit);
+  const assessments = plan.assessments ?? [];
+  const comparison = assessments.find(a => a.field === '判断依据' && a.suspicion === plan.target && a.suspicion);
+  const defending = plan.defense && plan.headToHead && !plan.checkedWolf;
+  const survival = defending && plan.point?.kind === 'question' && !assessments.some(a => a.field === '判断依据');
+  const compare = plan.stance?.suspicion === plan.target;
+  const known = plan.point?.kind === 'revealed' && plan.point.wolf;
+  const opinions = doubts.filter(q => !byCheck(q) && matches(q, plan.target) &&
+    (defending ? survival : !q.about || compare || known));
+  const original = options(fields[current]);
+  if (opinions.length && !defending) {
+    // 票向和身份判断分开批准，同分时不靠轮序点人。
+    const suspicion = compare ? `我更怀疑${plan.target}号。` :
+      known ? `${plan.target}号已翻狼。` : '我还分不出谁最可疑。';
+    fields[current] = [...original.map(text => suspicion + text), ...original];
   }
+  // 联合提问的 about 可以指向怀疑对象，投票宾语只取当轮 timeRef。
+  const plans = asks('plan').filter(q => {
+    if (q.timeRef?.ambiguous || plan.defense && (!plan.target || plan.target === plan.self)) return false;
+    if (!Object.hasOwn(q.timeRef ?? {}, 'target')) return true;
+    return q.timeRef.target != null && q.timeRef.target === plan.target && (plan.lean || plan.committed);
+  });
+  // 关注版与未定版前两句交代未定票，最短版只保留关注对象或过麦。
+  const voteContent = (_, i) => plan.lean || plan.committed || plan.defense || i % original.length < 2;
+  reply('plan', current, null, plans, voteContent);
+  // 复投短版只解释求生。长版还明确区分了建议出谁和身份判断。
+  if (survival) reply('suspicion', '判断依据', null, opinions, (_, i) => i === 0);
+  else reply('suspicion', current, null, opinions, (_, i) => i < original.length);
   const history = plan.continuity;
   const historyRequest = q => history?.requests?.find(r =>
     r.id === q.id && r.actor === q.actor && r.eventIndex === q.eventIndex);
@@ -162,45 +176,45 @@ export function addressAnswer(plan, fields, required, limit) {
       if (!request || request.ballot === 'unknown' || request.missing.length) continue;
       if (q.topics.includes('ballot') && !request.missedEventIndices) note(q, 'ballot', key);
       note(q, 'history', key);
-      if (request.driver && q.topics.includes('basis')) note(q, 'basis', key);
+      if (request.driver && q.topics.includes('basis')) note(q, 'basis', key, i => request.basisVariants?.includes(i));
     }
   }
   const reason = plan.checkedWolf ? '查验结果' : fields.判断依据 ? '判断依据' :
     plan.rivals || plan.contrary || plan.response?.kind === 'checkWolf' ? '回应质疑' : undefined;
-  const assessments = plan.assessments ?? [];
   const choices = combineAssessments(assessments, limit);
   if (choices.length) fields.回应提问 = choices.map(c => c.text);
   for (const item of assessments) {
     const q = questions.find(q => q.id === item.id);
-    if (item.field) {
-      if (!recipients.has(item.field)) recipients.set(item.field, new Set());
-      recipients.get(item.field).add(q.actor);
-    }
+    if (item.field) name(item.field, q.actor);
+    // 回应质疑只有首版采用合并评价，后两版保留反驳和拒答。独立评价逐题裁剪。
+    const covers = item.field ? i => item.field === '回应质疑' ? i === 0 : i < item.text.length :
+      i => choices[i].ids.has(q.id);
     for (const topic of q.topics) {
-      if (['assessment', 'suspicion', 'basis'].includes(topic)) note(q, topic, item.field ?? '回应提问');
+      if (topic === 'basis' && !item.eventIndices.length) continue;
+      if (['assessment', 'suspicion', 'basis'].includes(topic)) note(q, topic, item.field ?? '回应提问', covers);
     }
   }
   // 同一疑点可由当前判断或完整的两席比较答复。比较没有回答全桌最可疑的人是谁。
-  const comparison = assessments.find(a => a.field === '判断依据' && a.suspicion === plan.target && a.suspicion);
   if (comparison) {
     const bound = opinions.filter(q => q.about?.length === 1 && q.about[0] === comparison.suspicion);
-    reply('suspicion', comparison.field, null, bound);
+    reply('suspicion', comparison.field, null, bound, (_, i) => i < comparison.text.length);
   }
   for (const q of asks('basis')) {
     // 公开结果不含选验理由，投票依据也不能解释为什么查某人或声明身份。
     if (q.topics.some(t => ['assessment', 'checks', 'identity'].includes(t)) ||
         assessments.some(a => a.id === q.id)) continue;
     // 泛问计划可解释当前倾向。指定投法只有在本轮确实表达该倾向或承诺时才有对应理由。
-    if (q.topics.includes('plan') && q.timeRef && (q.timeRef.ambiguous ||
-        Object.hasOwn(q.timeRef, 'target') &&
-        (q.timeRef.target === null || q.timeRef.target !== plan.target || !(plan.lean || plan.committed)))) continue;
-    const field = q.topics.includes('suspicion') && byCheck(q) ? '查验结果' :
-      matches(q, plan.target) ? reason : undefined;
+    if (q.topics.includes('plan') && !plans.includes(q)) continue;
+    const doubt = q.topics.includes('suspicion');
+    if (doubt && !byCheck(q) && !opinions.includes(q)) continue;
+    const field = doubt && byCheck(q) ? '查验结果' : reason;
     // 只有问题里明确绑定了当前计划或怀疑对象，才能用本轮依据作答。
     // 单独的“为什么”可能追问的是历史行动或另一条主张。
     if (!q.topics.some(t => t === 'plan' || t === 'suspicion') ||
         q.topics.includes('history') || !fields[field]) continue;
-    note(q, 'basis', field);
+    if (field === '查验结果') note(q, 'basis', field, i => reportsHit(q, i));
+    else if (survival && q.topics.includes('suspicion')) note(q, 'basis', field, i => i === 0);
+    else note(q, 'basis', field);
   }
   const dependsOn = {};
   const bind = (key, ...refs) => {
@@ -218,32 +232,26 @@ export function addressAnswer(plan, fields, required, limit) {
     degraded = { field: '当前判断', reason: 'limit', strength: plan.stance?.strength };
     fields.当前判断 = ['待定', '过'];
   }
-  const covers = ({ id, field, topic }, text, i) => {
-    if (degraded?.field === field) return false;
-    const q = questions.find(q => q.id === id);
-    if (topic === 'basis' && q?.topics.includes('history')) return historyRequest(q)?.basisVariants?.includes(i);
-    if (field === '查验结果') return checkCovers(id, i);
-    if (field === '回应提问') return choices[i].ids.has(id);
-    if (field === '回应质疑' || field === '判断依据') {
-      const proof = topic === 'suspicion' && comparison?.field === field && q?.about?.[0] === comparison.suspicion
-        ? comparison : assessments.find(a => a.id === id && a.field === field);
-      return !proof || proof.text.some(s => text.includes(s));
-    }
-    return topic !== 'suspicion' || field !== current || text.includes(suspicion);
-  };
   for (const [key, actors] of recipients) {
+    const claims = answers.filter(a => a.field === key);
+    if (degraded?.field === key) {
+      for (const item of claims) item.variants = [];
+      continue;
+    }
     const texts = options(fields[key]);
     const addressed = texts.map((text, i) => {
-      const named = [...actors].filter(actor =>
-        answers.some(a => a.field === key && a.actor === actor && covers(a, text, i)));
+      const named = [...actors].filter(actor => claims.some(a => a.actor === actor && a.variants.includes(i)));
       return named.length ? address(named) + '。' + text : text;
     });
     fields[key] = [...addressed, ...texts];
+    for (const item of claims) {
+      if (actors.has(item.actor)) item.named = item.variants;
+      item.variants = [...item.variants, ...item.variants.map(i => i + texts.length)];
+    }
   }
-  // 同一栏目内可能只留下票向。记录可回答各问题的实际变体，裁短后不冒记已答。
-  for (const item of answers) {
-    item.variants = options(fields[item.field]).flatMap((text, i) => covers(item, text, i) ? [i] : []);
-  }
+  // 以计划中的问题顺序分配版面，不能让栏目在代码中的构造顺序替代问题优先级。
+  const order = new Map(questions.map((q, i) => [q.id, i]));
+  answers.sort((a, b) => order.get(a.id) - order.get(b.id));
   const priority = [...new Set(['改票说明', '票型核对', '回应质疑', current,
     ...answers.map(a => a.field), '判断依据', '身份声明', '改票条件', '争票', '跟进', '追问'])].filter(k => fields[k]);
   return { fields, required, priority, dependsOn, answers, ...(degraded && { degraded }) };

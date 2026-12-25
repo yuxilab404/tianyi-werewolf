@@ -9,10 +9,11 @@ import { infer, weight } from './worlds.mjs';
 import { evaluateCandidates, rankCandidates, scoreAction, strategy, twelveStrategyVersion } from './candidates.mjs';
 import { reviewPlan, planSpeech } from './plans.mjs';
 import { deliver } from './speech.mjs';
+import { ballotImpact } from './ballot-impact.mjs';
 
 const daytime = new Set(['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN']);
 
-export const versions = Object.freeze({ algorithmVersion: 'local-rules-27', strategyVersion: strategy.version });
+export const versions = Object.freeze({ algorithmVersion: 'local-rules-28', strategyVersion: strategy.version });
 export const twelveVersions = Object.freeze({ ...versions, strategyVersion: twelveStrategyVersion });
 
 // 替换函数仅用于受控的本地对照。任务解析、合法性、可见性和提交仍由同一条路径负责。
@@ -120,9 +121,11 @@ function checkSelection(plan, approved) {
   // 筛选器不能把试探写入跨轮承诺，也不能伪造历史答复。按获准原句重新映射下标。
   const { fields, required, priority, dependsOn } = plan;
   const answers = approved.answers?.map(item => {
-    const texts = item.variants.map(i => [approved.fields[item.field]].flat()[i]);
-    const variants = [fields[item.field]].flat().flatMap((s, i) => texts.includes(s) ? [i] : []);
-    return { ...item, variants };
+    const remap = indices => {
+      const texts = indices.map(i => [approved.fields[item.field]].flat()[i]);
+      return [fields[item.field]].flat().flatMap((s, i) => texts.includes(s) ? [i] : []);
+    };
+    return { ...item, variants: remap(item.variants), ...(item.named && { named: remap(item.named) }) };
   });
   return { ...approved, fields, required, priority, dependsOn, ...(answers && { answers }) };
 }
@@ -169,6 +172,8 @@ function evaluate(input, methods) {
   const standardScores = methods.rank === rankCandidates && methods.value === scoreAction;
   const snapshot = value => customPlan ? structuredClone(value) : value;
   const queries = {
+    ballotImpact: actionType === 'DAY_SPEAK' && !phaseConflict && standardScores && methods.weigh === weight
+      ? ballotImpact(view, table, estimates, subset => infer(view, subset, checks, isDay).estimates) : undefined,
     estimate: seat => snapshot(estimates[seat]), prediction: seat => votePredictions[seat],
     forecast: seat => {
       const reason = voteReasons[seat];
@@ -198,7 +203,7 @@ function evaluate(input, methods) {
   // 推测可参与加权和预测。公开举证只用规则与模型都认可的说法，不能仅据模型命中指称某人跳身份或改票。
   const publicTable = table.confirmed ?? table;
   const args = [view, selected, publicTable, checks, change];
-  const proposed = methods.plan(...snapshot(args), queries);
+  const proposed = methods.plan(...snapshot(args), customPlan ? { ...queries } : queries);
   const plan = customPlan ? checkSelection(proposed, planSpeech(...args, queries)) : proposed;
   const spoken = actionType === 'DAY_SPEAK' || actionType === 'LAST_WORD';
   const actionData = isTwelveAction(actionType) ? twelveData(view, selected) :
@@ -208,8 +213,8 @@ function evaluate(input, methods) {
   for (const field of ['speech', 'voteReason']) {
     const limit = view.limits?.[field];
     if (limit == null) continue;
-    const { fields, required, priority, dependsOn } = plan;
-    const result = deliver({ fields, required, priority, dependsOn }, limit);
+    const { fields, required, priority, dependsOn, answers } = plan;
+    const result = deliver({ fields, required, priority, dependsOn, answers }, limit);
     action[field] = result.text;
     delivery[field] = result.delivery;
     if (field === 'speech' && plan.questions?.length) {

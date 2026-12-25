@@ -1,5 +1,7 @@
 import { isExile } from './ballot-scope.mjs';
 import { comparisonBallots } from './stance-evidence.mjs';
+import { claimPosition } from './claim-position.mjs';
+import { contrastAnswer } from './ballot-impact.mjs';
 
 // 评价的对象可能和本轮行动目标不同。这里只读经公开引用核验的记录，不读身份估计或技能。
 const isCheck = s => s.kind === 'checkWolf' || s.kind === 'checkGood';
@@ -111,7 +113,9 @@ function sharesBasis(plan, subject, proof) {
 }
 
 // 只回答提问所指的关系。提问者给出的前提不能充当报验、站边或投票证据。
-function positionAnswer(q, plan, evidence, signals) {
+function positionAnswer(q, plan, evidence, signals, view, sources) {
+  const position = view && claimPosition(q, plan, evidence, signals, view, sources);
+  if (position) return position;
   const [a, b] = q.aspect === 'comparison' ? q.about.toSorted((x, y) => x - y) : q.about ?? [];
   const proof = (fact, text, rows = []) => ({ kind: q.aspect, fact,
     eventIndices: rows.map(r => r.eventIndex), text: [text] });
@@ -124,6 +128,8 @@ function positionAnswer(q, plan, evidence, signals) {
   }
   if (q.aspect === 'comparison') {
     const votes = comparisonBallots(evidence);
+    const contrast = contrastAnswer(plan, q.about, sources, votes);
+    if (contrast) return contrast;
     const left = votes.findLast(v => v.actor === a &&
       votes.some(o => o.actor === b && o.day === v.day && o.round === v.round));
     const right = left && votes.findLast(v => v.actor === b && v.day === left.day && v.round === left.round);
@@ -176,7 +182,7 @@ function positionAnswer(q, plan, evidence, signals) {
   return proof(text, text);
 }
 
-export function assessmentsFor(plan, evidence) {
+export function assessmentsFor(plan, evidence, view, sources) {
   const requested = plan.questions.filter(q => q.aspect || q.about?.length === 1 &&
     (q.topics.includes('assessment') || q.topics.includes('suspicion') &&
       ![plan.livingHit, plan.target].includes(q.about[0])));
@@ -185,19 +191,22 @@ export function assessmentsFor(plan, evidence) {
     (s.kind !== 'vote' || evidence.announced[s.actor] === s.target));
   const groups = new Map();
   for (const q of requested) {
+    if (q.aspect === 'comparison' && q.timeRef?.ambiguous) continue;
     const subject = q.about?.[0];
     if (subject === plan.self) continue;
-    const proof = q.aspect ? positionAnswer(q, plan, evidence, signals) :
+    const proof = q.aspect ? positionAnswer(q, plan, evidence, signals, view, sources) :
       evaluate(subject, q.relation, evidence, signals, plan.self);
     if (!proof) continue;
     const doubt = q.topics.includes('suspicion');
+    // “两人里更怀疑谁”需要一个明确的比较。仅复述同票没有回答这个问题。
+    if (doubt && q.aspect === 'comparison' && !proof.suspicion) continue;
     if (doubt && (plan.reports?.some(c => c.seat === subject) ||
         evidence.events.some(e => e.type === 'reveal' && e.seat === subject))) continue;
     const key = JSON.stringify([proof.kind, proof.fact, proof.eventIndices, proof.text]);
     if (!groups.has(key)) groups.set(key, { proof, questions: [], doubts: new Set() });
     const group = groups.get(key);
     group.questions.push(q);
-    if (doubt) group.doubts.add(subject);
+    if (doubt && !proof.suspicion) group.doubts.add(subject);
   }
 
   const result = [];
@@ -228,6 +237,7 @@ export function assessmentsFor(plan, evidence) {
     for (const q of questions) {
       result.push({ id: q.id, actor: q.actor, ...(q.about && { subject: q.about[0] }), kind, fact, eventIndices, ...(reportTarget && { reportTarget }),
         ...(field && { field }), ...(shared && { shared: true }),
+        ...(proof.impact && { impact: proof.impact }),
         ...(proof.suspicion && !subjects && { suspicion: proof.suspicion }), text });
     }
   }

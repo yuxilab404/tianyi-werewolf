@@ -94,8 +94,8 @@ test('实发的同票比较能回答指定对象的怀疑，不能替代全桌�
     for (const speech of [24, 72, 210]) {
       const { audit, action } = run({ ...view, limits: { speech } });
       const reply = audit.delivery.speech.answers.find(a => a.topic === 'suspicion');
-      const pair = action.speech.includes('两人里我更怀疑5号');
-      const general = action.speech.includes('我更怀疑5号。');
+      const pair = /两人里我更怀疑5号|比起2号，我更怀疑5号/.test(action.speech);
+      const general = /(?:^|[。】])我更怀疑5号。/.test(action.speech);
       if (speech === 72) assert.ok(pair && !general);
       assert.equal(reply.delivered, general || pair && question.includes('5号'), action.speech);
     }

@@ -1,5 +1,6 @@
 import { boardSize, isSeatKey, isSeatNumber, isTwelve, isWolf } from './board.mjs';
 import { rankCandidates, scoreAction, strategy, twelveStrategyVersion } from './candidates.mjs';
+import { pastContrast } from './past-contrast.mjs';
 
 const voteType = target => target === null ? 'DAY_VOTE_ABSTAIN' : 'DAY_VOTE';
 
@@ -149,8 +150,13 @@ export function ballotReason(view, ballot) {
   if (wolfProbabilities[target] > wolfProbabilities[runner.target] &&
       winner.goodFinish === runner.goodFinish && winner.wolfFinish === runner.wolfFinish) {
     const close = rounded(winner.own - runner.own) < strategy.support;
+    const contrast = pastContrast(view, ballot, audit);
+    const pair = `${target}号比${runner.target}号`;
+    if (contrast) return explain('estimate', '当时' + contrast + (close
+      ? `我看${pair}狼面稍高，依据偏弱。`
+      : `我估计${pair}狼面更高，算上票型仍排第一。`));
     return explain('estimate', close
-      ? `当时我觉得${target}号比${runner.target}号狼面稍高，这一票依据偏弱。`
+      ? `当时我觉得${pair}狼面稍高，这一票依据偏弱。`
       : `当时我估计${target}号狼面更高，算上票型仍排第一。`);
   }
   return explain('consequence', '当时比较两种出局结果，我觉得让' + target + '号出局更有利。');

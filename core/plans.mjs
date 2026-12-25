@@ -248,7 +248,8 @@ function publicFields(plan, limit, counts) {
     }
   }
   const shared = plan.assessments?.find(item => item.field === '判断依据');
-  if (shared) fields.判断依据 = shared.text;
+  // 合答放不下时仍可单列原来批准的依据。它不能替合答核销站边或比较问题。
+  if (shared) fields.判断依据 = [...new Set([...shared.text, ...(plan.stance?.basis ?? [])])];
   else if (plan.stance?.basis && !plan.assessments?.some(item => item.shared)) fields.判断依据 = plan.stance.basis;
   if (plan.stance?.condition && plan.lean) fields.改票条件 = plan.stance.condition;
   else if (plan.stance?.condition) fields.跟进 = plan.stance.condition;
@@ -335,7 +336,7 @@ export function planSpeech(view, chosen, table, checks = [], change, sources = {
     plan.continuity = continuityFor(view, plan, evidence);
     if (plan.continuity.change) plan.correction = plan.continuity.change;
     if (speaking && evidence.statements) {
-      const assessments = assessmentsFor(plan, evidence);
+      const assessments = assessmentsFor(plan, evidence, view, sources);
       if (assessments.length) plan.assessments = assessments;
       plan.outreach = appealFor(view, plan, evidence, sources);
       // 末位有可核对的放逐分歧且确认存在争票机会时，交代当前倾向。投票仍须按投票窗口重算。
