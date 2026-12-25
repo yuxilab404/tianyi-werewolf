@@ -192,7 +192,7 @@ function timeSupplement(body, qualifier) {
   const text = body.replace(/[。!?;】]$/, '');
   if (qualifier || restatement.test(text)) return true;
   const bare = text.replace(/^在/, '').replace(/(?:之前|之后|的时候|前|后|时)$/, '');
-  return Boolean(bare) && (votePrefix(bare) || bare.replace(night, '') === '');
+  return Boolean(bare) && (votePrefix(bare) || topicPrefix(bare) || bare.replace(night, '') === '');
 }
 
 // 按未归属的分句保存前置语境。boundary 划分下一问的前缀，只有明确的补充可回填上一问。
@@ -220,15 +220,7 @@ function questionWindows(view) {
         request.opinionTime = locate(last, tail);
         previous = request;
       } else previous = undefined;
-      // 题尾未另起谓词的时点也限定实投。冲突的日期不允许回退至最近一票。
-      if (tail && request.topics.has('history')) {
-        const supplement = opinionCalendar(opinionTime(tail, view), tail, view);
-        const vote = request.timeRef;
-        if (supplement) {
-          if (supplement.unresolved || vote.previous || vote.day && vote.day !== supplement.day) vote.unresolved = true;
-          else vote.day = supplement.day;
-        }
-      }
+      if (tail && request.topics.has('history')) refineVote(request.timeRef, tail, view);
     }
     context = [];
     last = undefined;
@@ -315,8 +307,7 @@ function voteObject(body, request, size) {
   return key && isSeatKey(key, size) ? { target: Number(key) } : ambiguous;
 }
 
-function voteTime(body, view, prompt, ballot, prior) {
-  const { day, round = 1 } = view;
+function voteCoordinates(body, { day }) {
   // 未知日次或轮次不能降级为“最近一票”。白天票、日间是票种说明。
   const rest = body.replace(voteDate, '').replace(previousVote, '').replace(roundOne, '').replace(roundTwo, '')
     .replace(currentRound, '').replace(/白天|日间/g, '');
@@ -326,6 +317,45 @@ function voteTime(body, view, prompt, ballot, prior) {
   const present = currentRound.test(body);
   const explicit = dates[0] ?? (present || /现在/.test(body) ? day : null);
   const back = previousVote.test(body);
+  return { present, explicit, back };
+}
+
+function voteRounds(body, ballot) {
+  const first = roundOne.test(body);
+  const second = roundTwo.test(body) || ballot === 'sheriff' && /PK/i.test(body);
+  return { first, second };
+}
+
+// 听众可以先说明某一天，再补轮次或票种。各维度只能补齐或重申，不能覆盖先前的限定。
+function refineVote(vote, tail, view) {
+  const time = voteCoordinates(tail, view);
+  const topic = ballotTopic(tail);
+  if (!time || night.test(tail) || topic && vote.ballot && topic !== vote.ballot) {
+    vote.unresolved = true;
+    return;
+  }
+  const prior = vote.previous || time.back;
+  const priorDay = prior ? (view.round === 2 ? view.day : view.day - 1) : null;
+  const day = time.explicit ?? vote.day ?? priorDay;
+  const { first, second } = voteRounds(tail, topic ?? vote.ballot);
+  const round = first && second ? null : first ? 1 : second ? 2 : time.present ? view.round ?? 1 : null;
+  if (vote.day && vote.day !== day || prior && day !== priorDay ||
+      vote.round && (first && second || round && vote.round !== round) || vote.both && round) {
+    vote.unresolved = true;
+    return;
+  }
+  vote.day ??= time.explicit;
+  vote.previous ||= time.back;
+  vote.round ??= round;
+  vote.both ||= first && second;
+  if (topic) vote.ballot = topic;
+}
+
+function voteTime(body, view, prompt, ballot, prior) {
+  const { day, round = 1 } = view;
+  const time = voteCoordinates(body, view);
+  if (!time) return;
+  const { present, explicit, back } = time;
   const changed = change.test(body);
   const cast = /已(?:经)?(?:投|弃票|改票)|实投|投过|(?:投|票).*了|弃了/.test(body);
   const modal = !cast && /会|要投/.test(body);
@@ -340,8 +370,7 @@ function voteTime(body, view, prompt, ballot, prior) {
   ballot ??= scope?.ballot;
   // 此处只处理日间发言。明确指向本轮的实投不能误选当天已有的竞选票。
   if (present && date === day && isTwelve(view.counts)) ballot ??= 'exile';
-  const first = roundOne.test(body);
-  const second = roundTwo.test(body) || ballot === 'sheriff' && /PK/i.test(body);
+  const { first, second } = voteRounds(body, ballot);
   const specified = first || second;
   const both = specified ? first && second : !!scope?.both;
   let turn = changed ? null : scope?.round ?? (present ? round : null);

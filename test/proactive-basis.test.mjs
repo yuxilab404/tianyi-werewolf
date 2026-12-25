@@ -393,6 +393,30 @@ test('前问只接收时间补充，后问能否解析都不影响已成立的�
   }
 });
 
+test('实投的日次、轮次和票种可以前后分别给出，各自冲突才拒答', () => {
+  for (const board of [eight, twelve]) {
+    const target = board === eight ? 7 : 11;
+    for (const join of ['，', '？我说的是']) {
+      for (const [head, rest] of [['昨天', '首投'], ['昨天', '第二天首轮'], ['首投', '昨天']]) {
+        const line = '你' + head + '投了谁' + join + rest + '。';
+        assert.deepEqual(scopeTrial(line, board).ballots, [target], line);
+      }
+      for (const [head, rest] of [['昨天首投', '复投'], ['昨天', '复投'], ['昨天', '第一天首投']]) {
+        const line = '你' + head + '投了谁' + join + rest + '。';
+        assert.deepEqual(scopeTrial(line, board).ballots, [], line);
+      }
+    }
+  }
+  for (const [phase, target] of [['警徽票', 6], ['放逐票', 12]]) {
+    for (const [head, rest] of [['第一天', phase + '首投'], ['第一天' + phase, '首投'], ['首投', '第一天的' + phase]]) {
+      assert.deepEqual(scopeTrial('你' + head + '投了谁？我说的是' + rest + '。').ballots, [target]);
+    }
+  }
+  for (const tail of ['放逐票', '第三轮', '昨晚']) {
+    assert.deepEqual(scopeTrial('你第一天警徽票投了谁？我说的是' + tail + '。').ballots, [], tail);
+  }
+});
+
 test('票种阶段修饰的是投票，未给日次时仍按该票种核对', () => {
   for (const title of ['警长选举', '选警长', '竞选警长', '警长竞选']) {
     for (const moment of ['那次', '那会儿', '阶段', '的时候']) {
