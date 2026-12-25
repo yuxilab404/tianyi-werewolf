@@ -1,6 +1,7 @@
 import { isTwelve, isWolf } from './board.mjs';
 import { wolfStatus } from './commitments.mjs';
 import { earlyPressure } from './early-pressure.mjs';
+import { suspicionBasis } from './suspicion.mjs';
 
 // 只摘录本轮实际候选的比较项。own 是原估值里的身份与出局收益，support 是预测票数。
 // 不还原估值公式，也不把自定义排序、浮点尾差或回答问题的需要当成身份证据。
@@ -119,17 +120,26 @@ function verifiedPoint(plan, evidence, counts) {
   }
 }
 
-function attention(target, evidence, self) {
-  const claims = Object.keys(evidence.claims ?? {}).map(Number).filter(s => s !== self);
-  const gap = `我还拿不出能单独指向${target}号的公开依据。`;
-  const context = claims.length && !evidence.claims[target]
-    ? `另有${claims.length}人自报身份，我还不能凭自述排除他们。` : '';
+function doubt(view, plan, evidence, commits) {
+  const { target } = plan;
+  const { kind, refs, basis } = suspicionBasis(view, plan, evidence);
   return {
-    strength: 'attention',
-    evidenceRefs: context ? claimRefs(evidence, claims) : [],
-    basis: [context + gap, '还缺能核实的依据。'],
+    strength: commits ? 'lean' : 'attention', grounds: kind, evidenceRefs: refs, basis,
     condition: [`若${target}号的投票和公开理由能对上，我会重新考虑。`, `${target}号言票相符我再评估。`],
   };
+}
+
+// 并列首位只有两三席且明显高于其他人时，说清范围。全桌都分不开时不靠轮序凑名单。
+function shortlistFor(view, plan, ties, sources) {
+  if (!Object.hasOwn(sources, 'estimate')) return;
+  const wolf = isWolf(view.role);
+  const list = [plan.target, ...ties].sort((a, b) => a - b);
+  if (list.length > 3) return;
+  const others = view.alive.filter(s => s !== view.selfSeat && !list.includes(s));
+  // 狼人知道底牌，不能拿狼面比较。名单里有同伴就不说范围。
+  if (wolf) return others.length && list.every(s => wolfStatus(sources.estimate(s)) !== true) ? list : undefined;
+  const lowest = Math.min(...list.map(s => sources.estimate(s)?.wolf ?? 0));
+  if (others.length && others.every(s => lowest > sources.estimate(s)?.wolf)) return list;
 }
 
 // 只批准当前普通发言可说出的强度和依据。比较记录与来源下标留给审计。
@@ -146,13 +156,22 @@ export function assessStance(view, plan, evidence, sources = {}) {
 
   Object.assign(stance, compare(plan, sources, evidence));
   const { drivers } = stance;
-  // 阵营放逐收益不等于狼嫌。只有面向好人的估值比较可以回答“更怀疑谁”。
-  if (!isWolf(view.role) && drivers.includes('estimate') && Object.hasOwn(sources, 'estimate')) {
+  const known = Object.hasOwn(sources, 'estimate');
+  // 阵营放逐收益不等于狼嫌。只有面向好人的估值比较可以回答“最怀疑谁”。
+  if (!isWolf(view.role) && drivers.includes('estimate') && known) {
     const belief = sources.estimate(target)?.wolf;
     if (view.alive.every(s => s === target || s === view.selfSeat || belief > sources.estimate(s)?.wolf)) {
       stance.suspicion = target;
     }
   }
+  // 狼人照平民的习惯说出怀疑对象，否则不点名本身就暴露阵营。目标取自已选行动，绝不点同伴。
+  if (isWolf(view.role) && known && !stance.ties.length && wolfStatus(sources.estimate(target)) !== true) {
+    stance.suspicion = target;
+    stance.fiction = { kind: 'suspicion', seat: target };
+  }
+  // 末位发言之后没有补充的机会，被问到票向也要给方向。
+  const commits = stance.suspicion === target && (plan.lastSpeaker ||
+    plan.questions?.some(q => q.topics.includes('plan') || q.topics.includes('suspicion')) || false);
   const proof = verifiedPoint(plan, evidence, view.counts);
   const knownGood = !isWolf(view.role) && Object.hasOwn(sources, 'estimate') &&
     wolfStatus(sources.estimate(target)) === false;
@@ -161,15 +180,18 @@ export function assessStance(view, plan, evidence, sources = {}) {
   }
   if (proof && (!stance.ties.length || point?.kind === 'conflict')) {
     const { kind, refs, basis, condition } = proof;
-    const strength = plan.lean && kind !== 'conflict' ? 'lean' : 'attention';
+    const strength = commits || plan.lean && kind !== 'conflict' ? 'lean' : 'attention';
     return { ...stance, topicSeat: target, strength, drivers: [...drivers, kind],
       evidenceRefs: [...new Set(refs)], ...(proof.reportTarget && { reportTarget: proof.reportTarget }),
       ...(basis && { basis }), condition };
   }
   if (stance.ties.length || plan.tied) {
+    const shortlist = shortlistFor(view, plan, stance.ties, sources);
+    if (shortlist && isWolf(view.role)) stance.fiction = { kind: 'shortlist', seats: shortlist };
+    if (shortlist) return { ...stance, shortlist, basis: ['他们的疑点差不多，我还分不出先后。', '疑点相近，还分不开。'] };
     return { ...stance, basis: ['现有信息不足以区分并列候选。', '候选暂时难分。'] };
   }
-  if ((drivers.includes('estimate') || drivers.includes('valuation')) && !isWolf(view.role)) {
+  if (stance.suspicion === target || (drivers.includes('estimate') || drivers.includes('valuation')) && !isWolf(view.role)) {
     const early = earlyPressure(view, target, evidence, sources);
     if (early) {
       const group = early.targets.map(seat => seat + '号').join('、');
@@ -179,7 +201,7 @@ export function assessStance(view, plan, evidence, sources = {}) {
           `${target}号点名怀疑${group}时，这几位本轮还没开口。`],
         condition: [`若${target}号当时的判断有能核实的依据，我会重新考虑。`, '点名有据我再考虑。'] };
     }
-    return { ...stance, topicSeat: target, ...attention(target, evidence, view.selfSeat) };
+    return { ...stance, topicSeat: target, ...doubt(view, plan, evidence, commits) };
   }
   if (drivers.includes('predicted-support')) {
     return { ...stance, basis: ['我只能估计票会往哪走，还缺能区分身份的依据。', '票向不能证明身份。'] };

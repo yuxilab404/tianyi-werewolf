@@ -46,7 +46,7 @@ node scripts/compare.mjs "$PRIVATE/decisions.sqlite"
 
 ## 十二人本地发言模型
 
-十二人按[分项组合](../../docs/research/twelve-speech.md)读取两份 v2 权重。下列四项都未配置时走十二人规则。任何一项缺失、文件不是绝对路径、单文件超过 8 MiB、格式或摘要不匹配，均停止加载。权重保留在受信任的本地目录。
+十二人按[分项组合](../../docs/research/twelve-speech.md)读取两份 v2 权重。下列四项都未配置时，若八人使用 `seat-ensemble-v3`，就[换席号借用这份权重](../../docs/adr/0031-seat-remap.md)，否则走十二人规则。任何一项缺失、文件不是绝对路径、单文件超过 8 MiB、格式或摘要不匹配，均停止加载。权重保留在受信任的本地目录。
 
 序列模型关闭整组票向标签时，十二人的 `algorithmVersion` 增加 `-rule-votes`，每轮 `audit.evidence.voteSource` 为 `rules`。`semanticVersion` 仍绑定两份文件的摘要。重启前须等本局结束，核验方式见[票向来源](../../docs/adr/0030-twelve-vote-source.md)。
 
@@ -59,7 +59,11 @@ export TIANYI_TWELVE_SEQUENCE_SHA256="$SEQUENCE_SHA"
 node scripts/compare.mjs "$PRIVATE/twelve.sqlite"
 ```
 
-开局后按实际板型绑定版本。十二人选用组合时，`semanticVersion` 记录两份权重摘要。八人环境变量、双狼模型和对应权重单独核验。局间移除上述四项可恢复十二人规则。
+开局后按实际板型绑定版本。十二人选用组合时，`semanticVersion` 记录两份权重摘要。八人环境变量、双狼模型和对应权重单独核验。局间移除上述四项，会改为借用八人权重或恢复十二人规则。借用时 `semanticVersion` 以 `seat-remap-v1:` 开头，后接八人版本。复测命令为：
+
+```bash
+"$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game --semantic --twelve
+```
 
 两种板型的权重都已配置时，用同一组文件分别核验八人和十二人。八人启用双狼模型时，在以下两条命令中都追加 `--pairs`。
 

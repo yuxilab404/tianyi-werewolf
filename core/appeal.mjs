@@ -201,7 +201,10 @@ export function appealFor(view, plan, evidence, sources = {}) {
     ? view.sheriffSeat !== null && !view.alive.includes(view.sheriffSeat) : view.sheriffSeat != null)) return result;
   const scenario = assumptions(view, plan, listeners, window, sources, missed);
   result.scenario = scenario;
-  const candidates = listeners.filter(l => l.actor !== target && l.state !== 'cast' &&
+  // 报查杀的人不用再去核对自己的查杀，对跳双方也不能替自己作证。
+  const { kind, by, against, rival } = view.pk || stance.strength === 'pledge' ? {} : plan.point ?? {};
+  const involved = kind === 'accused' ? [by] : kind === 'conflict' ? [by, against] : kind === 'rival' ? [rival] : [];
+  const candidates = listeners.filter(l => l.actor !== target && !involved.includes(l.actor) && l.state !== 'cast' &&
     evidence.announced[l.actor] !== target &&
     !(l.state === 'unknown' && l.first?.target === target));
   result.candidates = candidates.map(l => l.actor);

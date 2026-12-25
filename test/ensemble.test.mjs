@@ -442,6 +442,22 @@ test('同席重启只核对本局板型的权重，八席与十二席独立切�
   assert.equal(send('twelve', speak, both), null);
 });
 
+test('没有十二人权重时借用八人第三版组合，专用权重优先，旧版仍走规则', t => {
+  const { save, config } = modelWorkspace(t);
+  const configure = (name, format) => {
+    const [file, sha] = save(name, { ...ensemble(8), format });
+    return { TIANYI_SEMANTIC_FILE: file, TIANYI_SEMANTIC_SHA256: sha };
+  };
+  const third = configure('third.json', 'seat-ensemble-v3');
+  const version = player => player.forBoard(standardTwelve).versions.semanticVersion;
+  const player = loadPlayer(third);
+  assert.equal(version(player), 'seat-remap-v1:seat-ensemble-v3:' + third.TIANYI_SEMANTIC_SHA256);
+  assert.equal(player.forBoard(standardEight).versions.semanticVersion, 'seat-ensemble-v3:' + third.TIANYI_SEMANTIC_SHA256);
+  assert.equal(player.forBoard(standardTwelve).versions.strategyVersion, 'twelve-seat-v2');
+  assert.match(version(loadPlayer({ ...third, ...config })), /^twelve-split-v1:/);
+  assert.equal(version(loadPlayer(configure('second.json', 'seat-ensemble-v2'))), undefined);
+});
+
 test('v3 权重按声明的尺寸加载，尺寸缺项、越界或与权重不符时拒绝', () => {
   assert.equal(createSequence(layered())(speech).length, createSequence(fixture())(speech).length);
   const model = layered();
