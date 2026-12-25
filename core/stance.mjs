@@ -2,7 +2,7 @@ import { isTwelve, isWolf } from './board.mjs';
 import { wolfStatus } from './commitments.mjs';
 import { earlyPressure } from './early-pressure.mjs';
 import { strategy } from './candidates.mjs';
-import { comparativeEvidence } from './stance-evidence.mjs';
+import { comparativeEvidence, statedRoles } from './stance-evidence.mjs';
 
 // 只摘录本轮实际候选的比较项。own 是原估值里的身份与出局收益，support 是预测票数。
 // 不还原估值公式，也不把自定义排序、浮点尾差或回答问题的需要当成身份证据。
@@ -48,9 +48,7 @@ function compare(plan, sources, evidence) {
 }
 
 function claimRefs(evidence, actors) {
-  return actors.map(actor => evidence.statements?.findLast(s => s.actor === actor && s.actor === s.speaker &&
-    s.kind === 'claim' && s.mode === 'direct' && s.role === evidence.claims[actor])?.eventIndex)
-    .filter(Number.isInteger);
+  return statedRoles(evidence, actors).map(s => s.eventIndex);
 }
 
 function conflict(negative, positive, name) {
@@ -131,13 +129,13 @@ function verifiedPoint(plan, evidence, counts) {
 }
 
 function attention(target, evidence, view) {
-  const claims = view.alive.filter(s => s !== view.selfSeat && evidence.claims?.[s]);
+  const claims = statedRoles(evidence, view.alive.filter(s => s !== view.selfSeat));
   const gap = `我还拿不出能单独指向${target}号的公开依据。`;
-  const context = claims.length && !evidence.claims[target]
-    ? `另有${claims.length}人自报身份，我还不能凭自述排除他们。` : '';
+  const seats = claims.map(s => s.actor + '号').join('、');
+  const context = seats && !evidence.claims[target] ? `我不会单凭${seats}的身份自述排除嫌疑。` : '';
   return {
     strength: 'attention',
-    evidenceRefs: context ? claimRefs(evidence, claims) : [],
+    evidenceRefs: context ? claims.map(s => s.eventIndex) : [],
     basis: [context + gap, '还缺能核实的依据。'],
     condition: [`若${target}号的投票和公开理由能对上，我会重新考虑。`, `${target}号言票相符我再评估。`],
   };

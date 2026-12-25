@@ -10,10 +10,11 @@ import { evaluateCandidates, rankCandidates, scoreAction, strategy, twelveStrate
 import { reviewPlan, planSpeech } from './plans.mjs';
 import { deliver } from './speech.mjs';
 import { ballotImpact } from './ballot-impact.mjs';
+import { claimImpact } from './claim-impact.mjs';
 
 const daytime = new Set(['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN']);
 
-export const versions = Object.freeze({ algorithmVersion: 'local-rules-28', strategyVersion: strategy.version });
+export const versions = Object.freeze({ algorithmVersion: 'local-rules-29', strategyVersion: strategy.version });
 export const twelveVersions = Object.freeze({ ...versions, strategyVersion: twelveStrategyVersion });
 
 // 替换函数仅用于受控的本地对照。任务解析、合法性、可见性和提交仍由同一条路径负责。
@@ -241,5 +242,9 @@ function evaluate(input, methods) {
     wolfProbabilities: Object.fromEntries(Object.entries(estimates).map(([s, v]) => [s, v.wolf])),
     roleCertainty: Object.fromEntries(Object.entries(estimates).map(([s, v]) => [s, v.certain])),
   };
+  if (voting && standardScores && methods.weigh === weight && methods.predict === forecastVotes) {
+    const impact = claimImpact(view, table, audit, reduced => infer(view, reduced, checks, isDay));
+    if (impact) audit.claimImpact = impact;
+  }
   return { action, audit };
 }

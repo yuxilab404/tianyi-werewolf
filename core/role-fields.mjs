@@ -28,7 +28,7 @@ function medicines(potions) {
   return [used + warning, used, potions.map(p => `${p.day}晚${p.kind === 'save' ? '救' : '毒'}${p.seat}号`).join('、')];
 }
 
-function respond({ rivalRole, rivals, challenges, contrary, assessments }) {
+function respond({ rivalRole, rivals, challenges, contrary, assessments, rebuttal }) {
   const parts = [];
   if (rivals) {
     const role = names[rivalRole];
@@ -40,16 +40,25 @@ function respond({ rivalRole, rivals, challenges, contrary, assessments }) {
     if (conflict) parts.push(conflict.text[0]);
     else parts.push(`${actor}号报${target}号${kind === 'checkWolf' ? '查杀' : '金水'}，与我的查验冲突。`);
   }
+  let review = false, clarify;
   for (const kind of new Set(challenges?.map(issue => issue.kind))) {
     const by = challenges.filter(issue => issue.kind === kind).map(issue => issue.actor + '号').join('、');
     switch (kind) {
       case 'checkWolf': parts.push(`${by}报我查杀，我不认可这次指认。`); break;
-      case 'suspect': parts.push(`${by}怀疑我。我不同意，请核对我的发言和票型。`); break;
-      case 'vote': parts.push(`${by}说要投我。我不同意，请核对我前后表态。`); break;
-      case 'lean': parts.push(`${by}倾向投我，我不同意这个判断。`); break;
-      case 'mention': parts.push(`${by}提到投我，请先核对我的发言和票型。`); break;
+      case 'suspect': parts.push(`${by}怀疑我。`); review = true; break;
+      case 'vote': parts.push(`${by}说要投我。`); review = true; break;
+      case 'lean': parts.push(`${by}倾向投我。`); review = true; break;
+      case 'mention': clarify = `${by}提到投我，指的是这轮放逐吗？`; break;
     }
   }
+  if (review) {
+    const check = rebuttal?.speech != null
+      ? rebuttal.ballot != null ? '请核对我的发言和票型。' : '请核对我前后表态。'
+      : rebuttal?.ballot != null ? '请核对我投过的票。' : '请指出我哪里像狼。';
+    parts.push('我不同意，' + check);
+  }
+  // 语境未核准的提及只能请人澄清，不能把警徽票和条件票当成对本席的质疑。
+  if (clarify) parts.push(clarify);
   return parts.join('');
 }
 

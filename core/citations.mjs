@@ -1,6 +1,7 @@
 import { isExile } from './ballot-scope.mjs';
 import { boardSize } from './board.mjs';
-import { citationClauses } from './language.mjs';
+import { activeDeclarations } from './claim-likelihood.mjs';
+import { citationClauses, declarationAnchors, declarationUse } from './language.mjs';
 import { check, concerns, currentVote, refers, reviewClause, topic } from './vote-origin.mjs';
 export { revises } from './vote-origin.mjs';
 
@@ -60,10 +61,12 @@ function confirms(c, s) {
 
 export function citationTable(table, counts = table.counts) {
   const sources = new Map();
+  const raw = new Map();
   const revisions = [];
   const cast = new Set();
   const reports = new Map();
   const previous = new Map();
+  const claimLimits = new Map();
   const size = boardSize(counts);
   for (const [i, event] of table.events.entries()) {
     // 实投封存当时的承诺，之后的改口不能改写历史。
@@ -75,18 +78,23 @@ export function citationTable(table, counts = table.counts) {
     const checks = reports.get(actor);
     const clauses = citationClauses(event, size);
     sources.set(index, clauses);
+    if (clauses.some(c => c.kind === 'claim')) raw.set(index, declarationAnchors(event, size));
     for (const [at, clause] of clauses.entries()) {
       const recent = previous.get(actor);
       previous.delete(actor);
       // 归属存疑只能收紧引用。仍核对原先生效的否认和冲突，避免挡住撤回后又允许公开旧查杀。
       const review = reviewClause(clause, recent);
       if (!review) continue;
+      // “这句”只回看紧邻分句，和票向复核共用同一语义。
       if (review.subject) previous.set(actor, review.subject);
       // 规则层已经处理明确的身份撤销；只同步报验比对范围，退选不撤身份。
       if (clause.scope === 'claim' && clause.mode === 'direct' ||
           clause.kind === 'claim' && clause.mode === 'denied' && clause.role === 'SEER') checks.clear();
       const { kind, target, denied } = clause.mention ?? clause;
       let { change } = review;
+      // 本人是否仍认可旧声明存疑时，身份只能从此后新的本人自述获得引用资格。
+      // 和撤回动作分开记，既不依赖刚谈过的话题，也不改变报验、票向及其冲突记录。
+      if (!change && clause.comment === 'uncertain') claimLimits.set(actor, { index, at });
       // 对照本人的全部报验，含未被批准引用的另一种说法。否认先切断旧报验，
       // 再次明确报验时可恢复；同段内相反的结果不能单靠最后一句定案。
       if (check(kind) && !denied && (clause.mode === 'direct' || clause.mention)) {
@@ -112,24 +120,46 @@ export function citationTable(table, counts = table.counts) {
     (s.mode === 'direct' || s.tentative) &&
     ['claim', 'checkWolf', 'checkGood', 'vote', 'abstain', 'pastVote', 'suspect', 'trust'].includes(s.kind) &&
     !origin(s)));
-  if (!revisions.length && !rejected.size && !contextual.size) return table;
+  // 同一事件中可能先自述、后改口，再举例复述相同的话。按本人的直接声明顺序逐一配对，
+  // 避免两处相同文字共用最后一处的来源。锚点只在本次复核中使用。
+  const framed = new Set();
+  const anchors = new Map();
+  for (const s of table.statements ?? []) {
+    if (s.actor !== s.speaker || s.kind !== 'claim' || s.mode !== 'direct' || s.estimate) continue;
+    const clauses = sources.get(s.eventIndex) ?? [];
+    const span = raw.get(s.eventIndex)?.shift();
+    const at = span?.role === s.role ? clauses.findIndex(c => c.start === span.start && c.end === span.end &&
+      c.kind === 'claim' && c.role === s.role && c.actor === s.actor) : -1;
+    anchors.set(s, at);
+    const use = declarationUse(clauses, at);
+    if (use === 'framed') framed.add(s);
+    if (use !== 'confirmed') rejected.add(s);
+  }
+  if (!revisions.length && !rejected.size && !contextual.size && !claimLimits.size) return table;
   // 先匹配撤销范围，再核对同一条原文中的先后。只有原表认可的来源能重新生效。
   function revoked(s) {
     if (rejected.has(s)) return { index: s.eventIndex };
+    const limit = anchors.has(s) && claimLimits.get(s.actor);
+    if (limit && (s.eventIndex < limit.index || s.eventIndex === limit.index && anchors.get(s) <= limit.at)) return limit;
     const subject = topic(s.kind);
     const last = revisions.findLast(r => r.actor === s.actor && r.index >= s.eventIndex &&
       concerns(r, s.target) && (!r.kind || r.kind === s.kind) &&
       (subject !== 'vote' || r.window === windowKey(s)) && (subject !== 'claim' || !r.role || r.role === s.role) &&
       (r.topic === 'all' || r.topic === subject || subject === 'check' && affectsReports(r)));
     if (!last || s.eventIndex < last.index) return last;
-    const renewed = last.clauses.some((c, i) => i > last.at && confirms(c, s));
+    const renewed = anchors.has(s) ? anchors.get(s) > last.at
+      : last.clauses.some((c, i) => i > last.at && confirms(c, s));
     if (!renewed) return last;
   }
   const claims = { ...table.claims };
+  // 按身份估计使用的时间线重放。引文不参与；退水、否认、换身份保留其先后次序。
+  // 来源存疑的本人表态仍要核对撤销范围，不能跳过它向前寻找另一次获准的同名声明。
+  const timeline = (table.statements ?? []).filter(s => !s.estimate && !s.ballot && !framed.has(s));
+  const active = activeDeclarations(timeline);
   for (const [actor, role] of Object.entries(claims)) {
-    const source = table.statements?.findLast(s => s.actor === Number(actor) && s.actor === s.speaker &&
-      s.kind === 'claim' && s.role === role && s.mode === 'direct');
-    if (source && revoked(source)) delete claims[actor];
+    const source = timeline.findLast(s => s.actor === Number(actor) && s.actor === s.speaker &&
+      s.kind === 'claim' && s.mode === 'direct');
+    if (active.get(Number(actor))?.claimed !== role || !source || revoked(source)) delete claims[actor];
   }
   const votes = table.statements && (contextual.size || [...rejected].some(ownVote) ||
     revisions.some(r => r.window && ['all', 'vote'].includes(r.topic)))

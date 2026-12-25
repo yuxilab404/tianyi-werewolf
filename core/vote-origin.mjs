@@ -23,9 +23,33 @@ export function refers(change, seat) {
   return change.targets ? change.targets.has(seat) : !change.target || change.target === seat;
 }
 
+// 有明确话题时，按宾语限制撤销范围。不能用刚才另一句的主张填空。
+const topics = new Map([
+  ['claim', ['身份', '身份声明', '起跳']],
+  ['check', ['报验', '查验', '查验结果', '查杀', '金水', '验人']],
+  ['stance', ['怀疑', '质疑', '指控', '评价']],
+  ['vote', ['投票', '票向', '票', '投']],
+]);
+
+function subjectScope(scope, object) {
+  if (scope !== 'check') return { scope };
+  const wolf = object.includes('查杀'), good = object.includes('金水');
+  return { scope, report: wolf === good ? undefined : wolf ? 'checkWolf' : 'checkGood' };
+}
+
+export function namedWithdrawal(object) {
+  for (const [scope, words] of topics) if (words.includes(object)) return subjectScope(scope, object);
+}
+
 // 只撤回本人提到的主张。否定须修饰撤回本身，不能用前半句的否定替代。
 function cancellation(clause, previous) {
   const { body, kind, mention } = clause;
+  if (mention?.kind === 'withdraw' && !mention.denied) {
+    if (mention.scope === 'previous') return previous;
+    if (topics.has(mention.scope)) {
+      return { topic: mention.scope, role: mention.role, kind: mention.report, target: mention.target };
+    }
+  }
   if (mention?.denied && ['vote', 'check', 'checkWolf', 'checkGood', 'claim', 'suspect', 'trust'].includes(mention.kind)) {
     return { topic: topic(mention.kind), target: mention.target, role: mention.role,
       kind: check(mention.kind) || topic(mention.kind) === 'stance' ? mention.kind : undefined };
@@ -41,14 +65,12 @@ function cancellation(clause, previous) {
   if (/^(?:请|让|建议|希望|麻烦|你|他|她|别人|有人)|^\d+号的/u.test(subject) ||
       /(?:\d+号|你|他|她|别人|有人)(?:本人|自己|刚才|已经|想|要|打算)*$/u.test(subject)) return;
   if (/提问|问题|追问/u.test(body)) return;
-  if (/身份|起跳/u.test(body)) return { topic: 'claim' };
   const scope = objects(body);
-  if (/报验|查验|查杀|金水|验人/u.test(body)) {
-    const wolf = body.includes('查杀'), good = body.includes('金水');
-    return { topic: 'check', ...scope, kind: wolf === good ? undefined : wolf ? 'checkWolf' : 'checkGood' };
+  for (const [name, words] of topics) {
+    if (!words.some(word => body.includes(word))) continue;
+    if (name === 'claim') return { topic: name };
+    return { topic: name, ...scope, kind: subjectScope(name, body).report };
   }
-  if (/怀疑|质疑|指控|评价/u.test(body)) return { topic: 'stance', ...scope };
-  if (/票|投/u.test(body)) return { topic: 'vote', ...scope };
   if (previous && !scope.targets && /(?:刚才|这|那|上)(?:一)?句/u.test(body)) return previous;
   return { topic: 'all', ...scope };
 }

@@ -288,6 +288,15 @@ export function planSpeech(view, chosen, table, checks = [], change, sources = {
   }
   const issues = responseTo(view, evidence);
   if (issues.length) plan.challenges = issues;
+  if (issues.some(c => ['vote', 'suspect', 'lean'].includes(c.kind))) {
+    const at = evidence.events.findLastIndex(e => e.seat === selfSeat && e.type === 'speech' &&
+      !e.lastWord && !e.sheriff && e.text?.trim());
+    const speech = at >= 0 ? (evidence.eventIndices?.[at] ?? at) : null;
+    const ballot = evidence.ballots?.findLast(b => b.actor === selfSeat && b.target != null)?.eventIndex;
+    if (speech != null || ballot != null) {
+      plan.rebuttal = { ...(speech != null && { speech }), ...(ballot != null && { ballot }) };
+    }
+  }
   const response = issues[0] ?? plan.questions?.[0];
   if (response) plan.response = response;
   Object.assign(plan, disclosure(view, plan, evidence, checks));

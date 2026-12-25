@@ -136,7 +136,7 @@ function positionAnswer(q, plan, evidence, signals, view, sources) {
     const pair = a + '号和' + b + '号';
     const focus = plan.stance?.strength === 'attention' && q.about.includes(plan.target)
       ? '我优先核对' + plan.target + '号的理由，' : '';
-    if (!right) return proof(pair, pair + '缺少同轮票型对照，' + focus + '仅凭点名不能定性。');
+    if (!right) return proof(pair, pair + '缺少同轮放逐票对照，' + focus + '仅凭点名不能定性。');
     const fact = voteAt(left) + (left.target === right.target ? pair + '都' + cast(left) :
       a + '号' + cast(left) + '，' + b + '号' + cast(right));
     // 两席比较和本轮判断指向同一张放逐票时，只交付一次。排序由决策层给出，

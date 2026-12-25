@@ -156,4 +156,9 @@ test('作用域不明保留本人提及，后续明确表态可恢复承诺，�
   assert.equal(actual.ballots.at(-1).day, 2);
   assert.equal(actual.ballots.at(-1).promised, null);
   assert.equal(actual.voteMentions, undefined);
+  const noPressure = { ...position('过。'), events: [say(4, '说不清楚，我投1号。')] };
+  const clarification = createDecider(versions)(noPressure);
+  assert.equal(clarification.audit.plan.rebuttal, undefined);
+  assert.match(clarification.action.speech, /4号提到投我，指的是这轮放逐吗/);
+  assert.doesNotMatch(clarification.action.speech, /我不同意|像狼|核对我|要投我|倾向投我/);
 });

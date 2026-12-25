@@ -2,7 +2,7 @@ import { eightSeats, isSeatNumber, twelveSeats } from './board.mjs';
 import { ballotTopic, markBallots } from './ballot-scope.mjs';
 import { speechTokens, speechLines } from './seat-text.mjs';
 import { claimRoles } from './speech-fields.mjs';
-import { superseded } from './vote-origin.mjs';
+import { namedWithdrawal, superseded } from './vote-origin.mjs';
 
 // 发言是公开的说法。每个座位的声明和票向仅从本人明确陈述中提取。
 const basicRoles = new Map([
@@ -228,6 +228,8 @@ const deniedSpeech = /^(?:我)?(?:并)?(?:(?:从来?)?没(?:有)?|从未|不曾)
 // 先取施事者，再解析受话人和修饰语。“我对他这样说”和“他对我这样说”的末尾相同。
 const speechVerb = /所?(?:说|讲|表述)过?$/u;
 const addressee = /(?:对|向|跟)(?:我|你|他|她|大家|你们|\d+号)$/u;
+// 独立的回应引导语只指定听众。冒号和逗号都不提供说话人。
+const replyTo = /^(?:我)?(?:回应|回答|回复|答复|回)(?:\d+号?[、和与及跟])*\d+号$/u;
 const manner = /(?:刚才|刚刚|之前|昨天|也|会|想|曾经|曾|才|还|亲口|这样|这么)+$/u;
 
 function senderOf(phrase) {
@@ -238,6 +240,18 @@ function speechActor(actor, speaker) {
   if (/^(?:我(?:本人|自己)?|本人)$/u.test(actor) || actor === speaker + '号') return 'self';
   if (/^(?:你|他|她|有人|别人|某人|\d+号)$/u.test(actor)) return 'other';
   return 'unknown';
+}
+
+// 明确的转述、设例和引文已按作用域处理。剩余分句里，称呼或提及别席不自动转移下一句的主语。
+// 只有省略主语、冒号引出原话，或前件以尚未判清用途的另一席作宾语时，才保留来源疑问。
+function unresolvedSource(before, body, speaker, size) {
+  if (!before?.unresolved || before.end || before.fieldBoundary || replyTo.test(clauseBody(before.text))) return false;
+  if (!before.colon && address.test(before.text) && body.startsWith('我')) return false;
+  const words = speechTokens(before.source, size);
+  const other = t => t.target && t.target !== speaker;
+  if (before.colon || !body.startsWith('我')) return words.some(other);
+  const last = words.at(-1)?.c === '号' ? words.at(-2) : words.at(-1);
+  return !!last && !!other(last);
 }
 
 function otherVoice({ text, colon }, speaker) {
@@ -268,6 +282,27 @@ const attributionVerb = /不是|并非|是|属于|来自|出自|纯属/u;
 const speechNoun = /(?:原话|原句|(?<=的)话|发言|说法|意思|报验|查验结果)$/u;
 const relay = /复述|转述|引用|模仿|模拟/u;
 const quoteCue = text => quotation.test(text) && !/失实|误解|不准确|不成立/u.test(text);
+
+// 先确定“说的”指向本人，再独立判断后半句是否确认内容。归属明确本身不授权。
+// 所指不明时只限制之前的身份自述，不给玩家记一次撤回或新增声明。
+function selfComment(clause, size) {
+  const { body, actor } = clause;
+  const voice = /(?:说|讲)过?的/u.exec(body);
+  if (!voice || speechActor(senderOf(body.slice(0, voice.index)), actor) !== 'self') return;
+  const phrase = body.slice(voice.index + voice[0].length);
+  // 只有说话人，没有后置评价。原话归属已经由 attribution 核对。
+  if (!phrase) return 'attribution';
+  // 先拆名词主语和评价，再按和撤回相同的完整宾语核对话题与对象。
+  // 并列主语不能只取第一个名词。“没变”也不增加一条此前没有的表态。
+  const denied = /(?:都|全)?(?:是(?:假|错)的|不属实|有误|不准确|错了)$/u.exec(phrase);
+  const verdict = denied ?? /(?:都|一直|确实)?(?:是(?:真|真实|对)的|属实|没(?:有)?(?:变|变化|错)|不变)$/u.exec(phrase);
+  if (!verdict) return 'uncertain';
+  const noun = phrase.slice(0, verdict.index);
+  const named = namedSubject(noun, size);
+  if (!denied && (named || !noun || noun === '话' || noun === '内容')) return 'confirmed';
+  if (denied && named) clause.mention = { kind: 'withdraw', ...named };
+  return 'uncertain';
+}
 
 function attribution(part, speaker, continuation, next, roles) {
   const { text } = part;
@@ -378,7 +413,42 @@ function citationFrames(parts, roles, speaker) {
   }
 }
 
-function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eventIndex, size, inspect) {
+function namedSubject(object, size) {
+  const directed = /^(?:对|给|向)([1-9]\d*)号的(.+)$/u.exec(object);
+  if (!directed) return namedWithdrawal(object);
+  if (!isSeatNumber(+directed[1], size)) return;
+  const action = namedWithdrawal(directed[2]);
+  if (action && action.scope !== 'claim') return { ...action, target: +directed[1] };
+}
+
+// 后置撤回的主语是被收回的主张，和“我觉得……”中的评价者是两种句法成分。
+// 只解析指向本人或前一句的名词短语。省略宾语时交给同席时间线，不能跨席猜测。
+function cancelledSubject(value, roles, size) {
+  const predicate = /不算(?:数)?了?$/u.exec(value);
+  if (!predicate) return;
+  const subject = value.slice(0, predicate.index);
+  const reference = retrospective.exec(subject);
+  if (reference?.[1] && reference[0].length === subject.length) return { scope: 'previous' };
+  const phrase = /^(我|本人)?(刚才|刚刚|前面|之前|上轮|昨天)?(我|本人)?(.*)$/u.exec(subject);
+  if (!phrase || !(phrase[1] || phrase[2] || phrase[3])) return;
+  const noun = phrase[4].replace(/^自己/u, '');
+  // 明示的宾语优先，特别是报验。它也是一种发言，但并不泛指上一句。
+  const object = noun.replace(/^的/u, '');
+  // 介词引出的席号是报验、投票等主张的对象。不能把“某人的”当成“我给某人的”。
+  const content = object.replace(/^(?:认|报|说|声明|跳|自称)过?的?/u, '');
+  const named = namedSubject(object, size) ?? namedSubject(content, size);
+  if (named) return named;
+  const role = roles.get(content);
+  if (role) return { scope: 'claim', role };
+  const pointer = noun.replace(/的?话$/u, '').replace(/^(?:说|讲)过?的/u, '');
+  const local = retrospective.exec(pointer);
+  if (local?.[1] && local[0].length === pointer.length ||
+      speechNoun.test(noun) && !noun.replace(speechNoun, '').replace(/的$/u, '').replace(speechVerb, '')) {
+    return { scope: 'previous' };
+  }
+}
+
+function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eventIndex, size, inspect, anchors) {
   const roles = claimRoles(size).includes('GUARD') ? guardRoles : basicRoles;
   const parts = fragments(text, size, sheriff);
   if (inspect) citationFrames(parts, roles, speaker);
@@ -402,8 +472,9 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
     }
     if (size === twelveSeats.length) value = value.replace(/^(?:放逐|公投|白天|日间)(?:票|时)?(?=我)/, '');
     // “刚才投”中的“才”是时间词的一部分。仅在举证时消歧，保留原始估计的分句和审计。
+    const cancellation = inspect && cancelledSubject(value, roles, size);
     const startsCondition = conditionIntro.test(value) || !!inspect && value.startsWith('我') && conditionIntro.test(value.slice(1))
-      || condition.test(inspect ? value.replace(/刚才/g, '刚刚') : value);
+      || !cancellation && condition.test(inspect ? value.replace(/刚才/g, '刚刚') : value);
     if (startsCondition) scope.reference = Number(value.match(/(?<!\d)([1-9]\d*)(?!\d)/)?.[1]) || scope.reference;
     const main = value
       .replace(conditionIntro, '')
@@ -457,9 +528,12 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
       const personal = actor === speaker && !reported && !conditional && !scope.parent && !scope.nonPersonal &&
         !directed && !part.question && field !== '追问' && field !== '争票';
       inspect({
+        ...(personal && !part.framed && kind === 'unknown' && cancellation &&
+          { mention: { kind: 'withdraw', ...cancellation } }),
         ...(part.disavowed && !conditional && !reported && !part.question && !denial.test(body) &&
           (actor === speaker || actor == null) && { mention: { kind, target, role, denied: true } }),
         body, ballot: part.ballot, actor, kind, mode, target, tentative, role, scope: subject,
+        ...(kind === 'claim' && { introduced: unresolvedSource(before, body, speaker, size) }),
         start: part.start, end: part.endOffset, field,
         personal: personal && !part.framed, dependent: !!dependent,
         ...(personal && part.framed && { revokeOnly: true }),
@@ -482,9 +556,20 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
     if (role) statement.role = role;
     if (subject) statement.scope = subject;
     if (tentative) statement.tentative = true;
+    if (anchors && actor === speaker && kind === 'claim' && mode === 'direct') {
+      anchors.push({ role, start: part.start, end: part.endOffset });
+    }
     statements.push(statement);
   }
   return statements;
+}
+
+// 引用核对可能把原解析的一条声明改判为假设。用原解析对应的文本位置连接两次读取，
+// 不把原文或核对状态写回识别输出。
+export function declarationAnchors(event, size) {
+  const anchors = [];
+  parseSpeech(event, 0, size, undefined, anchors);
+  return anchors;
 }
 
 export function citationClauses(event, size) {
@@ -493,11 +578,51 @@ export function citationClauses(event, size) {
   parseSpeech(event, 0, size, c => {
     if ((c.personal || c.revokeOnly) && (c.kind === 'unknown' || c.kind === 'vote' && c.mode === 'uncertain')) {
       const direction = c.kind === 'unknown' && c.personal && !c.dependent && ballotMention(c.body);
-      c.mention = direction || citationMention(c.body, c.actor, roles);
+      c.mention ??= direction || citationMention(c.body, c.actor, roles);
+      if (c.kind === 'unknown' && !c.mention) c.comment = selfComment(c, size);
+      // 本人否认的宾语必须能独立还原成声明。否定其他人或其他信息不撤销本人的身份。
+      // 将它交给统一的撤销时间线，跟前一条主张是否在同一段发言无关。
+      if (c.kind === 'unknown' && !c.mention && denial.test(c.body)) {
+        const act = classify(c.body.replace(denial, ''), null, c.actor, c.field, roles, c.ballot);
+        if (act.kind === 'claim') c.mention = { ...act, denied: true };
+      }
+      // 语气、时态助词不改变撤销对象。复用原动作语法，只能收回引用，不能新增主张。
+      if (c.kind === 'unknown' && !c.mention && c.body.endsWith('了')) {
+        const act = classify(c.body.slice(0, -1), null, c.actor, c.field, roles, c.ballot);
+        if (act.kind === 'withdraw' && act.scope === 'claim') c.mention = act;
+      }
     }
     clauses.push(c);
   });
   return clauses;
+}
+
+// 同一次发言可以先声明、退水、再举例。逐分句核实当前生效的那次声明，
+// 不能让另一处文字相同的主张代为授权。遇到归属不明的上下文只收紧公开引用。
+export function declarationUse(clauses, at) {
+  const claim = clauses[at];
+  if (!claim) return 'blocked';
+  const before = clauses[at - 1];
+  // 有出处的复述或设例不改变本人的立场。本人说完又否认则连旧声明也不能沿用。
+  if (claim.revokeOnly || claim.mode === 'conditional' || claim.mode === 'reported' ||
+      before?.kind === 'unknown' && !claim.field && quoteCue(before.body)) return 'framed';
+  if (!claim.personal || claim.mode !== 'direct' || claim.introduced) return 'blocked';
+  // 下一项可独立核实的主张或明确转向其他席位，结束省略主语的连续表述。
+  // 未解分句可能修正前文。不能靠再次出现相同角色名才辨认出回指。
+  for (const next of clauses.slice(at + 1)) {
+    if (!next.personal || next.field !== claim.field || next.kind !== 'unknown') break;
+    if (retrospective.exec(next.body)?.[1] && (next.target || denial.test(next.body))) return 'blocked';
+    if (next.target || next.mention) break;
+    // 本人的后续评价统一由公开时间线核对，不能在这里跳过已指明的宾语。
+    if (next.comment) continue;
+    if (quoteCue(next.body)) return 'blocked';
+    if (!denial.test(next.body)) continue;
+    // 否定夜间信息、技能或意向不等于撤回身份。系词省略宾语才沿用上句主张。
+    const verb = attributionVerb.exec(next.body);
+    if (verb && verb.index + verb[0].length === next.body.length) return 'blocked';
+    break;
+  }
+  return 'confirmed';
 }
 
 // 以票作主语、席号作唯一宾语，区分原方向、改向和否定。否定改向不能反推本人投谁。
