@@ -36,7 +36,7 @@ function* sentences(text, size) {
   if (part) yield { part, offsets, end };
 }
 
-const lead = /^(?:那么|接下来|最后|还有|那|再|也|现在|另外|然后|但)?我?(?:再|也|现在|就)?(?:想|要)?(?:(?:请问|追问|问问|问)(?:你们?)?(?:一下|一句)?|请|麻烦|希望)$/;
+const lead = /^(?:那么|接下来|最后|还有|那|再|也|现在|另外|然后|但)?我?(?:再|也|现在|就)?(?:想|要)?(?:来?(?:请问|追问|问问|问)(?:你们?)?(?:一下|一句)?|请|麻烦|希望)$/;
 const group = /^((?:[1-9]\d?号?[、和与及跟])+[1-9]\d?号?)(?=请|麻烦|你们|分别|各自|明确|交代|回答|说说)(.*)$/;
 const names = /^((?:[1-9]\d?号?[、和与及跟])*[1-9]\d?号)(.*)$/;
 function addressed(text, size) {
@@ -230,14 +230,16 @@ function questionWindows(view) {
     },
     calendar(request) {
       if (request?.topics.has('history')) return request.timeRef;
+      // 问号后可继续问同一张票的复投，不能把上一句观点的日期借给新投票。
+      if (boundary != null) return;
       if (last && last.request === request) return opinionCalendar(request.opinionTime, last.head, view);
     },
     boundary() { boundary ??= context.length; },
     detach(body) { close(context.slice(0, boundary ?? context.length - body.length)); previous = undefined; },
     reset() { close(); previous = undefined; },
-    add(body) {
-      // 独立的日期短语暂存，看到下个谓词才确定它是新问的前缀还是前问的补充。
-      if (votePrefix(body)) boundary ??= context.length;
+    add(body, qualifier) {
+      // 与投票问题共用限定语归属。看到下个谓词才确定它是新问的前缀还是前问的补充。
+      if (qualifier) boundary ??= context.length;
       context += body;
     },
     prepare(item, body, listener) {
@@ -392,7 +394,8 @@ const otherActor = /他|她|\d+号|有人|别人|我/;
 const statementSubject = new RegExp('^(?:' + otherActor.source + ')');
 function changesSpeaker(body, verb) {
   // 宾语前置（如“你对某席的报验”）只会阻止把查验归给听众，不能让听众失效。
-  if (!verb) return /^(?:我|他|她)/.test(body);
+  // 明示补充前问范围时保留原问。独立陈述无需命中某个游戏动作词才能划分边界。
+  if (/^我(?:问|指|说)的是/.test(body)) return false;
   return statementSubject.test(beforeAction(body, verb).replace(night, '').replace(voteModifier, ''));
 }
 
@@ -561,8 +564,11 @@ function collect(event, eventIndex, size, view, pending, evidence) {
     // “为何投某席、两人怎么定”中的顿号分开两问，普通并列席号仍是一个对象。
     const clauses = list.split(/[,:]|、(?!\d)|(?<=投(?:给|了)?\d{1,2}号?)、(?=\d+号?[和与、]\d+号?怎么)/);
     const cues = separate ? ballotCues(clauses) : [];
-    let prefix = '', nightStart, votePremise, boundThrough = -1;
+    let prefix = '', nightStart, votePremise, audience, boundThrough = -1;
     for (const [i, clause] of clauses.entries()) {
+      // 插入陈述后仅保留称呼供相邻分句明确转回听众，不继承话题、日期或对象。
+      const listener = audience;
+      audience = undefined;
       const preceding = votePremise;
       votePremise = undefined;
       const start = offsets[offset];
@@ -596,19 +602,24 @@ function collect(event, eventIndex, size, view, pending, evidence) {
         detached = false;
         current = { actor, eventIndex, addressees: address.seats, topics: new Set(), mode: 'direct',
           span: { start, end: stop }, prompt: address.prompt };
+      } else if (listener && /^(?:请|麻烦)?你/.test(clause)) {
+        current = { actor, eventIndex, addressees: listener, topics: new Set(), mode: 'direct',
+          span: { start, end: stop } };
+        detached = false;
       }
       const body = address?.body ?? clause;
       if (!body || lead.test(body)) continue;
-      scope.add(body);
-      const priorVote = address || detached ? undefined : preceding ?? scope.calendar(current);
       const topic = cues[i] ?? (separate && prefix ? ballotTopic(prefix) : undefined);
+      const qualifier = votePrefix(body) || topic && !query.test(body) && topicPrefix(body);
+      scope.add(body, qualifier);
+      const priorVote = address || detached ? undefined : preceding ?? scope.calendar(current);
       // 保留已明确的听众和未解析的宾语这两种不同信息。前一问的对象无法定位时，
       // 后续独立子问仍可另起，但“为什么”不能借用更早的对象或指向本席自己的计划。
       const assessment = assessmentCue.test(body) && !(/狼坑|最像狼|最怀疑/.test(body) &&
         !/[0-9]号|查验|金水|查杀/.test(body));
       if (!current) {
         if (future.test(body) && !predicate.test(body)) break;
-        if ((topic && topicPrefix(body) || votePrefix(body)) && !query.test(body)) prefix += body;
+        if (qualifier) prefix += body;
         continue;
       }
       if (decline.test(body) && predicate.test(body)) {
@@ -621,7 +632,7 @@ function collect(event, eventIndex, size, view, pending, evidence) {
         current = undefined;
         continue;
       }
-      if (votePrefix(body) || topic && !query.test(body) && topicPrefix(body)) {
+      if (qualifier) {
         prefix += body;
         continue;
       }
@@ -656,11 +667,14 @@ function collect(event, eventIndex, size, view, pending, evidence) {
       }
       if (!item) {
         const verb = body.match(predicate)?.[0];
-        if (assessment || query.test(body) && (verb || /[晚夜]/.test(body))) detached = true;
-        else if (changesSpeaker(body, verb)) {
-          if (verb) scope.detach(body);
+        if (changesSpeaker(body, verb)) {
+          scope.detach(body);
+          if (!query.test(body) && !/(?:问|请|让|向|对).*\d+号/.test(body)) audience = current.addressees;
+          prefix = '';
+          nightStart = undefined;
           current = undefined;
-        } else if (current && /[晚夜]上?$/.test(body) && !verb) {
+        } else if (assessment || query.test(body) && (verb || /[晚夜]/.test(body))) detached = true;
+        else if (/[晚夜]上?$/.test(body) && !verb) {
           // “第二夜，验了谁？”的出处要从时间状语开始。
           nightStart ??= start;
           prefix += body;

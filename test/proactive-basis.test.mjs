@@ -333,6 +333,85 @@ test('陈述者与日期交换位置不改变前问，投票宾语与真正的�
   assert.deepEqual(askOnThirdDay('你最怀疑谁？我说的是昨天。').answered, []);
 });
 
+function scopeTrial(phrase, board = twelve) {
+  const view = board();
+  const size = view.alive.length;
+  view.day = 3;
+  view.role = 'SEER';
+  view.privateInfo.checks = [{ day: 1, seat: 3, wolf: false }, { day: 2, seat: 5, wolf: true }];
+  if (board === twelve) view.events.unshift({ type: 'sheriffVote', seat: 2, day: 1, round: 1, target: 6 });
+  view.events.push(...view.alive.map(seat =>
+    ({ type: 'vote', seat, target: seat === size ? 3 : size, day: 2, round: 1 })),
+    { type: 'death', day: 2, seat: size, cause: 'exile', round: 1 });
+  view.alive.pop();
+  const { audit } = decide(prompted(view, phrase));
+  const sent = (audit.delivery.speech.answers ?? []).filter(a => a.delivered);
+  const ballots = audit.plan.questions.filter(q =>
+    sent.some(a => a.id === q.id && a.topic === 'ballot')).map(q => q.ballot.target);
+  return { ballots: ballots.toSorted((a, b) => a - b), doubt: sent.some(a => a.topic === 'suspicion') };
+}
+
+test('票种阶段修饰的是投票，未给日次时仍按该票种核对', () => {
+  for (const title of ['警长选举', '选警长', '竞选警长', '警长竞选']) {
+    for (const moment of ['那次', '那会儿', '阶段', '的时候']) {
+      const line = title + moment + '，你投了谁？';
+      assert.deepEqual(scopeTrial(line).ballots, [6], line);
+    }
+  }
+});
+
+test('独立问句只继承听众，不继承前问的观点日次', () => {
+  for (const question of ['警徽票投了谁？', '警长竞选时你投了谁？']) {
+    const line = '你现在最怀疑谁？' + question;
+    assert.deepEqual(scopeTrial(line), { ballots: [6], doubt: true }, line);
+  }
+  for (const [request, vote] of [['你为什么投了8号？', 8], ['昨天投7号无依据，今天必须解释。', 7]]) {
+    const line = '你现在最怀疑谁？' + request;
+    assert.deepEqual(scopeTrial(line, eight), { ballots: [vote], doubt: true }, line);
+  }
+});
+
+test('陈述的主语与论点不限于投票和查验，不能给前问补日期', () => {
+  for (const sentence of ['我第一天就不信他。', '他第一天就带节奏。', '第一天我站边5号。']) {
+    for (const join of ['，', '？']) {
+      const ask = q => scopeTrial(q + join + sentence, eight);
+      assert.deepEqual(ask('你投了7号吗').ballots, [7], sentence);
+      assert.deepEqual(ask('你昨天投了谁').ballots, [7], sentence);
+      assert.ok(ask('你现在最怀疑谁').doubt, sentence);
+    }
+  }
+});
+
+test('独立陈述结束当前问题，下一分句明确询问同一听众仍能作答', () => {
+  for (const statement of ['昨天我投了7号', '昨天5号投了7号', '他昨天站边5号']) {
+    const tail = statement + '，你昨天投了谁？';
+    assert.deepEqual(scopeTrial(tail, eight).ballots, [7], tail);
+    assert.deepEqual(scopeTrial('你第一天投了谁？' + tail, eight).ballots, [7, 8], tail);
+    assert.deepEqual(scopeTrial(statement + '，为什么？', eight).ballots, [], statement);
+    assert.deepEqual(scopeTrial(statement + '，4号，你昨天投了谁？', eight).ballots, [], statement);
+  }
+});
+
+test('日期、票种和轮次共同限定下一个投票动作，不改变前问观点', () => {
+  for (const [kind, target] of [['警徽票', 6], ['放逐投票', 12]]) {
+    for (const qualifier of ['昨天的' + kind, '第一天，' + kind, kind + '，昨天', '昨天' + kind + '首轮']) {
+      for (const join of ['，', '？']) {
+        for (const address of ['', '2号，']) {
+          const view = twelve();
+          view.role = 'SEER';
+          view.privateInfo.checks = [{ day: 1, seat: 5, wolf: true }];
+          view.events.unshift({ type: 'sheriffVote', seat: 2, target: 6, day: 1, round: 1 });
+          const line = '你现在最怀疑谁' + join + qualifier + '，' + address + '你投了谁？';
+          const { audit } = decide(prompted(view, line));
+          assert.equal(audit.plan.questions.find(q => q.ballot)?.ballot.target, target, line);
+          assert.deepEqual(audit.delivery.speech.answers.filter(a => a.delivered).map(a => a.topic).toSorted(),
+            ['ballot', 'history', 'suspicion'], line);
+        }
+      }
+    }
+  }
+});
+
 test('投票宾语不确定也有自己的谓词，投票日次不能覆盖前一问的判断', () => {
   for (const separator of ['，', '？', '以及']) {
     for (const target of ['他', '5号或7号']) {
