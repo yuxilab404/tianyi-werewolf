@@ -88,6 +88,15 @@ for (const counts of [standardEight, standardTwelve]) {
       assert.ok(!shown.signals.some(s => s.kind === 'checkWolf'), noun);
       const { audit } = decide({ ...base, events, role: 'SEER', privateInfo: { checks: [] } });
       assert.deepEqual(audit.plan.rivals, [4], noun);
+      for (const verb of ['撤回', '作废', '不算']) {
+        const explicit = claim + '我是猎人。我刚才说的' + noun + verb + '。';
+        const rows = [speech(4, explicit, 3)];
+        const table = citationTable(readTable({ ...base, events: rows }));
+        assert.equal(table.claims[4], 'HUNTER', explicit);
+        assert.ok(!table.signals.some(s => s.kind === 'checkWolf'), explicit);
+        const result = decide({ ...base, events: rows });
+        assert.doesNotMatch(result.action.speech, /我是女巫|解药|救了|报我查杀/, explicit);
+      }
       for (const target of [3, 5]) {
         const text = claim + '我刚才给' + target + '号的' + noun + '不算。';
         const result = decide({ ...base, events: [speech(4, text, 3)] });

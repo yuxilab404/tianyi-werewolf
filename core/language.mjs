@@ -601,7 +601,8 @@ export function declarationUse(clauses, at) {
     if (!next.personal || next.field !== claim.field || next.kind !== 'unknown') break;
     if (retrospective.exec(next.body)?.[1] && (next.target || denial.test(next.body))) return 'blocked';
     if (next.target || next.mention) break;
-    if (next.comment === 'confirmed') continue;
+    // 本人的后续评价统一由公开时间线核对，不能在这里跳过已指明的宾语。
+    if (next.comment) continue;
     if (quoteCue(next.body)) return 'blocked';
     if (!denial.test(next.body)) continue;
     // 否定夜间信息、技能或意向不等于撤回身份。系词省略宾语才沿用上句主张。

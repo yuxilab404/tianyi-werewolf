@@ -90,6 +90,9 @@ export function citationTable(table, counts = table.counts) {
           clause.kind === 'claim' && clause.mode === 'denied' && clause.role === 'SEER') checks.clear();
       const { kind, target, denied } = clause.mention ?? clause;
       let { change } = review;
+      // 先由动作语法识别明确谈及的主张。仅在宾语未解时，才用上句限制身份引用；
+      // 这种限制不改写原始表态，也不能替代对报验、票向等其他主张的撤回。
+      if (!change && clause.comment === 'uncertain' && recent?.topic === 'claim') change = recent;
       // 对照本人的全部报验，含未被批准引用的另一种说法。否认先切断旧报验，
       // 再次明确报验时可恢复；同段内相反的结果不能单靠最后一句定案。
       if (check(kind) && !denied && (clause.mode === 'direct' || clause.mention)) {
