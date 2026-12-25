@@ -44,6 +44,7 @@ export function namedWithdrawal(object) {
 // 只撤回本人提到的主张。否定须修饰撤回本身，不能用前半句的否定替代。
 function cancellation(clause, previous) {
   const { body, kind, mention } = clause;
+  if (clause.comment === 'uncertain' && previous?.topic === 'claim') return previous;
   if (mention?.kind === 'withdraw' && !mention.denied) {
     if (mention.scope === 'previous') return previous;
     if (topics.has(mention.scope)) {

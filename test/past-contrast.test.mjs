@@ -57,6 +57,16 @@ for (const counts of [standardEight, standardTwelve]) {
     const mixed = [speech(4, '我是女巫。我刚才报女巫不算。复述一下8号。我是女巫。', 1),
       speech(4, '举例：我是女巫。')];
     assert.doesNotMatch(decide({ ...base, events: mixed }).action.speech, /我是女巫|解药|救了|对跳/);
+    for (const comment of ['我说的都不算。', '我刚才说的只是替别人传话。', '我说的都是举例。',
+      '我说的是假的。', '我说的都是假的。']) {
+      for (const prior of [[speech(4, first.text + comment, 2)], [first, speech(4, comment, 2)]]) {
+        for (const events of [prior, [...prior, speech(4, '举例：我是女巫。', 3)]]) {
+          const result = decide({ ...base, events });
+          assert.equal(result.audit.plan.rivals, undefined, comment);
+          assert.doesNotMatch(result.action.speech, /我是女巫|解药|救了|对跳/, comment);
+        }
+      }
+    }
     for (const text of ['我是女巫。举例：我是女巫。', '我刚才说的身份没变。', '我说8号的身份不算。',
       '我觉得猜身份不算数。', '我觉得光报身份不算数。', '我刚才报猎人不算。',
       '8号说我的话不算。', '如果我刚才报女巫不算，那我还要报几遍？']) {

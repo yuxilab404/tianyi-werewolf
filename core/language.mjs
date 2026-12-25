@@ -283,14 +283,16 @@ const speechNoun = /(?:原话|原句|(?<=的)话|发言|说法|意思|报验|查
 const relay = /复述|转述|引用|模仿|模拟/u;
 const quoteCue = text => quotation.test(text) && !/失实|误解|不准确|不成立/u.test(text);
 
-// “我说的”可以作评价对象。只有它本身的说话人明确，且后半句没有新来源，才消掉这一处引述标记。
-function sourceUnclear({ body, actor }) {
-  if (!quoteCue(body)) return false;
-  const cue = quotation.exec(body);
-  const prefix = body.slice(0, cue.index + cue[0].length).replace(/的$/u, '');
-  if (!speechVerb.test(prefix) || speechActor(senderOf(prefix.replace(speechVerb, '')), actor) !== 'self') return true;
-  const rest = body.slice(cue.index + cue[0].length);
-  return quoteCue(rest) || relay.test(rest) || illustration.test(rest);
+// 先确定“说的”指向本人，再独立判断后半句是否确认内容。归属明确本身不授权。
+// 无法核实的回指只影响上一条身份自述的引用，不给玩家记一次撤回或新增声明。
+function selfComment({ body, actor }) {
+  const voice = /(?:说|讲)过?的/u.exec(body);
+  if (!voice || speechActor(senderOf(body.slice(0, voice.index)), actor) !== 'self') return;
+  const predicate = body.slice(voice.index + voice[0].length);
+  if (/^(?:话|内容|身份(?:声明)?)?(?:都|一直|确实)?(?:是(?:真|真实|对)的|属实|没(?:有)?(?:变|变化|错)|不变)$/u.test(predicate)) {
+    return 'confirmed';
+  }
+  return 'uncertain';
 }
 
 function attribution(part, speaker, continuation, next, roles) {
@@ -565,6 +567,7 @@ export function citationClauses(event, size) {
     if ((c.personal || c.revokeOnly) && (c.kind === 'unknown' || c.kind === 'vote' && c.mode === 'uncertain')) {
       const direction = c.kind === 'unknown' && c.personal && !c.dependent && ballotMention(c.body);
       c.mention ??= direction || citationMention(c.body, c.actor, roles);
+      if (c.kind === 'unknown' && !c.mention) c.comment = selfComment(c);
       // 本人否认的宾语必须能独立还原成声明。否定其他人或其他信息不撤销本人的身份。
       // 将它交给统一的撤销时间线，跟前一条主张是否在同一段发言无关。
       if (c.kind === 'unknown' && !c.mention && denial.test(c.body)) {
@@ -598,7 +601,8 @@ export function declarationUse(clauses, at) {
     if (!next.personal || next.field !== claim.field || next.kind !== 'unknown') break;
     if (retrospective.exec(next.body)?.[1] && (next.target || denial.test(next.body))) return 'blocked';
     if (next.target || next.mention) break;
-    if (sourceUnclear(next)) return 'blocked';
+    if (next.comment === 'confirmed') continue;
+    if (quoteCue(next.body)) return 'blocked';
     if (!denial.test(next.body)) continue;
     // 否定夜间信息、技能或意向不等于撤回身份。系词省略宾语才沿用上句主张。
     const verb = attributionVerb.exec(next.body);
