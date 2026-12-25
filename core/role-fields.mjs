@@ -180,6 +180,12 @@ export function addressAnswer(plan, fields, required, limit) {
       if (['assessment', 'suspicion', 'basis'].includes(topic)) note(q, topic, item.field ?? '回应提问');
     }
   }
+  // 同一疑点可由当前判断或完整的两席比较答复。比较没有回答全桌最可疑的人是谁。
+  const comparison = assessments.find(a => a.field === '判断依据' && a.suspicion === plan.target && a.suspicion);
+  if (comparison) {
+    const bound = opinions.filter(q => q.about?.length === 1 && q.about[0] === comparison.suspicion);
+    reply('suspicion', comparison.field, null, bound);
+  }
   for (const q of asks('basis')) {
     // 公开结果不含选验理由，投票依据也不能解释为什么查某人或声明身份。
     if (q.topics.some(t => ['assessment', 'checks', 'identity'].includes(t)) ||
@@ -215,7 +221,8 @@ export function addressAnswer(plan, fields, required, limit) {
     if (field === '查验结果') return checkCovers(id, i);
     if (field === '回应提问') return choices[i].ids.has(id);
     if (field === '回应质疑' || field === '判断依据') {
-      const proof = assessments.find(a => a.id === id && a.field === field);
+      const proof = topic === 'suspicion' && comparison?.field === field && q?.about?.[0] === comparison.suspicion
+        ? comparison : assessments.find(a => a.id === id && a.field === field);
       return !proof || proof.text.some(s => text.includes(s));
     }
     return topic !== 'suspicion' || field !== current || text.includes(suspicion);

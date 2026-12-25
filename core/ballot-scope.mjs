@@ -7,15 +7,20 @@ export function ballotTopic(text) {
   if (exile.test(text)) return 'exile';
 }
 
-// 逗号后的投法继承票种。只有末尾单独的票种说明可以回指前面的投法。
+// 只读明示票种，只有末尾单独的票种说明可以回指前面的投法。
 // “我投甲，警徽票，我投乙”中间的标记只管乙，“我投甲，说的是警徽票”则回指甲。
-export function ballotTopics(clauses) {
+export function ballotCues(clauses) {
   const cues = clauses.map(ballotTopic);
   const last = cues.length - 1;
-  let topic;
   if (cues[last] && !/[0-9]|谁|哪|弃票|撤票|退水/u.test(clauses[last]) &&
-      cues.findIndex(Boolean) === last) topic = cues[last];
-  return cues.map(cue => {
+      cues.findIndex(Boolean) === last) cues.fill(cues[last]);
+  return cues;
+}
+
+// 陈述在同句内延续票种。问句由提问解析器按听众、日期和投票窗口延续。
+export function ballotTopics(clauses) {
+  let topic;
+  return ballotCues(clauses).map(cue => {
     topic = cue ?? topic;
     return topic;
   });

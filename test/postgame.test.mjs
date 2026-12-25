@@ -493,7 +493,7 @@ test("轮到本席再次发言时，只有原接话人可选就交接，禁止�
   const result = postgame(second);
   assert.deepEqual(result.action.actionData, { nextSpeakerSeat: 3 });
   assert.match(result.action.speech, /3号.*第2天.*投.*我/);
-  assert.doesNotMatch(result.audit.plan.fields.当前判断, /7号/);
+  for (const variant of result.audit.plan.fields.当前判断) assert.doesNotMatch(variant, /7号/);
   assert.equal(result.audit.plan.fields.追问, undefined);
 });
 
@@ -539,4 +539,42 @@ test("第二轮围绕本席已公开的提名追问，提名越界或跨阵营�
     assert.equal(fallback.actionData.nextSpeakerSeat, 6);
     assert.doesNotMatch(fallback.speech, /上次把锅/);
   }
+
+  const prior = { turnNo: 1, actorSeat: 1, nextSpeakerSeat: 3, blameTargetSeat: 5 };
+  const last = { turnNo: 2, actorSeat: 3, nextSpeakerSeat: 1 };
+  for (const history of [
+    [{ turnNo: 1, actorSeat: 1, nextSpeakerSeat: 4, blameTargetSeat: 6 },
+      { turnNo: 2, actorSeat: 4, nextSpeakerSeat: 1 }, { ...prior, turnNo: 3 }, { ...last, turnNo: 4 }],
+    [prior, { ...last, turnNo: 3 }],
+    [prior, { ...last, turnNo: 1 }],
+    [prior, { ...last, turnNo: undefined }],
+    [{ ...prior, nextSpeakerSeat: 4 }, last],
+  ]) {
+    const result = postgame(relayReview(2, history, log));
+    assert.equal(result.action.actionData.nextSpeakerSeat, 3);
+    assert.doesNotMatch(result.action.speech, /上次把锅/);
+  }
+  const conflict = relayReview(2, [
+    { ...prior, nextSpeakerSeat: 4 }, { ...last, actorSeat: 4, blameTargetSeat: 1 },
+  ], log).replace(/^(\| 4 \|.*\| )1 \|$/m, (_, row) => row + "0 |");
+  const fallback = postgame(conflict).action;
+  assert.equal(fallback.actionData.nextSpeakerSeat, 3);
+  assert.doesNotMatch(fallback.speech, /上次把锅|把锅投给我/);
+});
+
+test("短复盘仍交付上家和合法接话人，契约装不下必要动作时拒绝", () => {
+  const text = relayReview(2, [
+    { turnNo: 1, actorSeat: 1, nextSpeakerSeat: 3, blameTargetSeat: 5 },
+    { turnNo: 2, actorSeat: 3, nextSpeakerSeat: 1 },
+  ], [
+    "### ☀️ 第 1 天黎明", "### 投票放逐",
+    "🗳️ 【投票】5号 虚构5 → 1号 虚构1",
+    "🗳️ 【投票】3号 虚构3 → 1号 虚构1",
+    "🗳️ 【投票】1号 虚构1 → 7号 虚构7",
+  ]).replace('"minLength":1', '"minLength":20,"maxLength":30').replace('最多300字', '最多30字');
+  const result = postgame(text);
+  assert.deepEqual(result.action.actionData, { nextSpeakerSeat: 5 });
+  assert.equal(result.action.speech, "【当前判断】3号把话筒交给我。【行动计划】请5号接话。");
+  assert.equal(renderFields(result.audit.plan.fields, 30, result.audit.plan.required), result.action.speech);
+  assert.throws(() => postgame(text.replace("最多30字", "最多19字")), /postgame-length/);
 });

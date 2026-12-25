@@ -2,6 +2,7 @@ import { eightSeats, isSeatNumber, twelveSeats } from './board.mjs';
 import { ballotTopic, markBallots } from './ballot-scope.mjs';
 import { speechTokens, speechLines } from './seat-text.mjs';
 import { claimRoles } from './speech-fields.mjs';
+import { superseded } from './vote-origin.mjs';
 
 // 发言是公开的说法。每个座位的声明和票向仅从本人明确陈述中提取。
 const basicRoles = new Map([
@@ -498,6 +499,10 @@ export function citationClauses(event, size) {
   return clauses;
 }
 
+// 模型可独立识别非标准投票措辞。只有票作主语、谓词表示放置或指向、席号作唯一宾语时，
+// 才能排除“票”与席号之间夹着未知的否定、比较或询问。这个检查本身不生成票向。
+const directedBallot = /^(?:我的?|这(?:一)?)?票(?:还|先|暂时|暂|就|也|肯定|一定|决定|确定|准备|打算)?(?:会|要|想)?(?:(?:搁|放|落|压|押|挂|投|扔|丢)(?:在|到|给|向)?|给|归|在|指向|偏向|倾向于?)[1-9]\d*号?$/u;
+
 // 模型独立识别的票向可以进入争票推演。回到原始席号所在分句检查作用域，
 // 不从同一事件里的另一处提及借用主语，也不因此产生公开票意或改票证据。
 export function permitsForecast(event, size, target, anchor) {
@@ -511,16 +516,9 @@ export function permitsForecast(event, size, target, anchor) {
   const c = clauses[at];
   if (!c?.personal || c.dependent || c.actor !== event.seat || c.ballot || c.mention?.denied ||
       c.field && !['当前判断', '行动计划'].includes(c.field)) return false;
-  // 同段存在后来亲自表明的另一方向或撤销时，前一处预测失效。
-  const speaks = part => part.personal && !part.ballot &&
-    (part.kind === 'vote' || part.scope === 'vote' || part.mention?.kind === 'vote' ||
-      part.kind === 'unknown' && part.body.includes('票'));
-  if (clauses.slice(at + 1).some(speaks)) return false;
+  if (superseded(event, clauses, at, target)) return false;
   if (c.kind === 'vote') return c.target === target && (c.mode === 'direct' || c.tentative);
-  // 开放措辞的谓词由模型判断。这里只接受本人当前的票、单一对象及肯定语气。
-  // 过去的选择、他人的票和含多个人的比较不能靠一个模型锚点补全。
-  return c.kind === 'unknown' && !denial.test(c.body) && !condition.test(c.body) &&
-    /^(?:我的?|这(?:一)?)?票[^0-9他她你昨前后明了过]*[1-9]\d*号?$/u.test(c.body) &&
+  return c.kind === 'unknown' && directedBallot.test(c.body) &&
     tokens.filter(t => t.start >= c.start && t.end <= c.end).length === 1;
 }
 

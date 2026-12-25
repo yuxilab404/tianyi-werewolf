@@ -1,5 +1,5 @@
 import { boardSize, isSeatKey, isSeatNumber, isTwelve } from './board.mjs';
-import { ballotTopics, historyTopic } from './ballot-scope.mjs';
+import { ballotCues, ballotTopic, historyTopic } from './ballot-scope.mjs';
 import { speechLines, speechTokens } from './seat-text.mjs';
 
 // 问题只提示本席核对什么，不生成身份、指控、票向或披露许可。
@@ -122,7 +122,9 @@ const dayNumber = word => Number(word) || '零一二三四五六七八九十'.in
 const voteDate = /第(\d+|[一二三四五六七八九十]+)[天日]|首[日天]|[昨前今][天日]/g;
 const future = /[明后][天日]|下(?:一)?(?:轮|次|回)/;
 const previousVote = /上一?[轮次]|刚才|之前/;
-const votePrefix = new RegExp('^(?:' + [voteDate, previousVote, roundOne, roundTwo].map(r => r.source).join('|') + ')+$');
+const currentRound = /本轮|这一?轮/;
+const votePrefix = new RegExp('^(?:' + [voteDate, previousVote, currentRound, /现在|当时/, roundOne, roundTwo]
+  .map(r => r.source).join('|') + ')+$');
 const change = /改投|改票|换票|换人|换了目标/;
 const voteVerb = /弃了?票|改票|换票|换人|换了目标|改?投票?|票给/;
 
@@ -148,38 +150,51 @@ function voteObject(body, request, size) {
   return key && isSeatKey(key, size) ? { target: Number(key) } : ambiguous;
 }
 
-function voteTime(body, day, prompt, ballot, prior) {
+function voteTime(body, view, prompt, ballot, prior) {
+  const { day, round = 1 } = view;
   // 未知日次或轮次不能降级为“最近一票”。白天票、日间是票种说明。
   const rest = body.replace(voteDate, '').replace(previousVote, '').replace(roundOne, '').replace(roundTwo, '')
-    .replace(/白天|日间|[本这]轮/g, '');
+    .replace(currentRound, '').replace(/白天|日间/g, '');
   if (/[天日轮]/.test(rest)) return;
   const dates = [...body.matchAll(voteDate)].map(([word, n]) => n ? dayNumber(n)
     : word[0] === '首' ? 1 : word[0] === '前' ? day - 2 : word[0] === '昨' ? day - 1 : day);
   if (new Set(dates).size > 1 || dates.some(d => d < 1 || d > day)) return;
-  let date = dates[0] ?? null;
-  const first = roundOne.test(body);
-  const second = roundTwo.test(body) || ballot === 'sheriff' && /PK/i.test(body);
-  let previous = previousVote.test(body);
+  const present = currentRound.test(body);
+  const explicit = dates[0] ?? (present || /现在/.test(body) ? day : null);
+  const back = previousVote.test(body);
   const changed = change.test(body);
   const cast = /已(?:经)?(?:投|弃票|改票)|实投|投过|(?:投|票).*了|弃了/.test(body);
-  const intent = /打算|准备|计划|决定|倾向|想投|投不投/.test(body) ||
-    !cast && !basis.test(body) && /会|要投/.test(body);
-  const present = /本轮|这轮|现在/.test(body);
-  // 同一听众的省略子问继承日期，显式时间和新计划另起。不能将过去的打算当成实投。
-  if (date === null && !previous && !present && !intent && prior && prior.ballot === ballot) {
-    date = prior.day;
-    previous = !!prior.previous;
-  }
-  const earlier = previous || date !== null && date < day;
+  const modal = !cast && /会|要投/.test(body);
+  const intent = /打算|准备|计划|决定|倾向|想投|投不投/.test(body) || modal && !basis.test(body);
+  // 在同一听众范围内一次继承窗口。显式日期和新计划另起，换轮只保留日期和票种。
+  const scope = explicit === null && !back && !intent &&
+    (!ballot || ballot === prior?.ballot) ? prior : undefined;
+  if (/当时/.test(body) && !scope && explicit === null && !back) return;
+  const date = explicit ?? scope?.day ?? null;
+  const previous = back || !!scope?.previous;
+  ballot ??= scope?.ballot;
+  // 此处只处理日间发言。明确指向本轮的实投不能误选当天已有的竞选票。
+  if (present && date === day && isTwelve(view.counts)) ballot ??= 'exile';
+  const first = roundOne.test(body);
+  const second = roundTwo.test(body) || ballot === 'sheriff' && /PK/i.test(body);
+  const specified = first || second;
+  const both = specified ? first && second : !!scope?.both;
+  let turn = changed ? null : scope?.round ?? (present ? round : null);
+  if (specified) turn = both ? null : first ? 1 : 2;
+  const earlier = previous || date !== null && date < day || date === day && turn !== null && turn < round;
+  const election = ballot === 'sheriff' || ballot === 'unknown';
+  // 轮次仅定位投票窗口。当前窗口未表明已投时，询问首投或复投也可以是在问计划。
+  const current = date === day && !previous && !both && (!turn || turn === round);
   // 白天被追问竞选时，只能核对首日公开的选警票，不能用放逐计划替代。
-  if (intent) {
-    return earlier || ballot === 'sheriff' || ballot === 'unknown' ? undefined : 'plan';
+  if (intent || modal && !earlier && !election && !scope) {
+    return earlier || election || date === day && !current ? undefined : 'plan';
   }
-  if (ballot === 'sheriff' || ballot === 'unknown' || earlier || cast || first || second || changed) {
-    return { day: date ?? (ballot === 'sheriff' ? 1 : null), round: first === second ? null : first ? 1 : 2,
-      both: first && second, previous, changed, ...(ballot && { ballot }) };
+  if (current && !cast && !election && !scope) return 'plan';
+  if (election || earlier || cast || specified || changed || scope) {
+    return { day: date ?? (ballot === 'sheriff' ? 1 : null), round: turn,
+      both, previous, changed, ...(ballot && { ballot }) };
   }
-  if (date === day || present || /票向/.test(body) || prompt) return 'plan';
+  if (/票向/.test(body) || prompt) return 'plan';
 }
 
 // 平台先夜后昼。白天说的“昨晚”就是同号夜间。泛问不限定日期，有时间指向却
@@ -237,7 +252,7 @@ function asksListener(body, verb, request) {
 }
 
 // 同一个问题中的子问继承听众，切换人称、条件、引述时停止继承。
-function topicsFor(body, request, day, topic, prefix, size, detached, priorVote) {
+function topicsFor(body, request, view, topic, prefix, size, detached, priorVote) {
   if (/^(?:不用|不必|别|不要|无需|你们?不用)/.test(body)) return;
   const verb = body.match(predicate)?.[0] ?? '';
   if (!asksListener(body, verb, request)) return;
@@ -252,7 +267,7 @@ function topicsFor(body, request, day, topic, prefix, size, detached, priorVote)
   const voteBody = !doubt ? body : joint ? joint[1] : '';
   const nextNight = !detached && request.topics.has('checks') && nightFollow.test(body);
   const check = !doubt && (checks.test(body) || nextNight);
-  const detail = check ? checkRequest(prefix + body, day, size) : undefined;
+  const detail = check ? checkRequest(prefix + body, view.day, size) : undefined;
   if (check && !detail) return;
   // “昨晚呢”只改夜次，保留所问对象和类别。“昨晚验了谁”另有谓语，重新判断。
   if (nextNight && detail) {
@@ -268,11 +283,14 @@ function topicsFor(body, request, day, topic, prefix, size, detached, priorVote)
   if (doubt) topics.push('suspicion');
   else if (/身份|底牌/.test(body) || identity.test(body) && !checks.test(body)) topics.push('identity');
   if (check) topics.push('checks');
-  if (vote.test(voteBody) || topic && /给谁|给了谁|选谁|选了谁/.test(voteBody)) {
-    const time = voteTime(prefix + voteBody, day, imperative || request.mode === 'imperative' || request.prompt,
+  if (vote.test(voteBody) || (topic || priorVote?.ballot) && /给谁|给了谁|选谁|选了谁/.test(voteBody)) {
+    const time = voteTime(prefix + voteBody, view, imperative || request.mode === 'imperative' || request.prompt,
       topic, priorVote);
-    if (time === 'plan') topics.push('plan');
-    else if (time) {
+    if (time === 'plan') {
+      topics.push('plan');
+      const { target } = voteObject(voteBody, request, size);
+      if (!doubt && target) about = [target];
+    } else if (time) {
       topics.push('ballot', 'history');
       timeRef = { ...time, ...voteObject(voteBody, request, size) };
     }
@@ -283,12 +301,15 @@ function topicsFor(body, request, day, topic, prefix, size, detached, priorVote)
 
 function include(request, { aspect, topics, timeRef, imperative, about, relation, checkDay, checkKind, checkRange }, start, end) {
   const prior = request.timeRef;
+  // 同一窗口先问投给谁，再指定对象追问理由。对象仍是待核前提，合答时只报一次实投。
+  const clarify = prior && timeRef && !Object.hasOwn(prior, 'target') && Object.hasOwn(timeRef, 'target') &&
+    !prior.both && !timeRef.both && !timeRef.changed && !request.topics.has('basis') && topics.includes('basis');
   // 追问理由沿用当前对象。新的评价、不同的怀疑对象和不同日期的实投各自保留出处。
   const changedBallot = prior && timeRef && (prior.ballot !== timeRef.ballot ||
     prior.day !== timeRef.day || !!prior.previous !== !!timeRef.previous ||
     !!prior.ambiguous !== !!timeRef.ambiguous ||
     (Object.hasOwn(prior, 'target') || Object.hasOwn(timeRef, 'target')) &&
-      (prior.target !== timeRef.target || prior.round !== timeRef.round));
+      (prior.round !== timeRef.round || !clarify && prior.target !== timeRef.target));
   const newQuestion = topics.some(t => t !== 'basis');
   // 查验理由与投票依据分开。只追问“为什么”时沿用原问题的夜次、对象和话题。
   const changedTopic = topics.includes('assessment') || newQuestion && (request.topics.has('assessment') ||
@@ -301,6 +322,7 @@ function include(request, { aspect, topics, timeRef, imperative, about, relation
     const { actor, eventIndex, addressees, prompt } = request;
     request = { actor, eventIndex, addressees, prompt, topics: new Set(), mode: 'direct', span: { start, end }, timeRef };
   } else if (prior && timeRef) {
+    if (clarify) prior.target = timeRef.target;
     prior.changed ||= timeRef.changed;
     prior.both ||= timeRef.both || Boolean(prior.round && timeRef.round && prior.round !== timeRef.round);
     prior.round = prior.both ? null : prior.round ?? timeRef.round;
@@ -360,7 +382,7 @@ function collect(event, eventIndex, size, view, pending, evidence) {
     let offset = 0;
     // “为何投某席、两人怎么定”中的顿号分开两问，普通并列席号仍是一个对象。
     const clauses = list.split(/[,:]|、(?!\d)|(?<=投(?:给|了)?\d{1,2}号?)、(?=\d+号?[和与、]\d+号?怎么)/);
-    const scopes = separate ? ballotTopics(clauses) : [];
+    const cues = separate ? ballotCues(clauses) : [];
     let prefix = '', nightStart, votePremise;
     for (const [i, clause] of clauses.entries()) {
       const preceding = votePremise;
@@ -395,10 +417,8 @@ function collect(event, eventIndex, size, view, pending, evidence) {
       }
       const body = address?.body ?? clause;
       if (!body || lead.test(body)) continue;
-      // “警选首投呢？复投呢？”沿用同一票种。下一问重新指定日期或计划时独立判断。
       const priorVote = address || detached ? undefined : preceding ?? current?.timeRef;
-      const follow = roundOne.test(body) || roundTwo.test(body) || change.test(body);
-      const topic = scopes[i] ?? (follow ? priorVote?.ballot : undefined);
+      const topic = cues[i] ?? (separate && prefix ? ballotTopic(prefix) : undefined);
       // 保留已明确的听众和未解析的宾语这两种不同信息。前一问的对象无法定位时，
       // 后续独立子问仍可另起，但“为什么”不能借用更早的对象或指向本席自己的计划。
       const assessment = assessmentCue.test(body) && !(/狼坑|最像狼|最怀疑/.test(body) &&
@@ -433,7 +453,7 @@ function collect(event, eventIndex, size, view, pending, evidence) {
       const item = past ?? positionRequest(body, current, size) ??
         (explicitPlan ? { topics: ['plan'], about: [], imperative: true } :
           assessment ? assessmentFor(body, current, size) :
-            topicsFor(body, current, view.day, topic, prefix, size, detached, priorVote));
+            topicsFor(body, current, view, topic, prefix, size, detached, priorVote));
       // 逗号后并列另一席或报验时，不能只截取首个对象。明确改问另一位听众时重新解析。
       const following = clauses[i + 2] ?? '';
       const nextAddress = /^\d+号$/.test(next) && (/^(?:请|你|麻烦)/.test(following) ||
@@ -459,7 +479,7 @@ function collect(event, eventIndex, size, view, pending, evidence) {
           prefix += body;
         } else if (vote.test(body) && !query.test(body) && asksListener(body, body.match(vote)[0], current)) {
           // 陈述首投后再问改投，前句只提供日次，不能连同轮次和目标一起套入后句。
-          const when = voteTime(prefix + body, view.day, false, topic);
+          const when = voteTime(prefix + body, view, false, topic);
           if (when && when !== 'plan') votePremise = when;
           prefix = '';
         } else if (topic && !query.test(body)) prefix += body;

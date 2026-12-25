@@ -66,6 +66,19 @@ for (const counts of [standardEight, standardTwelve]) {
     }
   });
 
+  test(n + '席争取同票人时核对原票票种，不能用竞选票和未知票作证', () => {
+    for (const flag of [{ sheriff: true }, { ballot: 'unknown' }, { type: 'sheriffVote' }]) {
+      const altered = events.map(e => e.seat === peer ? { ...e, ...flag } : e);
+      const { plan, text } = run({ events: altered });
+      assert.equal(plan.outreach.listeners.find(l => l.actor === peer).sharedBallot, undefined);
+      assert.equal(plan.outreach.audience, undefined);
+      assert.doesNotMatch(text, /你当时也投|你们当时也投/);
+    }
+    const table = readTable({ ...view, events: [
+      { ...vote(peer, 4), ballot: 'unknown' }, vote(peer, 2), gone] });
+    assert.deepEqual(table.ballots.map(b => [b.actor, b.target, b.eventIndex]), [[peer, 2, 1]]);
+  });
+
   test(n + '席一张普通预测票足以抹平的排序差保留为接近，平分和纯合票不点名', () => {
     const close = [scored(target, .2 + strategy.support), scored(rival, .2)];
     const result = run({ events: [say(rival, '我是平民。')] }, close);

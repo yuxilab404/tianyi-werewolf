@@ -27,18 +27,23 @@ export function defenseAppeal(view, plan, table, window, scenario, listeners, so
   const { target } = plan;
   if (view.pk || !plan.lastSpeaker || !targets.includes(self) || !targets.includes(target)) return;
   const forecast = {}, uncertain = [];
-  const ballots = { ...scenario.cast, ...scenario.assumed };
+  // 常规争票的 assumed 未经本分支的原话复核，不能直接算作支持票。
+  const ballots = { ...scenario.cast, [self]: target };
   const supporters = [], opponents = [];
   for (const listener of listeners) {
     const { actor } = listener;
     if (listener.state === 'cast') continue;
+    if (listener.state === 'abstain' && abstain) {
+      ballots[actor] = null;
+      continue;
+    }
     const reason = currentDirection(view, table, listener, sources);
     if (reason && targets.includes(reason.target)) {
       forecast[actor] = reason;
       ballots[actor] = reason.target;
       if (actor !== target && reason.target === self) opponents.push(listener);
       if (reason.target === target) supporters.push(actor);
-    } else if (!Object.hasOwn(ballots, actor)) {
+    } else {
       uncertain.push(actor);
       ballots[actor] = self;
     }

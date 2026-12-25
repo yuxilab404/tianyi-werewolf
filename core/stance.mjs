@@ -28,7 +28,7 @@ function compare(plan, sources, evidence) {
   }
   // 以现有策略一张普通预测票的影响检验排序敏感性，不解释为身份概率差。
   // 同时看总排序和去掉预测支持的自身收益，后者的最强对手未必是总分第二名。
-  if (drivers.includes('estimate') && next.target && [first, ...others].every(r =>
+  if (sources.standardScores !== false && drivers.includes('estimate') && next.target && [first, ...others].every(r =>
       r.actionType === 'DAY_SPEAK' && !r.valuation && r.impact === 0)) {
     const near = r => first.score <= r.score + strategy.support || first.own <= r.own + strategy.support;
     const close = others.some(near);
@@ -202,8 +202,8 @@ export function assessStance(view, plan, evidence, sources = {}) {
     return { ...stance, topicSeat: target, ...(context ?? attention(target, evidence, view)) };
   }
   if (drivers.includes('predicted-support')) {
-    const [first, next] = stance.alternatives;
-    const shift = next?.target && first.score > next.score && first.own < next.own && !isWolf(view.role);
+    const alternate = !isWolf(view.role) && sources.standardScores && sources.withoutSupport?.();
+    const shift = alternate && alternate !== target && view.alive.includes(alternate);
     return { ...stance, basis: [shift ? '拿掉合票的可能，我会换一个优先核对的人。估计票向不能替我判断身份。' :
       '我只能估计票会往哪走，还缺能区分身份的依据。', '票向不能证明身份。'] };
   }

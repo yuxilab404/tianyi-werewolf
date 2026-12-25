@@ -156,6 +156,7 @@ function positionAnswer(q, plan, evidence, signals) {
       const result = proof(detail + '，' + subject, detail + '。' + subject + '。' + opinion, rows);
       result.text.push(fact + '，' + subject + '。' + opinion);
       result.shared = true;
+      result.suspicion = target;
       return result;
     }
     return proof(fact, fact + '。' + focus + '仅凭这轮票型还不能定狼。', [left, right]);
@@ -226,7 +227,8 @@ export function assessmentsFor(plan, evidence) {
     }
     for (const q of questions) {
       result.push({ id: q.id, actor: q.actor, ...(q.about && { subject: q.about[0] }), kind, fact, eventIndices, ...(reportTarget && { reportTarget }),
-        ...(field && { field }), ...(shared && { shared: true }), text });
+        ...(field && { field }), ...(shared && { shared: true }),
+        ...(proof.suspicion && !subjects && { suspicion: proof.suspicion }), text });
     }
   }
   return result;

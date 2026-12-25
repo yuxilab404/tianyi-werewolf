@@ -129,7 +129,9 @@ function checkSelection(plan, approved) {
 
 function answerDelivery(plan, selected) {
   return plan.questions.flatMap(q => q.topics.map(topic => {
-    const approved = plan.answers.find(a => a.id === q.id && a.topic === topic);
+    const approvals = plan.answers.filter(a => a.id === q.id && a.topic === topic);
+    const approved = approvals.find(a => selected.some(s => s.field === a.field && a.variants.includes(s.variant))) ??
+      approvals.find(a => selected.some(s => s.field === a.field)) ?? approvals[0];
     const kept = selected.find(item => item.field === approved?.field);
     const delivered = Boolean(kept && approved.variants.includes(kept.variant));
     const result = { id: q.id, actor: q.actor, eventIndex: q.eventIndex, topic, delivered };
@@ -164,6 +166,7 @@ function evaluate(input, methods) {
   const { actionType, target } = selected;
   const change = daytime.has(actionType) ? reviewPlan(view, target, ballotTargets, estimates) : null;
   const customPlan = methods.plan !== planSpeech;
+  const standardScores = methods.rank === rankCandidates && methods.value === scoreAction;
   const snapshot = value => customPlan ? structuredClone(value) : value;
   const queries = {
     estimate: seat => snapshot(estimates[seat]), prediction: seat => votePredictions[seat],
@@ -180,6 +183,13 @@ function evaluate(input, methods) {
     },
     consequences: () => snapshot(selected),
     compare: () => snapshot(alternatives),
+    standardScores,
+    // 只移除预测票，保留原身份估计、候选、硬约束和同分次序。
+    withoutSupport: () => {
+      if (!standardScores || actionType !== 'DAY_SPEAK' || voting) return;
+      const rows = evaluateCandidates(view, {}, estimates, ballotTargets);
+      return rankCandidates(rows, view)[0]?.target;
+    },
     supports: (eventIndex, kind, target) => !methods.classify || table.statements.some(s =>
       s.eventIndex === eventIndex && s.actor === s.speaker && s.kind === kind && s.target === target &&
       s.estimate && !s.estimate.withheld && !s.estimate.conflict && !s.estimate.conditional && s.mode === 'uncertain'),
@@ -222,7 +232,7 @@ function evaluate(input, methods) {
         announced: confirmed.announced, tentative: confirmed.tentative } }) },
     alternatives, selected: { actionType, target, ...(isTwelve(view.counts) && { actionData: { ...actionData } }) },
     plan, delivery, change,
-    ...(voting && { ballotMethod: methods.rank === rankCandidates && methods.value === scoreAction ? 'scoreVote' : 'custom' }),
+    ...(voting && { ballotMethod: standardScores ? 'scoreVote' : 'custom' }),
     wolfProbabilities: Object.fromEntries(Object.entries(estimates).map(([s, v]) => [s, v.wolf])),
     roleCertainty: Object.fromEntries(Object.entries(estimates).map(([s, v]) => [s, v.certain])),
   };

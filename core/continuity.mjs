@@ -96,6 +96,9 @@ function publicReason(view, plan, check) {
   if (change.reason === 'another-check' && view.role === 'SEER' && plan.identity === 'SEER' && [from, to].every(seat =>
     plan.reports?.some(r => r.day <= day && r.seat === seat && r.wolf === true))) {
     if (checkedVoteSupport(view, plan, check)) return { text: '两席都是我的查杀，当时按票型选择合票。' };
+    // 合票项未改变排序时仍可能复算出同分取舍，保留投票记录本身能证明的原因。
+    const choice = ballotReason(view, { actor: view.selfSeat, day, round: check.round, target: to });
+    if (choice) return choice;
     return { text: '两席都是我的查杀，具体为什么换人我说不准。', partial: true };
   }
   if (change.reason === 'candidate-removed' && alternatives?.some(a => a.target === to) &&
@@ -170,43 +173,43 @@ function voteRecords(view, evidence, source, election) {
 function explainHistory(view, evidence, request, ref, first, runoff, rows, checks, plan) {
   if (request.ballot === 'sheriff' || request.missing.length || request.missedEventIndices || ref.ambiguous) return;
   const specified = Object.hasOwn(ref, 'target');
-  if (ref.changed) {
-    if (first && runoff && ref.round !== 1) {
-      if (specified && runoff.target !== ref.target) return;
-      if (first.target === runoff.target) return { text: '两轮实投没有变化。' };
-      const text = runoffReason(view, evidence, first, runoff, request);
-      if (text && specified) {
-        const next = ballotReason(view, runoff);
-        return next ? { ...next, text: text + next.text } : { text: text + '具体为什么选这一票，我说不准。' };
-      }
-      if (text) return { text, driver: 'candidate-removed' };
-      return;
+  if (ref.changed && first && runoff && ref.round !== 1) {
+    if (specified && runoff.target !== ref.target) return;
+    if (first.target === runoff.target) return { text: '两轮实投没有变化。' };
+    const text = runoffReason(view, evidence, first, runoff, request);
+    if (text && specified) {
+      const next = ballotReason(view, runoff);
+      return next ? { ...next, text: text + next.text } : { text: text + '具体为什么选这一票，我说不准。' };
     }
-    const check = checks.find(c => c.day === request.day && c.round === (ref.round ?? 1) &&
-      c.from !== c.to && (!specified || c.to === ref.target) && c.voteIndex != null);
-    const reason = check && publicReason(view, plan, check);
-    if (reason) {
-      // 改票说明与答问共用同一项。只有实际保留了这段说明才算解释过失约。
-      const { from, to, day, round, voteIndex } = check;
-      const proof = '先前说投' + from + '号。' + reason.text;
-      request.correction = { day, round, from, to, ...(!reason.partial && { proof }) };
-      if (reason.partial) return { text: proof };
-      if (specified && check.reason === 'candidate-removed') {
-        const next = ballotReason(view, rows.find(b => b.round === round));
-        return next ? { ...next, text: proof + next.text } : { text: proof + '至于为什么选这一票，我说不准。' };
-      }
-      return { text: proof, driver: check.reason, voteIndex };
-    }
+    if (text) return { text, driver: 'candidate-removed' };
     return;
   }
   const asked = rows.filter(b => (!ref.round || b.round === ref.round) &&
     (!specified || b.target === ref.target));
   if (specified && !asked.length) return { text: '你提到的投法和记录不符。' };
   if (asked.length !== 1 || ref.both) return;
-  const why = ballotReason(view, asked[0]);
-  if (!why) return;
-  const prefix = rows.length > 1 ? '说到' + roundName(asked[0].round) + '，' : '';
-  return { ...why, text: prefix + why.text };
+  const [ballot] = asked;
+  const prefix = rows.length > 1 ? '说到' + roundName(ballot.round) + '，' : '';
+  // 先定位被问的实投，再复用与这张票对应的公开解释。仅保留票向时不核销失约。
+  const check = checks.find(c => c.day === ballot.day && c.round === ballot.round &&
+    c.eventIndex === ballot.eventIndex && c.to === ballot.target && c.voteIndex != null);
+  const reason = check && publicReason(view, plan, check);
+  if (!reason) {
+    if (ref.changed) return;
+    const why = ballotReason(view, ballot);
+    return why && { ...why, text: prefix + why.text };
+  }
+  const { from, to, day, round, voteIndex } = check;
+  const proof = '先前说投' + from + '号。' + reason.text;
+  request.correction = { day, round, from, to, ...(!reason.partial && { proof }) };
+  const text = prefix + proof;
+  if (reason.partial) return { text };
+  // 候选缩小只解释放弃原目标。问到新票时还要独立复核选择依据。
+  if (check.reason === 'candidate-removed' && (specified || !ref.changed)) {
+    const next = ballotReason(view, ballot);
+    return next ? { ...next, text: text + next.text } : { text: text + '至于为什么选这一票，我说不准。' };
+  }
+  return { text, driver: reason.driver ?? check.reason, voteIndex };
 }
 
 function historyFor(view, plan, ballots, sheriffBallots, checks, evidence) {

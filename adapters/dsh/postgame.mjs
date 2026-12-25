@@ -453,7 +453,23 @@ function targets(ctx, line, schema, eligible, allowNull = false) {
   return seats;
 }
 
-// 只用平台公开的席位与动作。核对本席上次点名之后的交接链，防止把残缺历史当成已接话。
+// 历史可能只展示一段，各席可见发言次数不能超过名单计数，交接和轮号须连续。
+function consistentRelay(history, players) {
+  const seen = new Map();
+  const total = [...players.values()].reduce((sum, player) => sum + player.used, 0);
+  return history.every((entry, index) => {
+    const actor = entry?.actorSeat;
+    const count = (seen.get(actor) ?? 0) + 1;
+    if (!players.has(actor) || count > players.get(actor).used) return false;
+    seen.set(actor, count);
+    const previous = history[index - 1];
+    if (previous && (previous.nextSpeakerSeat !== actor || previous.actorSeat === actor)) return false;
+    if (entry.turnNo === undefined) return previous?.turnNo === undefined;
+    return Number.isSafeInteger(entry.turnNo) && entry.turnNo > 0 && entry.turnNo <= total &&
+      (!previous || entry.turnNo === previous.turnNo + 1);
+  });
+}
+
 function relayHistory(previous, ctx, round) {
   const histories = markdownSections(previous ?? "").blocks.filter(block => block.language === "json");
   check(histories.length <= 1, "postgame-history");
@@ -465,20 +481,15 @@ function relayHistory(previous, ctx, round) {
     check(last?.nextSpeakerSeat === selfSeat && players.has(last.actorSeat) && last.actorSeat !== selfSeat, "postgame-relay");
   }
   if (!last) return {};
-  const mine = round === 2 ? history.findLastIndex(entry => entry?.actorSeat === selfSeat) : -1;
-  const linked = mine >= 0 && history.slice(mine, -1).every((entry, index) => {
-    const next = history[mine + index + 1];
-    return players.has(entry?.nextSpeakerSeat) && entry.nextSpeakerSeat === next?.actorSeat &&
-      entry.actorSeat !== next.actorSeat && (entry.turnNo === undefined && next.turnNo === undefined ||
-        Number.isSafeInteger(entry.turnNo) && entry.turnNo > 0 && next.turnNo === entry.turnNo + 1);
-  });
-  const prior = linked ? history[mine].nextSpeakerSeat : null;
+  const consistent = consistentRelay(history, players);
+  const mine = round === 2 && consistent ? history.find(entry => entry.actorSeat === selfSeat) : null;
+  const prior = mine?.nextSpeakerSeat ?? null;
   // 本席上次的提名是公开承诺，只有阵营也吻合才据此追问。
-  const blame = linked ? history[mine].blameTargetSeat : null;
+  const blame = mine?.blameTargetSeat;
   const nominated = players.get(blame)?.camp === ctx.me.camp && blame !== selfSeat ? blame : null;
   const { actorSeat } = last;
-  const blamed = last.blameTargetSeat === selfSeat && players.get(actorSeat).camp === ctx.me.camp;
-  const crowned = last.mvpTargetSeat === selfSeat && ctx.me.camp === ctx.audit.winner;
+  const blamed = consistent && last.blameTargetSeat === selfSeat && players.get(actorSeat).camp === ctx.me.camp;
+  const crowned = consistent && last.mvpTargetSeat === selfSeat && ctx.me.camp === ctx.audit.winner;
   return { last: { actorSeat, blamed, crowned }, prior, nominated };
 }
 
@@ -500,7 +511,7 @@ function replyToSender(ctx, last) {
   const { theirs, mine, when } = compareBallots(ctx, actor);
   if (!theirs) return handoff + "。";
   const answer = mine ? `，我投了${label(ctx, mine.target)}` : "";
-  return `${handoff}。${when}，${actor}号投了${label(ctx, theirs.target)}${answer}。`;
+  return [`${handoff}。${when}，${actor}号投了${label(ctx, theirs.target)}${answer}。`, handoff + "。"];
 }
 
 function passMic(ctx, options, { last, prior, nominated }, actionData) {

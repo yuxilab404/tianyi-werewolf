@@ -54,6 +54,54 @@ test('争票推演区分个人预测、公开意向、实投，不能从某一�
   assert.ok(!table.statements.some(s => s.actor === 4 && s.kind === 'withdraw'));
 });
 
+test('争票压力测试逐席复核预测，不继承另一种推演里的未确认定向', () => {
+  const view = position('我的票先搁1号。');
+  view.events.find(e => e.day === 2 && e.seat === 2).text = '我投5号。我的票改给1号。';
+  const { plan } = run(view).audit;
+  assert.equal(plan.outreach.pressure, undefined);
+  assert.notEqual(plan.stance.strength, 'lean');
+});
+
+test('标准估值在去掉预测支持后换人，才能把换人归因于合票', () => {
+  const view = position('过。');
+  view.events = [...view.events.filter(e => e.day === 1), ...[2, 3, 4, 5].map(seat => say(seat, '我投4号。'))];
+  const { action, audit } = createDecider(versions)(view);
+  assert.equal(audit.plan.target, 4);
+  assert.match(action.speech, /拿掉合票/);
+  const control = createDecider({ ...versions, predict: () => ({}) })(view);
+  assert.equal(control.audit.plan.target, 5);
+  assert.deepEqual(control.audit.wolfProbabilities, audit.wolfProbabilities);
+  assert.doesNotMatch(control.action.speech, /拿掉合票/);
+});
+
+test('自定义估值和排序不能套用标准估值的合票归因和一票敏感度', () => {
+  const view = position('过。');
+  for (const e of view.events) if (e.day === 2 && [2, 6].includes(e.seat)) e.text = '我投3号。';
+  const score = ({ target }) => target === 3 ? 100 : target === 5 ? 1 : 0;
+  for (const options of [{ value: score }, { value: row => ({ score: score(row) }) },
+    { rank: rows => rows.toSorted((a, b) => score(b) - score(a)) }]) {
+    const { action, audit } = createDecider({ ...versions, ...options })(view);
+    assert.equal(audit.plan.target, 3);
+    assert.doesNotMatch(action.speech, /拿掉合票|会换一个/);
+    assert.equal(audit.plan.stance.comparison, undefined);
+  }
+});
+
+test('实发的同票比较能回答指定对象的怀疑，不能替代全桌排序', () => {
+  for (const question of ['你为什么怀疑5号？', '你最怀疑谁？']) {
+    const view = position('我的票先搁1号。');
+    view.events.find(e => e.day === 2 && e.seat === 3).text = '1号，5号和2号怎么定？' + question;
+    for (const speech of [24, 72, 210]) {
+      const { audit, action } = run({ ...view, limits: { speech } });
+      const reply = audit.delivery.speech.answers.find(a => a.topic === 'suspicion');
+      const pair = action.speech.includes('两人里我更怀疑5号');
+      const general = action.speech.includes('我更怀疑5号。');
+      if (speech === 72) assert.ok(pair && !general);
+      assert.equal(reply.delivered, general || pair && question.includes('5号'), action.speech);
+    }
+  }
+});
+
 test('引语、否定、条件、往日实投、多目标和改口不能被模型错认驱动争票', () => {
   for (const line of ['我不投1号。', '5号说他投1号。', '如果不解释我就投1号。', '我投1号。我改投2号。',
     '我昨天投了1号。', '我的票不在1号。', '“我投1号。”', '我票给1号或2号。', '我投1号吗？',

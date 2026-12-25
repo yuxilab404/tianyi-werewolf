@@ -2,6 +2,7 @@ import { isEight, isTwelve, seatsFor } from './board.mjs';
 import { chooseAppeal } from './appeal-outcome.mjs';
 import { isExile } from './ballot-scope.mjs';
 import { defenseAppeal } from './defense-appeal.mjs';
+import { comparisonBallots } from './stance-evidence.mjs';
 
 // 发言阶段还没有本席的投票契约。仅在已确认板型与票权后模拟下一次投票。
 function windowFor(view, plan) {
@@ -239,12 +240,13 @@ export function appealFor(view, plan, evidence, sources = {}) {
       return { ...result, pressure, selection, audience, appeal };
     }
   }
+  const priorVotes = review ? comparisonBallots(evidence) : [];
   const candidates = listeners.filter(l => {
     if (l.actor === target || l.state === 'cast' || evidence.announced[l.actor] === target ||
         l.state === 'unknown' && l.unverifiedAt == null && l.first?.target === target) return false;
     if (!review) return true;
     const { day, round, seat } = stance.exile;
-    const prior = evidence.ballots.find(b => isExile(b) && b.actor === l.actor &&
+    const prior = priorVotes.find(b => b.actor === l.actor &&
       b.day === day && b.round === round && b.target === seat);
     if (!prior || l.target === target || sources.prediction?.(l.actor) === target) return false;
     l.sharedBallot = { eventIndex: prior.eventIndex };
