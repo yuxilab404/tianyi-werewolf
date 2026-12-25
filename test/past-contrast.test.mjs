@@ -70,14 +70,20 @@ for (const counts of [standardEight, standardTwelve]) {
     for (const noun of ['报验', '查验结果', '查杀']) {
       const claim = '我验3号是狼。';
       const stop = '我刚才的' + noun + '不算。';
-      const { action } = decide({ ...base, events: [speech(4, claim + stop)] });
+      const { action } = decide({ ...base, events: [speech(4, claim + stop, 3)] });
       assert.doesNotMatch(action.speech, /我是女巫|解药|救了|报我查杀/, noun);
-      const events = [speech(4, claim + '我是预言家。' + stop)];
+      const events = [speech(4, claim + '我是预言家。' + stop, 3)];
       const shown = citationTable(readTable({ ...base, events }));
       assert.equal(shown.claims[4], 'SEER', noun);
       assert.ok(!shown.signals.some(s => s.kind === 'checkWolf'), noun);
       const { audit } = decide({ ...base, events, role: 'SEER', privateInfo: { checks: [] } });
       assert.deepEqual(audit.plan.rivals, [4], noun);
+      for (const target of [3, 5]) {
+        const text = claim + '我刚才给' + target + '号的' + noun + '不算。';
+        const result = decide({ ...base, events: [speech(4, text, 3)] });
+        assert.equal(result.audit.plan.identity, target === 3 ? undefined : 'WITCH', text);
+        assert.equal(result.action.speech.includes('救了6号'), target !== 3);
+      }
     }
     for (const [subject, kind] of [['票向', 'vote'], ['怀疑', 'suspect']]) {
       const events = [speech(4, '我投5号。我怀疑6号。我是平民。我刚才的' + subject + '不算。', 3)];
@@ -113,6 +119,13 @@ for (const counts of [standardEight, standardTwelve]) {
         '8号连着追问我，' + mention, '我同意8号的判断，' + mention,
         mention + '这句话是真的。', mention + '没有其他' + label + '。']) {
         assert.deepEqual(go([speech(4, text, 3)]), [4], text);
+      }
+      for (const text of ['我说的都是真的。', '我刚才说的身份没变。']) {
+        assert.deepEqual(go([speech(4, mention + text, 3)]), [4]);
+        assert.deepEqual(go([speech(4, mention), speech(4, text, 3)]), [4]);
+      }
+      for (const text of ['我刚才说的都是8号的原话。', '刚才这句是别人说的。', '我刚才说的都是转述。']) {
+        assert.equal(go([speech(4, mention + text, 3)]), undefined, text);
       }
       const relay = speech(4, '复述一下8号。' + mention, 3);
       assert.equal(go([relay]), undefined);

@@ -46,7 +46,9 @@ function cancellation(clause, previous) {
   const { body, kind, mention } = clause;
   if (mention?.kind === 'withdraw' && !mention.denied) {
     if (mention.scope === 'previous') return previous;
-    if (topics.has(mention.scope)) return { topic: mention.scope, role: mention.role, kind: mention.report };
+    if (topics.has(mention.scope)) {
+      return { topic: mention.scope, role: mention.role, kind: mention.report, target: mention.target };
+    }
   }
   if (mention?.denied && ['vote', 'check', 'checkWolf', 'checkGood', 'claim', 'suspect', 'trust'].includes(mention.kind)) {
     return { topic: topic(mention.kind), target: mention.target, role: mention.role,

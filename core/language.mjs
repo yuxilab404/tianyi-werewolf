@@ -283,6 +283,16 @@ const speechNoun = /(?:原话|原句|(?<=的)话|发言|说法|意思|报验|查
 const relay = /复述|转述|引用|模仿|模拟/u;
 const quoteCue = text => quotation.test(text) && !/失实|误解|不准确|不成立/u.test(text);
 
+// “我说的”可以作评价对象。只有它本身的说话人明确，且后半句没有新来源，才消掉这一处引述标记。
+function sourceUnclear({ body, actor }) {
+  if (!quoteCue(body)) return false;
+  const cue = quotation.exec(body);
+  const prefix = body.slice(0, cue.index + cue[0].length).replace(/的$/u, '');
+  if (!speechVerb.test(prefix) || speechActor(senderOf(prefix.replace(speechVerb, '')), actor) !== 'self') return true;
+  const rest = body.slice(cue.index + cue[0].length);
+  return quoteCue(rest) || relay.test(rest) || illustration.test(rest);
+}
+
 function attribution(part, speaker, continuation, next, roles) {
   const { text } = part;
   if (part.colon || part.question || /[吗呢吧]$|是否|是不是/u.test(text)) return;
@@ -394,7 +404,7 @@ function citationFrames(parts, roles, speaker) {
 
 // 后置撤回的主语是被收回的主张，和“我觉得……”中的评价者是两种句法成分。
 // 只解析指向本人或前一句的名词短语。省略宾语时交给同席时间线，不能跨席猜测。
-function cancelledSubject(value, roles) {
+function cancelledSubject(value, roles, size) {
   const predicate = /不算(?:数)?了?$/u.exec(value);
   if (!predicate) return;
   const subject = value.slice(0, predicate.index);
@@ -405,6 +415,12 @@ function cancelledSubject(value, roles) {
   const noun = phrase[4].replace(/^自己/u, '');
   // 明示的宾语优先，特别是报验。它也是一种发言，但并不泛指上一句。
   const object = noun.replace(/^的/u, '');
+  // 介词引出的席号是报验、投票等主张的对象。不能把“某人的”当成“我给某人的”。
+  const directed = /^(?:对|给|向)([1-9]\d*)号的(.+)$/u.exec(object);
+  if (directed && isSeatNumber(+directed[1], size)) {
+    const action = namedWithdrawal(directed[2]);
+    if (action && action.scope !== 'claim') return { ...action, target: +directed[1] };
+  }
   const content = object.replace(/^(?:认|报|说|声明|跳|自称)过?的?/u, '');
   const named = namedWithdrawal(object) ?? namedWithdrawal(content);
   if (named) return named;
@@ -442,7 +458,7 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
     }
     if (size === twelveSeats.length) value = value.replace(/^(?:放逐|公投|白天|日间)(?:票|时)?(?=我)/, '');
     // “刚才投”中的“才”是时间词的一部分。仅在举证时消歧，保留原始估计的分句和审计。
-    const cancellation = inspect && cancelledSubject(value, roles);
+    const cancellation = inspect && cancelledSubject(value, roles, size);
     const startsCondition = conditionIntro.test(value) || !!inspect && value.startsWith('我') && conditionIntro.test(value.slice(1))
       || !cancellation && condition.test(inspect ? value.replace(/刚才/g, '刚刚') : value);
     if (startsCondition) scope.reference = Number(value.match(/(?<!\d)([1-9]\d*)(?!\d)/)?.[1]) || scope.reference;
@@ -582,7 +598,7 @@ export function declarationUse(clauses, at) {
     if (!next.personal || next.field !== claim.field || next.kind !== 'unknown') break;
     if (retrospective.exec(next.body)?.[1] && (next.target || denial.test(next.body))) return 'blocked';
     if (next.target || next.mention) break;
-    if (quoteCue(next.body)) return 'blocked';
+    if (sourceUnclear(next)) return 'blocked';
     if (!denial.test(next.body)) continue;
     // 否定夜间信息、技能或意向不等于撤回身份。系词省略宾语才沿用上句主张。
     const verb = attributionVerb.exec(next.body);
