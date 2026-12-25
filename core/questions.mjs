@@ -164,14 +164,23 @@ function comparisonTime(head, tail, view) {
 // 分句只拆出候选谓词。点名在前、理由在中或语境补在句末时，都先按听众与独立子问
 // 划分范围，再把尚未归属的片段交给时间判断。普通陈述不跨越新听众。
 function comparisons(view) {
-  let context = '', last;
+  let context = '', last, previous;
+  const current = new RegExp('现在|今[天日]|' + currentRound.source);
+  const key = seats => seats.toSorted((a, b) => a - b).join(',');
   function close(tail = context) {
-    if (last) last.request.timeRef = comparisonTime(last.head, tail, view);
+    if (last) {
+      const { request, head, changed } = last;
+      const same = previous && key(previous.addressees) === key(request.addressees) &&
+        key(previous.about) === key(request.about);
+      request.timeRef = comparisonTime(head, tail, view) ?? (same && !changed ? previous.timeRef : undefined);
+      previous = request;
+    }
     context = '';
     last = undefined;
   }
   return {
     close,
+    reset() { close(); previous = undefined; },
     add(body) { context += body; },
     bind(request, item, body) {
       // 追问依据、轮次不明或宾语未确定的票型片段，都不能证明已经切换到另一问。
@@ -179,10 +188,15 @@ function comparisons(view) {
       const before = context.slice(0, context.length - body.length);
       // 两个独立问题之间的限定无法唯一归属时，两边都核对，不让后一题清掉前一题的语境。
       close(before);
-      if (item.aspect !== 'comparison') return;
-      const lead = item.lead ?? '';
-      const head = (/^(?:你们?)?(?:现在|今[天日]|本轮|这一?轮)/.test(body) ? '' : before) + lead;
-      last = { request, head };
+      if (item.aspect !== 'comparison') {
+        previous = undefined;
+        return;
+      }
+      // 同一听众重复比较同一对人时继承上一个窗口。时点可以在疑问词前后，
+      // 明示了新窗口时只检查该谓词自己的限定，不沿用提问者先前的陈述。
+      const changed = current.test(body);
+      const head = (changed ? '' : before) + (item.lead ?? '');
+      last = { request, head, changed: changed || current.test(before) };
     },
   };
 }
@@ -444,6 +458,7 @@ function collect(event, eventIndex, size, view, pending, evidence) {
   const actor = event.seat;
   let current, detached = false;
   const separate = isTwelve(view.counts);
+  const scope = comparisons(view);
   for (const { part, offsets, end } of sentences(event.text, size)) {
     // “3号、5号”和“3、5号”中的分隔符与子问之间的逗号不同。
     const list = part.replace(/^((?:后置位|末置位|请问|请|麻烦)?(?:[0-9]+号?[,、])+[0-9]+号?)(?=请|麻烦|你们|明确)/,
@@ -453,7 +468,6 @@ function collect(event, eventIndex, size, view, pending, evidence) {
     const clauses = list.split(/[,:]|、(?!\d)|(?<=投(?:给|了)?\d{1,2}号?)、(?=\d+号?[和与、]\d+号?怎么)/);
     const cues = separate ? ballotCues(clauses) : [];
     let prefix = '', nightStart, votePremise;
-    const scope = comparisons(view);
     for (const [i, clause] of clauses.entries()) {
       const preceding = votePremise;
       votePremise = undefined;
@@ -576,8 +590,11 @@ function collect(event, eventIndex, size, view, pending, evidence) {
       scope.bind(current, item, body);
       if (pending.at(-1) !== current) pending.push(current);
     }
-    scope.close();
-    if (!part.endsWith('?')) current = undefined;
+    if (part.endsWith('?') && current) scope.close();
+    else {
+      scope.reset();
+      current = undefined;
+    }
   }
 }
 

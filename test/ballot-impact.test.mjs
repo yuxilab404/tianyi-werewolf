@@ -18,6 +18,30 @@ function example(counts) {
 
 for (const counts of [standardEight, standardTwelve]) {
   const mode = counts === standardEight ? '八人' : '十二人';
+  test(mode + '相同听众换序追问继承比较时点，明确的新时点、其他听众和比较对象独立', () => {
+    const past = '2号，昨天发言时，你更怀疑4号还是7号';
+    const view = example(counts);
+    for (const sep of ['，', '？']) {
+      for (const suffix of ['为什么更怀疑4号而不是7号？', '7号和4号你更怀疑谁？']) {
+        view.events.at(-1).text = past + sep + suffix;
+        const { audit } = decide(view);
+        assert.deepEqual(audit.plan.questions.map(q => q.timeRef.day), [1, 1]);
+        assert.ok(!audit.delivery.speech.answers.some(a => a.delivered));
+      }
+    }
+    for (const lead of ['先问一句，2号，', '我怀疑4号，2号，', past + '，', past + '？']) {
+      for (const suffix of ['为什么今天更怀疑4号而不是7号？', '你为什么现在更怀疑4号而不是7号？']) {
+        view.events.at(-1).text = lead + suffix;
+        const { audit } = decide(view);
+        assert.equal(audit.delivery.speech.answers.filter(a => a.delivered && a.topic === 'suspicion').length, 1);
+      }
+    }
+    for (const lead of ['4号，昨天你更怀疑1号还是7号？2号，', '2号，昨天你更怀疑1号还是7号？']) {
+      view.events.at(-1).text = lead + '为什么更怀疑4号而不是7号？';
+      const { audit } = decide(view);
+      assert.equal(audit.delivery.speech.answers.filter(a => a.delivered && a.topic === 'suspicion').length, 1);
+    }
+  });
   test(mode + '同一限定在点名前后、谓词前后和并列子问之间移动，历史判断都不借未来票型', () => {
     for (const subject of ['昨天发言时', '首日首投前']) {
       for (const ask of ['更怀疑4号还是7号', '4号和7号你更怀疑谁']) {
