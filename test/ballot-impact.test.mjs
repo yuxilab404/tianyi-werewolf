@@ -21,7 +21,8 @@ for (const counts of [standardEight, standardTwelve]) {
   test(mode + '比较只解释当前立场，不能用投票解释发生在投票前的判断', () => {
     for (const line of ['你昨天发言时更怀疑4号还是7号？', '昨天，4号和7号你更怀疑谁？',
       '你发言时，为什么更怀疑4号而不是7号？', '在首投前，4号和7号你更怀疑谁？',
-      '昨天，对4号和7号怎么判断？', '你当时为什么更怀疑4号而不是7号？']) {
+      '昨天，对4号和7号怎么判断？', '你当时为什么更怀疑4号而不是7号？',
+      '你为什么在昨天发言时，更怀疑4号而不是7号？', '你更怀疑4号还是7号，我问的是昨天发言时？']) {
       const view = example(counts);
       view.events.at(-1).text = '2号，' + line;
       const { audit, action } = decide(view);
@@ -36,6 +37,17 @@ for (const counts of [standardEight, standardTwelve]) {
     const { audit } = decide(view);
     assert.equal(audit.delivery.speech.answers.filter(a => a.delivered && a.topic === 'suspicion').length, 1);
     assert.ok(audit.plan.assessments.some(a => a.impact));
+    for (const preamble of ['先问一句', '昨天我认民', '1号你昨天投了谁', '昨天']) {
+      view.events.at(-1).text = preamble + '，2号，你现在更怀疑4号还是7号？';
+      const { audit } = decide(view);
+      assert.ok(audit.plan.assessments.some(a => a.impact), preamble);
+    }
+    for (const line of ['2号昨天没说话，今天请说明对4号和7号怎么判断？',
+      '2号上轮投给了8号，这轮你更怀疑4号还是7号？']) {
+      view.events.at(-1).text = line;
+      const { audit } = decide(view);
+      assert.ok(audit.plan.assessments.some(a => a.impact), line);
+    }
   });
   test(mode + '比较问题的两名对象可以前置，也可以在怀疑谓词后，答话人和依据分别核对', () => {
     for (const line of ['为什么更怀疑4号而不是7号？', '4号和7号你更怀疑谁？', '你更怀疑7号还是4号？']) {

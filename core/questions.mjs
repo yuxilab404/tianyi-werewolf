@@ -151,14 +151,40 @@ function datesFor(body, day) {
 
 // 只对能确定是当前立场的比较作试算。保留旧日次和无法定位的前置状语，
 // 不能用当天或新一轮的信息解释先前发言。前置宾语已经由 positionRequest 核对句式。
-function comparisonTime(head, view) {
-  const dates = new Set(datesFor(head, view.day));
+function comparisonTime(head, tail, view) {
+  const dates = new Set(datesFor(head + tail, view.day));
   const day = dates.size === 1 ? [...dates][0] : null;
-  const rest = head.replace(voteDate, '').replace(currentRound, '').replace(command, '')
-    .replace(basis, '').replace(assessmentLead, '');
+  const rest = (head + tail).replace(voteDate, '').replace(currentRound, '').replace(command, '')
+    .replace(basis, '').replace(assessmentLead, '').replace(/[呢吗吧]?[。!?;】]?$/, '');
   if ((day === null || day === view.day) && dates.size <= 1 &&
       /^(?:现在|你们?|请|麻烦|更|最|直接|分别|各自|也|再|先)*$/.test(rest)) return;
   return { day: day > 0 && day <= view.day ? day : null, round: null, ambiguous: true };
+}
+
+// 分句只拆出候选谓词。点名在前、理由在中或语境补在句末时，都先按听众与独立子问
+// 划分范围，再把尚未归属的片段交给时间判断。普通陈述不跨越新听众。
+function comparisons(view) {
+  let context = '', last;
+  function close() {
+    if (last && context) last.request.timeRef = comparisonTime(last.head, context, view);
+    context = '';
+    last = undefined;
+  }
+  return {
+    close,
+    add(body) { context += body; },
+    bind(request, item, body) {
+      if (item.topics.every(t => t === 'basis')) return;
+      const before = context.slice(0, context.length - body.length);
+      context = '';
+      last = undefined;
+      if (item.aspect !== 'comparison') return;
+      const lead = item.lead ?? '';
+      const head = (/^(?:你们?)?(?:现在|今[天日]|本轮|这一?轮)/.test(body) ? '' : before) + lead;
+      last = { request, head };
+      request.timeRef = comparisonTime(head, '', view);
+    },
+  };
 }
 
 // 先分离时间和轮次，再从谓语右侧读完整宾语。“首投”既能作轮次，也能独立带宾语。
@@ -337,7 +363,8 @@ function topicsFor(body, request, view, topic, prefix, size, detached, priorVote
     ...(pair && { aspect: 'comparison', lead: body.slice(0, body.indexOf(verb)) }) };
 }
 
-function include(request, { aspect, topics, timeRef, imperative, about, relation, checkDay, checkKind, checkRange }, start, end) {
+function include(request, { aspect, topics, timeRef, imperative, about, relation, checkDay, checkKind, checkRange },
+  start, end, sentenceStart) {
   const prior = request.timeRef;
   // 同一窗口先问投给谁，再指定对象追问理由。对象仍是待核前提，合答时只报一次实投。
   const clarify = prior && timeRef && !Object.hasOwn(prior, 'target') && Object.hasOwn(timeRef, 'target') &&
@@ -357,7 +384,10 @@ function include(request, { aspect, topics, timeRef, imperative, about, relation
     request.checkKind !== checkKind || request.checkRange !== checkRange);
   const changedSubject = newQuestion && ((request.about?.length ?? 0) !== about.length ||
     about.length && (!request.topics.has(topics[0]) || about.some((n, i) => n !== request.about[i])));
-  if (request.topics.size && (changedTopic || changedSubject || changedBallot)) {
+  // 同一句中先问理由再补出比较对象，前面的“为什么”仍属于这道比较题。
+  const completes = aspect === 'comparison' && request.topics.size === 1 && request.topics.has('basis') &&
+    request.span.start >= sentenceStart;
+  if (request.topics.size && !completes && (changedTopic || changedSubject || changedBallot)) {
     const { actor, eventIndex, addressees, prompt } = request;
     request = { actor, eventIndex, addressees, prompt, topics: new Set(), mode: 'direct', span: { start, end }, timeRef };
   } else if (prior && timeRef) {
@@ -422,7 +452,8 @@ function collect(event, eventIndex, size, view, pending, evidence) {
     // “为何投某席、两人怎么定”中的顿号分开两问，普通并列席号仍是一个对象。
     const clauses = list.split(/[,:]|、(?!\d)|(?<=投(?:给|了)?\d{1,2}号?)、(?=\d+号?[和与、]\d+号?怎么)/);
     const cues = separate ? ballotCues(clauses) : [];
-    let prefix = '', context = '', nightStart, votePremise;
+    let prefix = '', nightStart, votePremise;
+    const scope = comparisons(view);
     for (const [i, clause] of clauses.entries()) {
       const preceding = votePremise;
       votePremise = undefined;
@@ -447,7 +478,9 @@ function collect(event, eventIndex, size, view, pending, evidence) {
         break;
       }
       if (address) {
-        if (current || nightStart != null) prefix = context = '';
+        scope.close();
+        if (current || nightStart != null) prefix = '';
+        if (prefix) scope.add(prefix);
         nightStart = undefined;
         current = undefined;
         if (!address.seats.length) continue;
@@ -457,6 +490,7 @@ function collect(event, eventIndex, size, view, pending, evidence) {
       }
       const body = address?.body ?? clause;
       if (!body || lead.test(body)) continue;
+      if (current) scope.add(body);
       const priorVote = address || detached ? undefined :
         preceding ?? (current?.topics.has('history') ? current.timeRef : undefined);
       const topic = cues[i] ?? (separate && prefix ? ballotTopic(prefix) : undefined);
@@ -467,7 +501,6 @@ function collect(event, eventIndex, size, view, pending, evidence) {
       if (!current) {
         if (future.test(body) && !predicate.test(body)) break;
         if ((topic || votePrefix.test(body)) && !query.test(body)) prefix += body;
-        else if (!query.test(body)) context += body;
         continue;
       }
       if (decline.test(body) && predicate.test(body)) {
@@ -524,14 +557,10 @@ function collect(event, eventIndex, size, view, pending, evidence) {
           // 陈述首投后再问改投，前句只提供日次，不能连同轮次和目标一起套入后句。
           const when = voteTime(prefix + body, view, false, topic);
           if (when && when !== 'plan') votePremise = when;
-          context += prefix + body;
           prefix = '';
         } else if (topic && !query.test(body)) prefix += body;
-        else if (!query.test(body)) context += body;
         continue;
       }
-      if (item.aspect === 'comparison') item.timeRef = comparisonTime(context + prefix + (item.lead ?? ''), view);
-      context = '';
       const from = item.checkDay && nightStart != null ? nightStart : start;
       if (detached) {
         if (item.topics.every(t => t === 'basis')) continue;
@@ -542,9 +571,11 @@ function collect(event, eventIndex, size, view, pending, evidence) {
       prefix = '';
       nightStart = undefined;
       current = include(current, item, from, item.extendsToNext ?
-        offsets[offset + next.length] ?? end : stop);
+        offsets[offset + next.length] ?? end : stop, offsets[0]);
+      scope.bind(current, item, body);
       if (pending.at(-1) !== current) pending.push(current);
     }
+    scope.close();
     if (!part.endsWith('?')) current = undefined;
   }
 }
