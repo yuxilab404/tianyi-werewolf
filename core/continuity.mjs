@@ -219,6 +219,7 @@ function historyFor(view, plan, ballots, sheriffBallots, checks, evidence) {
     if (!q.topics.includes('history') || !isSeatNumber(q.actor, boardSize(view.counts)) ||
         q.actor === view.selfSeat || q.addressees && !q.addressees.includes(view.selfSeat)) continue;
     const ref = q.timeRef ?? {};
+    if (ref.unresolved) continue;
     const topic = historyTopic(view, evidence, ref);
     if (topic === 'unknown') {
       const text = '请说明要核对警长竞选票还是放逐票。';

@@ -1,6 +1,7 @@
 import { isWolf, isTwelve } from './board.mjs';
 import { wolfStatus } from './commitments.mjs';
-import { comparisonBallots } from './stance-evidence.mjs';
+import { ballotRemainder, comparisonBallots } from './stance-evidence.mjs';
+import { currentOpinion } from './questions.mjs';
 
 // 一张票在这里只是一条估计线索。试算绝不改写票型、出局结果或本轮行动。
 // 同轮投给同一人的票一起移除，避免把几张等价的票中恰好排第一张说成关键票。
@@ -16,9 +17,12 @@ export function ballotImpact(view, table, estimates, recompute) {
   }
   const cache = new Map();
   return (target, other) => {
-    if (target === other || ![target, other].every(seat => view.alive.includes(seat) &&
+    const others = Array.isArray(other) ? other : [other];
+    const seats = [target, ...others];
+    if (!others.length || new Set(seats).size !== seats.length || !seats.every(seat => view.alive.includes(seat) &&
         seat !== view.selfSeat && wolfStatus(estimates[seat]) === null)) return;
-    const gap = values => values[target].wolf - values[other].wolf;
+    // 解释全桌首嫌时，去掉票型线索前后最接近的人可能不同，也可能有多人并列。
+    const gap = values => values[target].wolf - Math.max(...others.map(seat => values[seat].wolf));
     const before = gap(estimates);
     if (!(before > 0)) return;
     let best;
@@ -38,6 +42,50 @@ export function ballotImpact(view, table, estimates, recompute) {
     }
     return best;
   };
+}
+
+// 主动说明本轮的首嫌。收件人、问题覆盖和行动强度仍由原先的授权分别确定。
+export function currentArgument(plan, sources, evidence) {
+  const { stance, target, questions, assessments } = plan;
+  if (!target || stance?.suspicion !== target || stance.topicSeat !== target ||
+      plan.defense || plan.committed || plan.checkedWolf || plan.contrary || plan.rivals?.length ||
+      assessments?.some(item => item.shared || item.field === '判断依据' || item.suspicion === target) ||
+      questions.some(q => q.topics.includes('suspicion') && !currentOpinion(q)) ||
+      stance.drivers.some(d => ['conflict', 'contested-report'].includes(d)) || !sources.ballotImpact) return;
+  const opinion = '我现在更怀疑' + target + '号。';
+  // 明确提问时由回应计划单独批准判断。比较题与历史问题各自绑定当时的依据。
+  const asked = questions.some(q => q.topics.includes('suspicion') &&
+    (!q.about || q.about.length === 1 && q.about[0] === target));
+  const others = stance.suspicionSeats.filter(seat => seat !== target);
+  const trial = sources.ballotImpact(target, others);
+  if (trial) {
+    const { rows, before, after } = trial;
+    const { day, round } = rows[0];
+    const actors = rows.map(b => b.actor + '号').join('、');
+    const fact = '第' + day + '天' + (round === 1 ? '首投' : '复投') + actors +
+      (rows.length === 1 ? '投了' : '都投了') + target + '号';
+    const change = after > 1e-12 ? target + '号仍排第一，但和第二位的差距会缩小' :
+      after < -1e-12 ? target + '号就排不到第一' : '我就分不出唯一的首嫌';
+    const reason = '不计' + (rows.length === 1 ? '这票' : '这几票') + '，' + change + '。';
+    const eventIndices = rows.map(r => r.eventIndex);
+    // 改票、同票争取和跟进仍依赖原来的表态或实投。长短版必须保留这些前提。
+    const action = stance.basis && stance.drivers.some(d => ['ballot', 'position', 'pressure', 'switch',
+      'early-pressure', 'accused', 'vote-against-report', 'rival'].includes(d));
+    const overlap = action && stance.drivers.includes('ballot') &&
+      eventIndices.some(ref => stance.evidenceRefs.includes(ref));
+    // 试算已单独交代判断依据，补充原票时采用短版，给回应和争票保留篇幅。
+    const { refs, lines } = overlap ? ballotRemainder(stance, evidence, eventIndices, plan.self) :
+      { refs: stance.evidenceRefs, lines: action ? [stance.basis[1] ?? stance.basis[0]] : [''] };
+    return { suspicion: target, fact, eventIndices, ...(action && { basisRefs: refs }),
+      impact: { target, others, day, round, before, after, omitted: eventIndices },
+      text: lines.map(line => fact + '。' + (asked ? '' : opinion) + reason + line) };
+  }
+  // 只陈述可核对的行为和当前看法。没有试算支持时，不把陈述说成导致排序变化的原因。
+  if (asked || !stance.evidenceRefs.length || !stance.basis?.length ||
+      !stance.drivers.some(d => ['switch', 'vote-against-report', 'early-pressure',
+        'accused', 'position', 'pressure', 'ballot'].includes(d))) return;
+  return { suspicion: target, eventIndices: stance.evidenceRefs,
+    text: stance.basis.slice(0, 2).map(line => opinion + line) };
 }
 
 // 计算相对怀疑的方向，不从未获准的判断推导新的发言对象。

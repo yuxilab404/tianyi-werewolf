@@ -7,6 +7,12 @@ export function ballotTopic(text) {
   if (exile.test(text)) return 'exile';
 }
 
+// 提及竞选不等于在问竞选票。跨分句只传递独立的票种短语，不能把完整叙述当作状语。
+const qualifier = new RegExp('^(?:警长)?(?:' + election.source + '|' + exile.source + ')(?:长|警长)?(?:票|时)?$', 'u');
+export function ballotQualifier(text) {
+  return qualifier.test(text);
+}
+
 // 只读明示票种，只有末尾单独的票种说明可以回指前面的投法。
 // “我投甲，警徽票，我投乙”中间的标记只管乙，“我投甲，说的是警徽票”则回指甲。
 export function ballotCues(clauses) {

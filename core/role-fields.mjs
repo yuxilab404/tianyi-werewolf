@@ -1,3 +1,5 @@
+import { currentOpinion } from './questions.mjs';
+
 // 这里只把规划器批准的角色信息转成完整长短句，不读原始任务或整份本席视图。
 const names = { SEER: '预言家', WITCH: '女巫', VILLAGER: '平民', HUNTER: '猎人', GUARD: '守卫' };
 
@@ -145,7 +147,7 @@ export function addressAnswer(plan, fields, required, limit) {
   const matches = (q, seat) => !q.about || q.about.length === 1 && q.about[0] === seat;
   const byCheck = q => plan.livingHit && matches(q, plan.livingHit);
   const reportsHit = (_, i) => checkOptions[i].included.some(c => c.seat === plan.livingHit && c.wolf);
-  const doubts = asks('suspicion');
+  const doubts = asks('suspicion').filter(currentOpinion);
   reply('suspicion', '查验结果', null, doubts.filter(byCheck), reportsHit);
   const assessments = plan.assessments ?? [];
   const comparison = assessments.find(a => a.field === '判断依据' && a.suspicion === plan.target && a.suspicion);
@@ -215,7 +217,7 @@ export function addressAnswer(plan, fields, required, limit) {
     // 泛问计划可解释当前倾向。指定投法只有在本轮确实表达该倾向或承诺时才有对应理由。
     if (q.topics.includes('plan') && !plans.includes(q)) continue;
     const doubt = q.topics.includes('suspicion');
-    if (doubt && !byCheck(q) && !opinions.includes(q)) continue;
+    if (doubt && (!doubts.includes(q) || !byCheck(q) && !opinions.includes(q))) continue;
     const field = doubt && byCheck(q) ? '查验结果' : reason;
     // 只有问题里明确绑定了当前计划或怀疑对象，才能用本轮依据作答。
     // 单独的“为什么”可能追问的是历史行动或另一条主张。

@@ -2,6 +2,7 @@ import { isExile } from './ballot-scope.mjs';
 import { comparisonBallots } from './stance-evidence.mjs';
 import { claimPosition } from './claim-position.mjs';
 import { contrastAnswer } from './ballot-impact.mjs';
+import { currentOpinion } from './questions.mjs';
 
 // 评价的对象可能和本轮行动目标不同。这里只读经公开引用核验的记录，不读身份估计或技能。
 const isCheck = s => s.kind === 'checkWolf' || s.kind === 'checkGood';
@@ -191,7 +192,7 @@ export function assessmentsFor(plan, evidence, view, sources) {
     (s.kind !== 'vote' || evidence.announced[s.actor] === s.target));
   const groups = new Map();
   for (const q of requested) {
-    if (q.aspect === 'comparison' && q.timeRef?.ambiguous) continue;
+    if (!currentOpinion(q) && (q.aspect === 'comparison' || q.topics.includes('suspicion'))) continue;
     const subject = q.about?.[0];
     if (subject === plan.self) continue;
     const proof = q.aspect ? positionAnswer(q, plan, evidence, signals, view, sources) :
