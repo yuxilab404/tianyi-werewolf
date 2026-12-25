@@ -351,6 +351,31 @@ function scopeTrial(phrase, board = twelve) {
   return { ballots: ballots.toSorted((a, b) => a - b), doubt: sent.some(a => a.topic === 'suspicion') };
 }
 
+test('判断和被追问的成因分开取人、取日次，查验不能证明对方猜的因果', () => {
+  for (const board of [eight, twelve]) {
+    for (const reason of ['昨天的投票', '第一晚的查验', '第一天3号的发言', '7号昨天投了4号']) {
+      for (const join of ['', '，', '？']) {
+        const line = '你现在怀疑5号' + join + '是因为' + reason + '吗？';
+        const view = board();
+        view.role = 'SEER';
+        view.privateInfo.checks = [{ day: 2, seat: 5, wolf: true }];
+        const { audit } = decide(prompted(view, line));
+        const [q] = audit.plan.questions;
+        assert.deepEqual(q?.about, [5], line);
+        assert.deepEqual(q.topics, ['suspicion', 'basis'], line);
+        assert.equal(audit.plan.questions.length, 1, line);
+        assert.deepEqual(audit.delivery.speech.answers.filter(a => a.delivered).map(a => a.topic),
+          ['suspicion'], line);
+      }
+    }
+    assert.ok(!scopeTrial('你昨天怀疑5号是因为今天的投票吗？', board).doubt);
+    assert.ok(!scopeTrial('昨天你最怀疑谁？是因为今天的发言吗？', board).doubt);
+    assert.ok(!scopeTrial('你昨天怀疑5号是因为昨天的票吗？', board).doubt);
+    assert.ok(scopeTrial('你现在是因为昨天的投票才怀疑5号吗？', board).doubt);
+    assert.ok(!scopeTrial('你昨天是因为今天的发言才怀疑5号吗？', board).doubt);
+  }
+});
+
 test('票种阶段修饰的是投票，未给日次时仍按该票种核对', () => {
   for (const title of ['警长选举', '选警长', '竞选警长', '警长竞选']) {
     for (const moment of ['那次', '那会儿', '阶段', '的时候']) {

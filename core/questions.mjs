@@ -414,13 +414,32 @@ function asksListener(body, verb, request) {
     /验(?:了|过|的是)?(?:谁|哪|几号)/.test(body) || checkedSeat.test(body);
 }
 
+// 一个因果问包含待确认的判断和对方提出的解释。先取主句，再分配日期、动作和宾语。
+// 插入的原因从连接词到结果标记之间。缺乏边界时保留原句，不推断原因的范围。
+const causeLink = /(?:是不是|是否|是)?(?:因为|由于)/;
+function opinionClause(body, next, request) {
+  const link = causeLink.exec(body);
+  if (!link) {
+    const continuation = causeLink.exec(next);
+    if (continuation?.index === 0 && query.test(next) && suspicion.test(body)) return { claim: body };
+    return;
+  }
+  if (!query.test(body)) return;
+  const before = body.slice(0, link.index);
+  const after = body.slice(link.index + link[0].length);
+  if (suspicion.test(before)) return { claim: before };
+  const result = /(?:才|所以|因此)(.+)$/.exec(after);
+  if (result && suspicion.test(result[1])) return { claim: before + result[1] };
+  if (!before && request.topics.has('suspicion')) return { follow: true };
+}
+
 // 同一个问题中的子问继承听众，切换人称、条件、引述时停止继承。
-function topicsFor(body, request, view, topic, prefix, size, detached, priorVote) {
+function topicsFor(body, request, view, topic, prefix, size, detached, priorVote, causal) {
   if (/^(?:不用|不必|别|不要|无需|你们?不用)/.test(body)) return;
   const verb = body.match(predicate)?.[0] ?? '';
   if (!asksListener(body, verb, request)) return;
   const imperative = command.test(body);
-  if (!query.test(body) && !imperative && !request.prompt && !(request.topics.size && basis.test(body))) return;
+  if (!causal && !query.test(body) && !imperative && !request.prompt && !(request.topics.size && basis.test(body))) return;
   const topics = [];
   let timeRef;
   let about = [];
@@ -607,8 +626,16 @@ function collect(event, eventIndex, size, view, pending, evidence) {
           span: { start, end: stop } };
         detached = false;
       }
-      const body = address?.body ?? clause;
-      if (!body || lead.test(body)) continue;
+      const raw = address?.body ?? clause;
+      if (!raw || lead.test(raw)) continue;
+      const causal = current && !detached && opinionClause(raw, next, current);
+      if (causal?.follow) {
+        current.proposedCause = true;
+        current.topics.add('basis');
+        current.span.end = stop;
+        continue;
+      }
+      const body = causal?.claim ?? raw;
       const topic = cues[i] ?? (separate && prefix ? ballotTopic(prefix) : undefined);
       const qualifier = votePrefix(body) || topic && !query.test(body) && topicPrefix(body);
       scope.add(body, qualifier);
@@ -647,7 +674,7 @@ function collect(event, eventIndex, size, view, pending, evidence) {
       const item = past ?? positionRequest(body, current, size) ??
         (explicitPlan ? { topics: ['plan'], about: [], imperative: true } :
           assessment ? assessmentFor(body, current, size) :
-            topicsFor(body, current, view, topic, prefix, size, detached, priorVote));
+            topicsFor(body, current, view, topic, prefix, size, detached, priorVote, causal));
       // 逗号后并列另一席或报验时，不能只截取首个对象。明确改问另一位听众时重新解析。
       const following = clauses[i + 2] ?? '';
       const nextAddress = /^\d+号$/.test(next) && (/^(?:请|你|麻烦)/.test(following) ||
@@ -699,6 +726,10 @@ function collect(event, eventIndex, size, view, pending, evidence) {
       if (item.extendsToNext) boundThrough = i + 1;
       current = include(current, item, from, item.extendsToNext ?
         offsets[offset + next.length] ?? end : stop, offsets[0]);
+      if (causal && item.topics.includes('suspicion')) {
+        current.proposedCause = true;
+        current.topics.add('basis');
+      }
       bind?.(current);
       if (pending.at(-1) !== current) pending.push(current);
     }
@@ -734,6 +765,7 @@ function question(request, view, evidence) {
     ...(request.checkDay && { checkDay: request.checkDay }),
     ...(request.checkKind && { checkKind: request.checkKind }),
     ...(request.checkRange && { checkRange: request.checkRange }),
+    ...(request.proposedCause && { proposedCause: true }),
     ...(request.aspect && { aspect: request.aspect }),
     ...(request.relation && { relation: request.relation }), ...(ballot && { ballot }), priority };
 }

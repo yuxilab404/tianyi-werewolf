@@ -101,6 +101,8 @@ export function addressAnswer(plan, fields, required, limit) {
   const recipients = new Map();
   // 先在获准的原版上按题号核对语义。加称呼只复制变体，不增加获准内容。
   const note = (q, topic, field, covers = () => true) => {
+    // 查验或排序只能回答判断本身，不能证明提问者假设的因果关系。
+    if (topic === 'basis' && q.proposedCause) return;
     const withheld = topic === 'checks' && !plan.report || topic === 'identity' && !plan.identity;
     const variants = options(fields[field]).flatMap((_, i) => covers(i) ? [i] : []);
     answers.push({ id: q.id, actor: q.actor, topic, field, variants, ...(withheld && { withheld: true }) });
