@@ -66,6 +66,7 @@ export function citationTable(table, counts = table.counts) {
   const cast = new Set();
   const reports = new Map();
   const previous = new Map();
+  const pendingClaim = new Map();
   const size = boardSize(counts);
   for (const [i, event] of table.events.entries()) {
     // 实投封存当时的承诺，之后的改口不能改写历史。
@@ -80,21 +81,24 @@ export function citationTable(table, counts = table.counts) {
     if (clauses.some(c => c.kind === 'claim')) raw.set(index, declarationAnchors(event, size));
     for (const [at, clause] of clauses.entries()) {
       const recent = previous.get(actor);
+      previous.delete(actor);
       // 归属存疑只能收紧引用。仍核对原先生效的否认和冲突，避免挡住撤回后又允许公开旧查杀。
       const review = reviewClause(clause, recent);
       if (!review) continue;
-      // 回指的是上一条可辨认的主张。停顿、排版分句与他人的插话不改变它。
-      // 新主张替换旧焦点，明确收回后不能再用同一个对象解释下一次省略。
+      // “这句”只回看紧邻分句，和票向复核共用同一语义。另记尚未转移话题的身份，
+      // 仅用于本人评价存疑时收紧披露，不能拿它替换撤回动作的宾语。
       if (review.subject) previous.set(actor, review.subject);
+      if (review.subject?.topic === 'claim') pendingClaim.set(actor, review.subject);
+      else if (review.subject || review.change) pendingClaim.delete(actor);
       // 规则层已经处理明确的身份撤销；只同步报验比对范围，退选不撤身份。
       if (clause.scope === 'claim' && clause.mode === 'direct' ||
           clause.kind === 'claim' && clause.mode === 'denied' && clause.role === 'SEER') checks.clear();
       const { kind, target, denied } = clause.mention ?? clause;
       let { change } = review;
-      // 先由动作语法识别明确谈及的主张。仅在宾语未解时，才用上句限制身份引用；
-      // 这种限制不改写原始表态，也不能替代对报验、票向等其他主张的撤回。
-      if (!change && clause.comment === 'uncertain' && recent?.topic === 'claim') change = recent;
-      if (change && !review.subject) previous.delete(actor);
+      if (!change && clause.comment === 'uncertain') {
+        change = pendingClaim.get(actor);
+        pendingClaim.delete(actor);
+      }
       // 对照本人的全部报验，含未被批准引用的另一种说法。否认先切断旧报验，
       // 再次明确报验时可恢复；同段内相反的结果不能单靠最后一句定案。
       if (check(kind) && !denied && (clause.mode === 'direct' || clause.mention)) {

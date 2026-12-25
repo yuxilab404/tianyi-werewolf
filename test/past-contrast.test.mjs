@@ -106,6 +106,19 @@ for (const counts of [standardEight, standardTwelve]) {
         assert.equal(result.action.speech.includes('救了6号'), target !== 3);
       }
     }
+    // 前句只有话题，没有独立断言。此时不能拿跨分句保留的另一条主张解释“这句”。
+    for (const other of ['我投5号。', '我怀疑5号。', '我是猎人。']) {
+      const text = '我验3号是狼。' + other + '我刚才给3号的查杀，这句作废。';
+      for (const events of [[speech(4, text, 3)], [speech(4, '我验3号是狼。' + other, 2),
+        speech(4, '我刚才给3号的查杀，这句作废。', 3)]]) {
+        const shown = citationTable(readTable({ ...base, events }));
+        assert.ok(!shown.signals.some(s => s.kind === 'checkWolf'), text);
+        assert.doesNotMatch(decide({ ...base, events }).action.speech, /我是女巫|解药|救了|报我查杀/, text);
+      }
+      const retained = '我验3号是狼。' + other + '这句作废。';
+      const direct = citationTable(readTable({ ...base, events: [speech(4, retained, 3)] }));
+      assert.ok(direct.signals.some(s => s.kind === 'checkWolf'), retained);
+    }
     for (const [subject, kind] of [['票向', 'vote'], ['怀疑', 'suspect']]) {
       const events = [speech(4, '我投5号。我怀疑6号。我是平民。我刚才的' + subject + '不算。', 3)];
       const evidence = readTable({ ...base, events });
