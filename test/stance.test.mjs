@@ -43,13 +43,26 @@ test('可区分但无公开指控依据时只给关注、具体缺口和改判�
   assert.equal(result.strength, 'attention');
   assert.equal(result.topicSeat, 4);
   assert.equal(result.pledge, null);
-  assert.match(result.basis[0], /另有1人自报身份.*单独指向4号/);
+  assert.match(result.basis[0], /7号.*自述.*单独指向4号/);
   assert.deepEqual(result.evidenceRefs, [0]);
   assert.match(result.condition[0], /若4号.*投票.*重新考虑/);
   assert.doesNotMatch(text(result), /8号|我投|查杀|金水|估值|概率|0\.5/);
   const wolf = assessStance({ ...view, role: 'WOLF' }, plan, evidence, ahead);
   assert.equal(wolf.strength, 'none');
   assert.doesNotMatch(text(wolf), /号|同伴|刀|神职/);
+});
+
+test('可引用集合只说明核实到哪些席位，不能靠它断言自报身份的人数', () => {
+  const evidence = table(talk(7, '我是平民。'), talk(6, '我是猎人。'), talk(7, '我还是平民。'));
+  for (const partial of [
+    { ...evidence, claims: { 7: 'VILLAGER' } },
+    { ...evidence, statements: evidence.statements.filter(s => s.actor === 7) },
+  ]) {
+    const stance = assessStance(view, plan, partial, ahead);
+    assert.match(stance.basis[0], /7号.*自述/);
+    assert.doesNotMatch(text(stance), /另有|人自报|6号|只有/);
+    assert.equal(stance.evidenceRefs.length, 1);
+  }
 });
 
 test('回查同一轮已生效的定票和实投，保留原始下标、轮次和弃票', () => {

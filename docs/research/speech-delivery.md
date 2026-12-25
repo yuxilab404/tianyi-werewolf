@@ -105,3 +105,11 @@ Windows、Node 24.9.0 的一次交错测量，每档预热 5 轮，实测 2,080 
 | 只答一半与完整答复 | [实发核对](../../test/answered-content.test.mjs)轮换问话人、两种板型和发言上限。分别核对点名对象、判断、票向和原因，不能用剩下的一个栏目覆盖全部问题。 |
 
 执行 `node --test test/ballot-impact.test.mjs test/past-contrast.test.mjs test/claim-position.test.mjs test/answered-content.test.mjs` 可复查这些场景。比较试算的适用范围、最低解释精度和短稿取舍见 [ADR-0032](../adr/0032-answer-coverage.md)。
+
+### 自述如何影响实投
+
+合成场景把合法候选限定为 4 号和 5 号。如果两人的区别只在于 4 号自称平民，本席投完票后，保持原有的报验、立场、票型预测与候选不变，去掉这项自述再算一次。两人重新打平时，可以说这项自述影响了取舍。若另一项独立线索仍能分出高下，就不能用这项自述解释原来的先后。
+
+同一人多次确认同一身份，按当前声明首次生效的发言核对。撤回后重报则从重报时算起。旧发言被改写、撤掉声明会使其他身份重新生效、或者没有原轮试算时，只保留可核实的说明。对方问的是过去的投法，今天的新材料只可用于今天的判断。
+
+执行 `node --test test/past-contrast.test.mjs test/stance.test.mjs test/speech-delivery.test.mjs`，同时检查两项容易影响听众的错误。已识别的自述者只按席列出，不能推算全场人数。被质疑时，只有本席旧发言和实投确实存在，才请人核对两者是否一致。

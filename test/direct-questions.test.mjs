@@ -87,7 +87,7 @@ for (const counts of [standardEight, standardTwelve]) {
       }
     }
     const missing = decide(view([vote(5, 4), vote(7, 4, 1, 2), events[4]], counts));
-    assert.match(missing.action.speech, /缺少同轮票型/);
+    assert.match(missing.action.speech, /缺少同轮放逐票/);
     assert.doesNotMatch(missing.action.speech, /都投了/);
   });
 

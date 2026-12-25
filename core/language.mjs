@@ -460,6 +460,7 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
         ...(part.disavowed && !conditional && !reported && !part.question && !denial.test(body) &&
           (actor === speaker || actor == null) && { mention: { kind, target, role, denied: true } }),
         body, ballot: part.ballot, actor, kind, mode, target, tentative, role, scope: subject,
+        ...(kind === 'claim' && { standalone: !before || !!before.end || !!before.fieldBoundary }),
         start: part.start, end: part.endOffset, field,
         personal: personal && !part.framed, dependent: !!dependent,
         ...(personal && part.framed && { revokeOnly: true }),
@@ -498,6 +499,17 @@ export function citationClauses(event, size) {
     clauses.push(c);
   });
   return clauses;
+}
+
+// 为投票归因检查自述的语境。要求独立起句或显式栏目，后续未解的本人同身份说法
+// 可能改写前提。这里只能阻止归因，不能新增声明或修改估计。
+export function clearDeclaration(speeches, size, role) {
+  const words = [...guardRoles].filter(([, r]) => r === role).map(([word]) => word);
+  const [first, ...rest] = speeches.map(e => citationClauses(e, size));
+  const i = first.findIndex(c => c.personal && c.kind === 'claim' && c.role === role && c.mode === 'direct');
+  if (i < 0 || !first[i].standalone) return false;
+  return ![...first.slice(i + 1), ...rest.flat()].some(c => c.personal && c.kind === 'unknown' &&
+    words.some(word => c.body.includes(word)));
 }
 
 // 以票作主语、席号作唯一宾语，区分原方向、改向和否定。否定改向不能反推本人投谁。

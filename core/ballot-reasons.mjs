@@ -1,6 +1,7 @@
 import { boardSize, isSeatKey, isSeatNumber, isTwelve, isWolf } from './board.mjs';
 import { rankCandidates, scoreAction, strategy, twelveStrategyVersion } from './candidates.mjs';
 import { pastContrast } from './past-contrast.mjs';
+import { verifyClaimImpact } from './claim-impact.mjs';
 
 const voteType = target => target === null ? 'DAY_VOTE_ABSTAIN' : 'DAY_VOTE';
 
@@ -94,7 +95,7 @@ function replay(view, ballot) {
     const { score } = scoreAction(a, context, votes, estimates, effects);
     return { target: a.target, actionType: a.actionType, score: rounded(score) };
   }))[0].target;
-  return { voteIndex, audit, without };
+  return { voteIndex, audit, without, context };
 }
 
 // 只有两席查杀均获准公开，且去掉合票项确会改回原目标，才可用合票解释换人。
@@ -152,7 +153,15 @@ export function ballotReason(view, ballot) {
     const close = rounded(winner.own - runner.own) < strategy.support;
     const contrast = pastContrast(view, ballot, audit);
     const pair = `${target}号比${runner.target}号`;
-    if (contrast) return explain('estimate', '当时' + contrast + (close
+    if (contrast?.source) {
+      const effect = verifyClaimImpact(result.context, audit, ballot, contrast.source);
+      if (effect) {
+        const decision = `当时${contrast.fact}，我才把${target}号排在${runner.target}号前。`;
+        const otherwise = effect === 'tie' ? '不算这点我分不出。' : `不算这点我更怀疑${runner.target}号。`;
+        return explain('claim', decision + otherwise + (close ? '依据偏弱。' : ''));
+      }
+    }
+    if (contrast) return explain('estimate', '当时' + contrast.fact + '，只作参考。' + (close
       ? `我看${pair}狼面稍高，依据偏弱。`
       : `我估计${pair}狼面更高，算上票型仍排第一。`));
     return explain('estimate', close

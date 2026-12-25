@@ -56,7 +56,7 @@ function claimLogLik(role, item) {
 
 // claims 是当前身份的唯一来源。沿时间线找该身份最近一次生效的起点，
 // 重复宣称、同一段的两种识别结果不占新名额。退水后重新声明重新排位。
-function activeClaims({ statements, claims }) {
+export function activeDeclarations(statements) {
   const active = new Map();
   const explicit = new Set();
   for (const s of statements) {
@@ -79,6 +79,11 @@ function activeClaims({ statements, claims }) {
       active.set(actor, { seat: actor, claimed: role, day: s.day, eventIndex });
     }
   }
+  return active;
+}
+
+function activeClaims({ statements, claims }) {
+  const active = activeDeclarations(statements);
   for (const [actor, item] of active) if (item.claimed !== claims[actor]) active.delete(actor);
   return [...active.values()].sort((a, b) => a.eventIndex - b.eventIndex);
 }

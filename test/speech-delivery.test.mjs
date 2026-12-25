@@ -86,6 +86,25 @@ test('多人明确施压时合并相同质疑，仍回应独立点名的提问',
   assert.deepEqual(audit.plan.challenges.map(s => s.eventIndex), [1, 0, 2]);
 });
 
+test('请人复核前后的发言与票型须有本席在当时可见的对应记录', () => {
+  const vote = { day: 1, round: 1, type: 'vote', seat: 3, target: 5 };
+  const statement = say(3, '我看5号。');
+  const issue = { ...say(8, '我投3号。'), day: 2 };
+  const run = events => decide({ ...day, day: 2, events: [...events, issue] });
+  for (const events of [[], [say(2, '我投3号。')], [{ ...statement, hidden: true }],
+    [{ ...statement, day: 3 }], [{ ...statement, text: '' }], [{ ...vote, sheriff: true }]]) {
+    const { action, audit } = run(events);
+    assert.match(action.speech, /8号说要投我/);
+    assert.doesNotMatch(action.speech, /前后表态|我的发言和票型/);
+    assert.equal(audit.plan.rebuttal, undefined);
+  }
+  assert.match(run([statement]).action.speech, /前后表态/);
+  assert.match(run([vote]).action.speech, /我投过的票/);
+  const both = run([statement, vote]);
+  assert.match(both.action.speech, /我的发言和票型/);
+  assert.deepEqual(both.audit.plan.rebuttal, { speech: 0, ballot: 1 });
+});
+
 test('一问多项按实际入选的句式分别核对，短句没答的事项保留原因', () => {
   const events = [say(2, '3号，请说最怀疑谁，为什么？你准备投谁？')];
   const short = decide({ ...day, events, limits: { speech: 3 } });

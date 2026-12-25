@@ -86,10 +86,15 @@ function position(view, evidence, actor, name, against) {
       `若${name(actor)}能给出依据，我会重看。`] };
 }
 
+// 逐席复核当前可引的自述，不把识别到的子集当成全场人数。
+export function statedRoles(evidence, actors) {
+  return actors.map(actor => evidence.statements?.findLast(s => s.actor === actor && s.speaker === actor &&
+    s.kind === 'claim' && !s.estimate && s.mode === 'direct' && s.role && s.role === evidence.claims?.[actor] &&
+    Number.isInteger(s.eventIndex) && s.eventIndex >= 0)).filter(Boolean);
+}
+
 function claims(view, evidence, target, rival, name) {
-  const active = view.alive.filter(actor => actor !== view.selfSeat).map(actor => evidence.statements.findLast(s =>
-    s.actor === actor && s.speaker === actor && s.kind === 'claim' && s.mode === 'direct' &&
-    s.role === evidence.claims[actor] && Number.isInteger(s.eventIndex))).filter(Boolean);
+  const active = statedRoles(evidence, view.alive.filter(actor => actor !== view.selfSeat));
   const direct = active.filter(s => s.actor === target || s.actor === rival);
   if (!direct.length) return;
   // 另一人的声明只能用于两人对照。单凭它不能把当前排序解释成对目标的指控。

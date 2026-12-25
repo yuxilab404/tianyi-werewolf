@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ballotReason } from '../core/ballot-reasons.mjs';
 import { seatsFor, standardEight, standardTwelve } from '../core/board.mjs';
-import { createDecider, decide, versions } from '../core/engine.mjs';
+import { createDecider, decide, versions, twelveVersions } from '../core/engine.mjs';
+import { rankCandidates } from '../core/candidates.mjs';
 
 const speech = (seat, text, day = 2, round = 1) => ({ type: 'speech', seat, day, round, text });
 function game(counts = standardEight, events = [speech(4, '我是平民。')], run = decide, round = 1, targets = [4, 5]) {
@@ -22,6 +23,87 @@ function game(counts = standardEight, events = [speech(4, '我是平民。')], r
 const explain = ({ now, ballot }) => ballotReason(now, ballot);
 
 for (const counts of [standardEight, standardTwelve]) {
+  test(seatsFor(counts).length + '人归因只说明当前采用的身份自述，重复、退水重认和换身份分别处理', () => {
+    for (const history of [[speech(4, '我是平民。', 1)],
+      [speech(4, '我是预言家。我退水。', 1)]]) {
+      const g = game(counts, [...history, speech(4, '我是平民。')]);
+      assert.equal(explain(g).driver, 'claim');
+      assert.equal(g.record.audit.claimImpact.eventIndex, history[0].text === '我是平民。' ? 0 : 1);
+      g.now.events.shift();
+      assert.notEqual(explain(g)?.driver, 'claim');
+    }
+    const changed = game(counts, [speech(4, '我是预言家。', 1), speech(4, '我是平民。')]);
+    assert.notEqual(explain(changed)?.driver, 'claim');
+    const revised = game(counts);
+    revised.now.events[0].text += '我怀疑5号。';
+    assert.notEqual(explain(revised)?.driver, 'claim');
+    for (const text of ['我学一下8号：我是平民。', '我是平民。我不认民了。']) {
+      const g = game(counts, [speech(4, text)]);
+      assert.notEqual(explain(g)?.driver, 'claim');
+      assert.doesNotMatch(explain(g)?.text ?? '', /4号认民/u);
+    }
+  });
+  test(seatsFor(counts).length + '人局两席只差自述时核对整轮得分，旧审计只能复述背景', () => {
+    for (const seat of [4, 5]) {
+      const other = 9 - seat;
+      const g = game(counts, [speech(seat, '我是平民。'), speech(other, '我听完再说。')]);
+      const before = structuredClone(g);
+      assert.equal(g.ballot.target, other);
+      const result = explain(g);
+      assert.equal(result.driver, 'claim');
+      assert.match(result.text, new RegExp(seat + '号认民'));
+      assert.match(result.text, /不算.*分不出/);
+      assert.doesNotMatch(result.text, /概率|估值|模型|分数|确定|好人|一定|我会投/);
+      assert.deepEqual(g, before);
+      delete g.record.audit.claimImpact;
+      assert.equal(explain(g).driver, 'estimate');
+      assert.doesNotMatch(explain(g).text, /分不出/);
+    }
+  });
+  test(seatsFor(counts).length + '人只移除声明输入，按原候选复核反向顺序，不代替旧票决定', () => {
+    const text = counts === standardEight ? '我怀疑4号。' : '我相信5号。';
+    const events = [speech(4, '我是平民。'), speech(5, '先听。'), speech(7, text)];
+    const g = game(counts, events);
+    const { audit, action } = g.record;
+    const why = explain(g);
+    assert.equal(why.driver, 'claim');
+    assert.match(why.text, /不算这点我更怀疑4号/);
+    assert.doesNotMatch(why.text, /我会投|分不出/);
+    const neutral = game(counts, [speech(4, '先听。'), ...events.slice(1)]);
+    assert.equal(neutral.ballot.target, 4);
+    for (const [i, row] of audit.alternatives.entries()) {
+      const expected = neutral.record.audit.alternatives.find(a => a.target === row.target);
+      assert.equal(audit.claimImpact.scores[i], expected.score);
+      assert.equal(audit.claimImpact.estimates[row.target].wolf, neutral.record.audit.wolfProbabilities[row.target]);
+    }
+    const config = counts === standardEight ? versions : twelveVersions;
+    const rank = (rows, ctx) => rankCandidates(rows, ctx);
+    const baseline = game(counts, events, createDecider({ ...config, rank })).record;
+    assert.equal(baseline.audit.claimImpact, undefined);
+    assert.deepEqual(baseline.action, action);
+    for (const key of ['selected', 'alternatives', 'evidence', 'votePredictions', 'roleCertainty', 'wolfProbabilities']) {
+      assert.deepEqual(baseline.audit[key], audit[key], key);
+    }
+  });
+  test(seatsFor(counts).length + '人旧票试算的时点、席位、身份来源、估计或候选分数损坏时不作归因', () => {
+    const original = game(counts, [speech(4, '我是平民。'), speech(5, '听下一位。')]);
+    assert.equal(explain(original).driver, 'claim');
+    for (const mutate of [
+      t => { t.round = 2; }, t => { t.day++; }, t => { t.role = 'SEER'; },
+      t => { t.eventIndex++; }, t => { t.actor = 5; }, t => { t.pair.reverse(); },
+      t => { t.original.reverse(); }, t => { t.original[1].score++; }, t => { t.original[1].wolf /= 2; },
+      t => { delete t.original; }, t => { t.original.pop(); },
+      t => { t.scores.pop(); }, t => { t.scores[1] += .000001; }, t => { t.estimates[5].wolf -= .2; },
+      t => { t.estimates[4].goodFinish = NaN; }, t => { delete t.estimates[4]; },
+    ]) {
+      const g = structuredClone(original);
+      mutate(g.record.audit.claimImpact);
+      assert.equal(explain(g)?.driver, 'estimate', String(mutate));
+      assert.doesNotMatch(explain(g).text, /我才把|不算这点/);
+    }
+    const ended = game(counts, [speech(4, '我是平民。'), speech(4, '我收回身份声明。'), speech(5, '我先听。')]);
+    assert.notEqual(explain(ended)?.driver, 'claim');
+  });
   test(seatsFor(counts).length + '人局缺失同一方的旧发言或原分项时不能凭另一方制造差异', () => {
     for (const both of [true, false]) {
       const prior = [{ type: 'vote', seat: 7, day: 1, round: 1, target: 5 },
@@ -122,7 +204,7 @@ test('十二人询问历史投法时，成稿中的守卫声明、两名候选�
   record.action.voteReason = '本席私下投票记录';
   const { action, audit } = decide({ ...now, limits: { speech: 210 },
     events: [...now.events, speech(2, '3号，昨天首投为什么投12号？', 3)] });
-  assert.match(action.speech, /首投我投了12号。当时10号自称守卫，只作参考。我估计12号比10号狼面更高/);
+  assert.match(action.speech, /首投我投了12号。当时10号自称守卫，我才把12号排在10号前。不算这点我更怀疑10号/);
   assert.doesNotMatch(action.speech, /私下|没报|未报/);
   assert.ok(audit.delivery.speech.answers.some(a => a.actor === 2 && a.topic === 'basis' && a.delivered));
 });
