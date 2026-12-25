@@ -114,7 +114,7 @@ async function run(config) {
     ...report, parentPeakRssMiB: maxRssMiB(), ...extra }));
   let directory;
   let current;
-  let previousPrompt;
+  let previousTask;
   const batchActions = [];
   let stopSignal;
   let gameOptions;
@@ -133,7 +133,7 @@ async function run(config) {
         rmSync(directory, { recursive: true, force: true });
         directory = null;
         batchActions.length = 0;
-        previousPrompt = null;
+        previousTask = null;
         report.batchCleanups++;
       }
     }
@@ -163,9 +163,9 @@ async function run(config) {
       gameOptions = soakGame(config, report.games);
       const sessionId = `synthetic-${report.games}`;
       // 上一局保存的任务在同一数据库的新会话中不得借用旧身份信息。
-      if (previousPrompt) {
-        const reply = await send(sessionId, previousPrompt);
-        assert.equal(reply.error, 'BRIEF_REQUIRED', '新局错误地继承了旧局身份');
+      if (previousTask) {
+        const reply = await send(sessionId, previousTask.prompt);
+        assert.equal(reply.error, previousTask.rejection, '新局错误地继承了旧局身份');
         report.isolationChecks++;
       }
 
@@ -183,7 +183,9 @@ async function run(config) {
         report.maxActionMs = Math.max(report.maxActionMs, Math.ceil(reply.elapsedMs));
         // 模拟动作生成后进程突然退出。裁判保留已生成的动作以便继续本局。
         if (actionCount === 1) {
-          previousPrompt = prompt;
+          // 首夜直接结算时，第二条任务就是赛后发言，新会话必须拒绝其身份。
+          const review = kind === 'POSTGAME_REVIEW_SPEAK';
+          previousTask = { prompt, rejection: review ? 'POSTGAME_SEAT' : 'BRIEF_REQUIRED' };
           await stopWorker(current, true);
           current = startWorker(directory);
           report.restarts++;
@@ -202,6 +204,7 @@ async function run(config) {
       assert.deepEqual({ seats, selfSeat, role }, {
         seats: gameOptions.seats ?? 8, selfSeat: gameOptions.selfSeat, role: gameOptions.role,
       }, '裁判的板型、席位或身份与轮换计划不符');
+      if (actionCount === 3) (report.endedBeforeTurn ??= []).push(report.games + 1);
       if (board) board.games++;
       report.games++;
       report.roles[gameOptions.role] = (report.roles[gameOptions.role] ?? 0) + 1;

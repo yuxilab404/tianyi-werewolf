@@ -137,7 +137,14 @@ function opponent(view, random) {
 
 export const demo = Object.freeze({ seed: 127, selfSeat: 3, role: 'SEER' });
 
-export function* play({ seed = demo.seed, selfSeat = demo.selfSeat, role = demo.role } = {}) {
+// 策略评测只读取本席决策窗口，任务回放还需要发牌时的身份确认。
+export function* play(options) {
+  const game = playWithOpening(options);
+  game.next();
+  return yield* game;
+}
+
+export function* playWithOpening({ seed = demo.seed, selfSeat = demo.selfSeat, role = demo.role } = {}) {
   if (!Number.isSafeInteger(seed)) throw new TypeError('seed must be an integer');
   if (!seats.includes(selfSeat)) throw new RangeError('selfSeat must be a seat from 1 to 8');
   if (typeof role !== 'string' || !Object.hasOwn(counts, role)) throw new RangeError('unknown role');
@@ -145,6 +152,9 @@ export function* play({ seed = demo.seed, selfSeat = demo.selfSeat, role = demo.
   const random = randomStream(seed);
   const roles = deal(selfSeat, role, random);
   const wolves = seats.filter(seat => roles[seat] === 'WOLF');
+  const teammates = seat => wolves.includes(seat) ? wolves.filter(wolf => wolf !== seat) : [];
+  // 在夜间行动之前交付。首夜可能直接分出胜负，本席没有任何局内行动。
+  yield { selfSeat, role, counts, privateInfo: { teammates: teammates(selfSeat) } };
   const witch = seats.find(seat => roles[seat] === 'WITCH');
   const hunter = seats.find(seat => roles[seat] === 'HUNTER');
   const seer = seats.find(seat => roles[seat] === 'SEER');
@@ -165,7 +175,7 @@ export function* play({ seed = demo.seed, selfSeat = demo.selfSeat, role = demo.
     const view = {
       day, selfSeat: seat, role: roles[seat], alive: [...alive], counts,
       events, privateInfo: {
-        teammates: wolves.includes(seat) ? wolves.filter(wolf => wolf !== seat) : [],
+        teammates: teammates(seat),
         checks: seat === seer ? checks : [],
         victim, proposal,
       },

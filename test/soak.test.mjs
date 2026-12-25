@@ -157,3 +157,61 @@ test('时长从启动起算，核对毫秒舍入和首条进度下界', () => {
   rows[1].elapsedSeconds = 1;
   assert.throws(() => verifySoak(rows), /进度间隔/);
 });
+
+function earlyLog(mixed) {
+  const [base] = run();
+  const config = { ...base.config, seed: 8240, 'batch-games': 10, mixed };
+  const start = { ...base, config };
+  const record = (type, eight) => {
+    const first = { games: eight, actionTypes: eight ? {
+      CONFIRM_GAME_BRIEF: eight, POSTGAME_REVIEW_SPEAK: 2 * eight,
+      WOLF_KILL: 1, SEER_CHECK: 1, WITCH_SKIP_SAVE: 1, DAY_SPEAK: 1,
+    } : {} };
+    const second = { games: eight ? 4 : 0, actionTypes: eight ? {
+      CONFIRM_GAME_BRIEF: 4, POSTGAME_REVIEW_SPEAK: 8, GUARD_ACT: 16, SHERIFF_DECLINE: 4,
+      SHERIFF_VOTE: 4, DAY_SPEAK: 16, DAY_VOTE: 16,
+    } : {} };
+    const games = eight + (mixed ? second.games : 0);
+    const actionTypes = { ...first.actionTypes };
+    if (mixed) for (const [key, value] of Object.entries(second.actionTypes)) {
+      actionTypes[key] = (actionTypes[key] ?? 0) + value;
+    }
+    const actions = Object.values(actionTypes).reduce((sum, n) => sum + n, 0);
+    const roles = eight ? { WOLF: 1, SEER: 1, WITCH: 1, HUNTER: 1, ...(eight === 5 && { VILLAGER: 1 }),
+      ...(mixed && { GUARD: second.games }) } : {};
+    return { ...start, type, games, actions, duplicates: actions, restarts: games, isolationChecks: Math.max(0, games - 1),
+      roles, actionTypes, ...(mixed && { boards: { 8: first, 12: second } }),
+      ...(type === 'progress' && { elapsedSeconds: 5, lastGame: soakGame(config, games - 1) }),
+      ...(type === 'summary' && { elapsedSeconds: 10, batchCleanups: 1, status: 'passed', endedBeforeTurn: [games] }) };
+  };
+  return [record('started', 0), record('progress', 4), record('summary', 5)];
+}
+
+test('只有按同一局序重放能复现的首夜结算，才允许只收开局和两次赛后', () => {
+  for (const mixed of [false, true]) {
+    const [start, progress, end] = earlyLog(mixed);
+    const combined = structuredClone(end);
+    combined.actions += 5;
+    combined.duplicates += 5;
+    combined.actionTypes.DAY_SPEAK += 5;
+    if (mixed) combined.boards[8].actionTypes.DAY_SPEAK += 5;
+    assert.equal(verifySoak([start, combined]).games, end.games);
+    delete combined.endedBeforeTurn;
+    assert.throws(() => verifySoak([start, combined]), /首夜结算/);
+    assert.deepEqual(verifySoak([start, progress, end]).endedBeforeTurn, [mixed ? 9 : 5]);
+    assert.throws(() => verifySoak([start, progress, { ...end, endedBeforeTurn: [] }]), /首夜结算/);
+    assert.throws(() => verifySoak([start, progress, {
+      ...end, endedBeforeTurn: [end.games, end.games],
+    }]), /局序/);
+    assert.throws(() => verifySoak([start, { ...end, endedBeforeTurn: [1] }]), /首夜结算/);
+    assert.throws(() => verifySoak([start, { ...end, endedBeforeTurn: [2] }]), /首夜结算/);
+    const invented = structuredClone(end);
+    invented.actions++;
+    invented.duplicates++;
+    invented.actionTypes.DAY_SPEAK++;
+    if (mixed) invented.boards[8].actionTypes.DAY_SPEAK++;
+    assert.throws(() => verifySoak([start, progress, invented]), /局内动作/);
+    const row = { ...end, type: 'progress', lastGame: soakGame(start.config, end.games - 1), batchCleanups: 0 };
+    assert.throws(() => verifySoak([start, row, { ...end, endedBeforeTurn: [] }]), /回退/);
+  }
+});
