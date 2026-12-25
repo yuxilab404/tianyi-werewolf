@@ -285,13 +285,20 @@ const quoteCue = text => quotation.test(text) && !/失实|误解|不准确|不�
 
 // 先确定“说的”指向本人，再独立判断后半句是否确认内容。归属明确本身不授权。
 // 无法核实的回指只影响上一条身份自述的引用，不给玩家记一次撤回或新增声明。
-function selfComment({ body, actor }) {
+function selfComment(clause, size) {
+  const { body, actor } = clause;
   const voice = /(?:说|讲)过?的/u.exec(body);
   if (!voice || speechActor(senderOf(body.slice(0, voice.index)), actor) !== 'self') return;
-  const predicate = body.slice(voice.index + voice[0].length);
-  if (/^(?:话|内容|身份(?:声明)?)?(?:都|一直|确实)?(?:是(?:真|真实|对)的|属实|没(?:有)?(?:变|变化|错)|不变)$/u.test(predicate)) {
-    return 'confirmed';
-  }
+  const phrase = body.slice(voice.index + voice[0].length);
+  // 先拆名词主语和评价，再按和撤回相同的完整宾语核对话题与对象。
+  // 并列主语不能只取第一个名词。“没变”也不增加一条此前没有的表态。
+  const assertion = /(?:都|一直|确实)?(?:是(?:真|真实|对)的|属实|没(?:有)?(?:变|变化|错)|不变)$/u.exec(phrase);
+  const verdict = assertion ?? /(?:都|全)?(?:是(?:假|错)的|不属实|有误|不准确|错了)$/u.exec(phrase);
+  if (!verdict) return 'uncertain';
+  const noun = phrase.slice(0, verdict.index);
+  const named = namedSubject(noun, size);
+  if (assertion && (named || !noun || noun === '话' || noun === '内容')) return 'confirmed';
+  if (named) clause.mention = { kind: 'withdraw', ...named };
   return 'uncertain';
 }
 
@@ -404,6 +411,14 @@ function citationFrames(parts, roles, speaker) {
   }
 }
 
+function namedSubject(object, size) {
+  const directed = /^(?:对|给|向)([1-9]\d*)号的(.+)$/u.exec(object);
+  if (!directed) return namedWithdrawal(object);
+  if (!isSeatNumber(+directed[1], size)) return;
+  const action = namedWithdrawal(directed[2]);
+  if (action && action.scope !== 'claim') return { ...action, target: +directed[1] };
+}
+
 // 后置撤回的主语是被收回的主张，和“我觉得……”中的评价者是两种句法成分。
 // 只解析指向本人或前一句的名词短语。省略宾语时交给同席时间线，不能跨席猜测。
 function cancelledSubject(value, roles, size) {
@@ -418,13 +433,8 @@ function cancelledSubject(value, roles, size) {
   // 明示的宾语优先，特别是报验。它也是一种发言，但并不泛指上一句。
   const object = noun.replace(/^的/u, '');
   // 介词引出的席号是报验、投票等主张的对象。不能把“某人的”当成“我给某人的”。
-  const directed = /^(?:对|给|向)([1-9]\d*)号的(.+)$/u.exec(object);
-  if (directed && isSeatNumber(+directed[1], size)) {
-    const action = namedWithdrawal(directed[2]);
-    if (action && action.scope !== 'claim') return { ...action, target: +directed[1] };
-  }
   const content = object.replace(/^(?:认|报|说|声明|跳|自称)过?的?/u, '');
-  const named = namedWithdrawal(object) ?? namedWithdrawal(content);
+  const named = namedSubject(object, size) ?? namedSubject(content, size);
   if (named) return named;
   const role = roles.get(content);
   if (role) return { scope: 'claim', role };
@@ -567,7 +577,7 @@ export function citationClauses(event, size) {
     if ((c.personal || c.revokeOnly) && (c.kind === 'unknown' || c.kind === 'vote' && c.mode === 'uncertain')) {
       const direction = c.kind === 'unknown' && c.personal && !c.dependent && ballotMention(c.body);
       c.mention ??= direction || citationMention(c.body, c.actor, roles);
-      if (c.kind === 'unknown' && !c.mention) c.comment = selfComment(c);
+      if (c.kind === 'unknown' && !c.mention) c.comment = selfComment(c, size);
       // 本人否认的宾语必须能独立还原成声明。否定其他人或其他信息不撤销本人的身份。
       // 将它交给统一的撤销时间线，跟前一条主张是否在同一段发言无关。
       if (c.kind === 'unknown' && !c.mention && denial.test(c.body)) {

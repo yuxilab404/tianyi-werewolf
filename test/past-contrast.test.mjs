@@ -69,6 +69,19 @@ for (const counts of [standardEight, standardTwelve]) {
         }
       }
     }
+    for (const noun of ['票向', '投票', '查验结果', '报验', '怀疑', '给5号的金水', '对5号的质疑']) {
+      for (const verdict of ['没变', '是假的']) {
+        const text = '我说的' + noun + verdict + '。';
+        for (const events of [[first, speech(4, text)], [speech(4, first.text + text)]]) {
+          const { audit } = decide({ ...base, events });
+          assert.deepEqual(audit.plan.rivals, [4], text);
+        }
+      }
+    }
+    for (const text of ['我说的票向和身份都是假的。', '我说的身份是假的。']) {
+      const result = decide({ ...base, events: [first, speech(4, text)] });
+      assert.doesNotMatch(result.action.speech, /我是女巫|解药|救了|对跳/, text);
+    }
     for (const text of ['我是女巫。举例：我是女巫。', '我刚才说的身份没变。', '我说8号的身份不算。',
       '我觉得猜身份不算数。', '我觉得光报身份不算数。', '我刚才报猎人不算。',
       '8号说我的话不算。', '如果我刚才报女巫不算，那我还要报几遍？']) {
@@ -118,6 +131,13 @@ for (const counts of [standardEight, standardTwelve]) {
       const retained = '我验3号是狼。' + other + '这句作废。';
       const direct = citationTable(readTable({ ...base, events: [speech(4, retained, 3)] }));
       assert.ok(direct.signals.some(s => s.kind === 'checkWolf'), retained);
+    }
+    for (const [subject, stays] of [['查杀没变', true], ['给3号的查杀是假的', false], ['给5号的查杀是假的', true]]) {
+      const events = [speech(4, '我验3号是狼。我是猎人。我说的' + subject + '。', 3)];
+      const shown = citationTable(readTable({ ...base, events }));
+      assert.equal(shown.claims[4], 'HUNTER');
+      assert.equal(shown.signals.some(s => s.kind === 'checkWolf'), stays, subject);
+      assert.equal(decide({ ...base, events }).action.speech.includes('救了6号'), stays, subject);
     }
     for (const [subject, kind] of [['票向', 'vote'], ['怀疑', 'suspect']]) {
       const events = [speech(4, '我投5号。我怀疑6号。我是平民。我刚才的' + subject + '不算。', 3)];
