@@ -43,7 +43,7 @@ for (const counts of [standardEight, standardTwelve]) {
       privateInfo: { checks: [], guards: [], potions: [{ day: 1, kind: 'save', seat: 6 }] } };
     const first = speech(4, '我是女巫。', 1);
     for (const stop of ['我退水。', '我不是女巫。', '我不跳了。', '我是女巫，但我不是。',
-      '我刚才认的身份不算。', '我收回身份声明。', '我前面报的女巫不算了。',
+      '我刚才认的身份不算。', '我自己的身份声明不算。', '我收回身份声明。', '我前面报的女巫不算了。',
       '我刚才报女巫不算。', '上一句不算。', '我刚才的话不算。', '刚才说的那句话不算。']) {
       for (const repeat of ['举例：我是女巫。', '复述一下8号。我是女巫。']) {
         for (const events of [[speech(4, first.text + stop, 1), speech(4, repeat)],
@@ -62,6 +62,32 @@ for (const counts of [standardEight, standardTwelve]) {
       '8号说我的话不算。', '如果我刚才报女巫不算，那我还要报几遍？']) {
       const { audit } = decide({ ...base, events: [first, speech(4, text)] });
       assert.deepEqual(audit.plan.rivals, [4], text);
+    }
+  });
+  test(seatsFor(counts).length + '人具名撤回只作用于对应主张，不能把另一话题的发言当作省略宾语', () => {
+    const base = { ...game(counts).now, prior: [], role: 'WITCH', limits: { speech: 210 },
+      privateInfo: { checks: [], guards: [], potions: [{ day: 1, kind: 'save', seat: 6 }] } };
+    for (const noun of ['报验', '查验结果', '查杀']) {
+      const claim = '我验3号是狼。';
+      const stop = '我刚才的' + noun + '不算。';
+      const { action } = decide({ ...base, events: [speech(4, claim + stop)] });
+      assert.doesNotMatch(action.speech, /我是女巫|解药|救了|报我查杀/, noun);
+      const events = [speech(4, claim + '我是预言家。' + stop)];
+      const shown = citationTable(readTable({ ...base, events }));
+      assert.equal(shown.claims[4], 'SEER', noun);
+      assert.ok(!shown.signals.some(s => s.kind === 'checkWolf'), noun);
+      const { audit } = decide({ ...base, events, role: 'SEER', privateInfo: { checks: [] } });
+      assert.deepEqual(audit.plan.rivals, [4], noun);
+    }
+    for (const [subject, kind] of [['票向', 'vote'], ['怀疑', 'suspect']]) {
+      const events = [speech(4, '我投5号。我怀疑6号。我是平民。我刚才的' + subject + '不算。', 3)];
+      const evidence = readTable({ ...base, events });
+      assert.equal(evidence.announced[4], 5);
+      assert.ok(evidence.signals.some(s => s.kind === 'suspect'));
+      const shown = citationTable(evidence);
+      assert.equal(shown.claims[4], 'VILLAGER');
+      assert.equal(shown.announced[4], kind === 'vote' ? undefined : 5);
+      assert.equal(shown.signals.some(s => s.kind === 'suspect'), kind !== 'suspect');
     }
   });
   test(seatsFor(counts).length + '人公开身份沿同一席位和话题更新，分段和分日不改变明确的撤回', () => {

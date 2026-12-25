@@ -2,7 +2,7 @@ import { eightSeats, isSeatNumber, twelveSeats } from './board.mjs';
 import { ballotTopic, markBallots } from './ballot-scope.mjs';
 import { speechTokens, speechLines } from './seat-text.mjs';
 import { claimRoles } from './speech-fields.mjs';
-import { superseded } from './vote-origin.mjs';
+import { namedWithdrawal, superseded } from './vote-origin.mjs';
 
 // 发言是公开的说法。每个座位的声明和票向仅从本人明确陈述中提取。
 const basicRoles = new Map([
@@ -402,16 +402,20 @@ function cancelledSubject(value, roles) {
   if (reference?.[1] && reference[0].length === subject.length) return { scope: 'previous' };
   const phrase = /^(我|本人)?(刚才|刚刚|前面|之前|上轮|昨天)?(我|本人)?(.*)$/u.exec(subject);
   if (!phrase || !(phrase[1] || phrase[2] || phrase[3])) return;
-  const noun = phrase[4];
+  const noun = phrase[4].replace(/^自己/u, '');
+  // 明示的宾语优先，特别是报验。它也是一种发言，但并不泛指上一句。
+  const object = noun.replace(/^的/u, '');
+  const content = object.replace(/^(?:认|报|说|声明|跳|自称)过?的?/u, '');
+  const named = namedWithdrawal(object) ?? namedWithdrawal(content);
+  if (named) return named;
+  const role = roles.get(content);
+  if (role) return { scope: 'claim', role };
   const pointer = noun.replace(/的?话$/u, '').replace(/^(?:说|讲)过?的/u, '');
   const local = retrospective.exec(pointer);
   if (local?.[1] && local[0].length === pointer.length ||
       speechNoun.test(noun) && !noun.replace(speechNoun, '').replace(/的$/u, '').replace(speechVerb, '')) {
     return { scope: 'previous' };
   }
-  const object = noun.replace(/^(?:认|报|说|声明|跳|自称)过?的?|^的/u, '');
-  if (object === '身份' || object === '身份声明' || object === '起跳') return { scope: 'claim' };
-  if (roles.has(object)) return { scope: 'claim', role: roles.get(object) };
 }
 
 function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eventIndex, size, inspect, anchors) {
