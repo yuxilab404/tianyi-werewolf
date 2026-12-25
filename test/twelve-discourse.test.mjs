@@ -156,6 +156,19 @@ test('问句中日期和票种可前置，后置说明和下一句换话题分�
   assert.match(wrongDay.history[0], /第2天警长竞选没有可核对/);
 });
 
+test('独立的投票名词短语保留票种，调换点名和限定语的位置不改变选票', () => {
+  const events = [elect(9), vote(3)];
+  for (const [topic, target] of [['选警的时候', 9], ['昨天的警徽票', 9], ['警长竞选的投票', 9],
+    ['放逐投票', 3], ['公投的时候', 3], ['第一天的放逐票', 3]]) {
+    for (const lead of ['12号，' + topic, topic + '，12号']) {
+      const { audit } = decide(day([...events, say(lead + '，你第一天投了谁？')]));
+      const q = audit.plan.questions.find(x => x.topics.includes('history'));
+      assert.equal(q?.ballot?.target, target, lead);
+      assert.deepEqual(audit.plan.continuity.requests[0].ballotEventIndices, [target === 9 ? 0 : 1]);
+    }
+  }
+});
+
 test('警上退水保留预言家主张和报验，明确撤回身份仍然生效', () => {
   const claim = '我是预言家。我验10号查杀。';
   const classify = () => [{ kind: 'SEER', score: 1, target: 0, anchor: [2, 5] },

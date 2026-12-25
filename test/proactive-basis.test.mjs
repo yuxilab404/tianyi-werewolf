@@ -310,3 +310,16 @@ test('改变标点和重新点名不改变明确的日次，当前观点与当�
     }
   }
 });
+
+test('投票宾语不确定也有自己的谓词，投票日次不能覆盖前一问的判断', () => {
+  for (const separator of ['，', '？', '以及']) {
+    for (const target of ['他', '5号或7号']) {
+      const { questions, answered } = askOnThirdDay('你现在最怀疑谁' + separator + '昨天投了' + target + '吗？');
+      const history = questions.find(q => q.topics.includes('history'));
+      assert.ok(history?.timeRef.ambiguous);
+      assert.equal(history.timeRef.day, 2);
+      assert.equal(Object.hasOwn(history.timeRef, 'target'), false);
+      assert.ok(answered.includes('suspicion'));
+    }
+  }
+});

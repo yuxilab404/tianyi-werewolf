@@ -241,9 +241,11 @@ function questionWindows(view) {
       context += body;
     },
     prepare(item, body, listener) {
-      // 追问依据、轮次不明或宾语未确定的票型片段，都不能证明已经切换到另一问。
+      // 仅补充时间或追问依据时沿用前问。先去掉轮次中的“投”，再看是否另有动作。
+      // 独立的投票谓词即使宾语未定，也拥有自己的日期。
       if (item.topics.every(t => t === 'basis') ||
-          item.timeRef?.ambiguous && !item.topics.includes('suspicion')) return;
+          item.timeRef?.ambiguous && !item.topics.includes('suspicion') &&
+          !voteVerb.test(body.replace(voteModifier, ''))) return;
       const before = context.slice(0, context.length - body.length);
       // 独立谓词开始后，问号右侧的状语只修饰新问题。没有独立谓词的追补仍归前问。
       const calendar = boundary == null ? last?.explicitDate : undefined;
@@ -607,7 +609,7 @@ function collect(event, eventIndex, size, view, pending, evidence) {
         current = undefined;
         continue;
       }
-      if (votePrefix(body)) {
+      if (votePrefix(body) || topic && !query.test(body) && topicPrefix(body)) {
         prefix += body;
         continue;
       }
@@ -655,7 +657,7 @@ function collect(event, eventIndex, size, view, pending, evidence) {
           const when = voteTime(prefix + body, view, false, topic);
           if (when && when !== 'plan') votePremise = when;
           prefix = '';
-        } else if (topic && topicPrefix(body) && !query.test(body)) prefix += body;
+        }
         continue;
       }
       const from = item.checkDay && nightStart != null ? nightStart : start;
