@@ -1,7 +1,7 @@
 import { eightSeats as seats, standardEight as standard, isWolf, isTwelve, twelveSeats, standardTwelve } from '../../core/board.mjs';
 import { resolveBallot } from '../../core/consequences.mjs';
 import { confirmedSpeaking } from '../../core/speaking.mjs';
-import { readPotions } from './potions.mjs';
+import { readAttackReport, readPotions, witchNightHeading } from './potions.mjs';
 import { check, one, readContract, sameSet } from './contract.mjs';
 import { readTwelveOpening } from './twelve-private.mjs';
 import { readTwelveTurn, protectTwelveQuotes } from './twelve-task.mjs';
@@ -195,8 +195,7 @@ function readPotionState(text, day, selfSeat, options, previous) {
   let night = null;
   let victim = null;
   for (const line of text.split('\n')) {
-    const heading = line.match(/^(?:\*\*第(\d+)夜\*\*|#### 第(\d+)夜)$/);
-    if (heading) night = Number(heading[1] ?? heading[2]);
+    night = witchNightHeading(line) ?? night;
     const target = line.match(/^- 狼刀目标是([1-8])号。/);
     if (target) {
       check(!victim && (night === null || night === day), 'VICTIM');
@@ -204,7 +203,9 @@ function readPotionState(text, day, selfSeat, options, previous) {
     }
   }
   check((!prior || !victim || prior === victim) && !(victim && spent.has('WITCH_SAVE')), 'VICTIM');
-  return { ...info, victim: victim ?? prior };
+  info.victim = victim ?? prior;
+  readAttackReport(text, day, options[0].actionType, info, false);
+  return info;
 }
 
 function readPrivate(text, day, brief, options, previous) {

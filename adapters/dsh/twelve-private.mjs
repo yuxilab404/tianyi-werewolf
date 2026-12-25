@@ -1,5 +1,6 @@
 import { isWolf, twelveSeats, standardTwelve } from '../../core/board.mjs';
 import { check, sameSet } from './contract.mjs';
+import { readAttackReport } from './potions.mjs';
 
 export function listOfSeats(value) {
   if (value === '无') return [];
@@ -226,6 +227,7 @@ function potions(text, current, skips, { options, day, primary, alive, selfSeat,
     }
     if (victim !== null) proof.victims = mergeRecords(proof.victims, [{ day, seat: victim }]);
     info.victim = victim;
+    readAttackReport(text, day, primary, info, true);
   }
   checkPotions(proof, facts);
   if (Object.keys(proof).length) info.potionProof = proof;
