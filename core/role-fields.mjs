@@ -190,6 +190,10 @@ export function addressAnswer(plan, fields, required, limit) {
     // 公开结果不含选验理由，投票依据也不能解释为什么查某人或声明身份。
     if (q.topics.some(t => ['assessment', 'checks', 'identity'].includes(t)) ||
         assessments.some(a => a.id === q.id)) continue;
+    // 泛问计划可解释当前倾向。指定投法只有在本轮确实表达该倾向或承诺时才有对应理由。
+    if (q.topics.includes('plan') && q.timeRef && (q.timeRef.ambiguous ||
+        Object.hasOwn(q.timeRef, 'target') &&
+        (q.timeRef.target === null || q.timeRef.target !== plan.target || !(plan.lean || plan.committed)))) continue;
     const field = q.topics.includes('suspicion') && byCheck(q) ? '查验结果' :
       matches(q, plan.target) ? reason : undefined;
     // 只有问题里明确绑定了当前计划或怀疑对象，才能用本轮依据作答。

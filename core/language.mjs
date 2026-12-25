@@ -492,16 +492,28 @@ export function citationClauses(event, size) {
   const roles = claimRoles(size).includes('GUARD') ? guardRoles : basicRoles;
   parseSpeech(event, 0, size, c => {
     if ((c.personal || c.revokeOnly) && (c.kind === 'unknown' || c.kind === 'vote' && c.mode === 'uncertain')) {
-      c.mention = citationMention(c.body, c.actor, roles);
+      const direction = c.kind === 'unknown' && c.personal && !c.dependent && ballotMention(c.body);
+      c.mention = direction || citationMention(c.body, c.actor, roles);
     }
     clauses.push(c);
   });
   return clauses;
 }
 
-// 模型可独立识别非标准投票措辞。只有票作主语、谓词表示放置或指向、席号作唯一宾语时，
-// 才能排除“票”与席号之间夹着未知的否定、比较或询问。这个检查本身不生成票向。
-const directedBallot = /^(?:我的?|这(?:一)?)?票(?:还|先|暂时|暂|就|也|肯定|一定|决定|确定|准备|打算)?(?:会|要|想)?(?:(?:搁|放|落|压|押|挂|投|扔|丢)(?:在|到|给|向)?|给|归|在|指向|偏向|倾向于?)[1-9]\d*号?$/u;
+// 以票作主语、席号作唯一宾语，区分原方向、改向和否定。否定改向不能反推本人投谁。
+// 非标准改向只使旧方向失效，不授权新承诺或新预测。普通票型论证没有这个谓宾结构。
+const ballotSubject = /^(?:我的?|这(?:一)?)?票(?:还|先|暂时|暂|就|也|肯定|一定|决定|确定|准备|打算)?(?:会|要|想)?/u;
+const placement = /^(不再|不会|不|没)?(?:(改|转|换)(?:成|为|到|给|投给?)|(?:搁|放|落|压|押|挂|投|扔|丢)(?:在|到|给|向)?|给|归|在|指向|偏向|倾向于?)([1-9]\d*)号?$/u;
+
+function ballotMention(body) {
+  const subject = ballotSubject.exec(body);
+  if (!subject) return;
+  const match = placement.exec(body.slice(subject[0].length));
+  if (!match) return;
+  const [, denied, redirect, seat] = match;
+  if (denied && redirect) return;
+  return { kind: 'vote', target: +seat, denied: !!denied, changed: !denied, forecast: !denied && !redirect };
+}
 
 // 模型独立识别的票向可以进入争票推演。回到原始席号所在分句检查作用域，
 // 不从同一事件里的另一处提及借用主语，也不因此产生公开票意或改票证据。
@@ -518,7 +530,7 @@ export function permitsForecast(event, size, target, anchor) {
       c.field && !['当前判断', '行动计划'].includes(c.field)) return false;
   if (superseded(event, clauses, at, target)) return false;
   if (c.kind === 'vote') return c.target === target && (c.mode === 'direct' || c.tentative);
-  return c.kind === 'unknown' && directedBallot.test(c.body) &&
+  return c.kind === 'unknown' && c.mention?.forecast === true && c.mention.target === target &&
     tokens.filter(t => t.start >= c.start && t.end <= c.end).length === 1;
 }
 

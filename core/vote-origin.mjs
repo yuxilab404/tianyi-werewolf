@@ -30,7 +30,7 @@ function cancellation(clause, previous) {
     return { topic: topic(mention.kind), target: mention.target, role: mention.role,
       kind: check(mention.kind) || topic(mention.kind) === 'stance' ? mention.kind : undefined };
   }
-  // “改投了”不能批准新方向，旧承诺也不能再用来指称失约。
+  // 未获确认的新票向只能排除其他旧方向，不能用来指称失约。
   if (mention?.changed) return { topic: 'vote', except: mention.target };
   if (kind !== 'unknown' && kind !== 'withdraw') return;
   const action = revision.exec(body);
@@ -58,6 +58,8 @@ export function reviewClause(clause, previous) {
   if (!clause.personal && !clause.revokeOnly && !clause.mention?.denied) return;
   const change = cancellation(clause, previous);
   const { kind, target } = clause.mention ?? clause;
+  // 改向既撤销先前的票，也能成为下一句回指的对象，不能把“这句话作废”扩大到全部主张。
+  if (clause.mention?.changed) return { change, subject: { topic: 'vote', target } };
   if (!change && (clause.mode === 'direct' || clause.tentative || check(kind) && clause.mention) &&
       ['check', 'vote', 'claim', 'stance'].includes(topic(kind))) {
     return { subject: { topic: topic(kind), target, role: clause.role } };
@@ -78,6 +80,7 @@ export function superseded(event, clauses, at, target) {
     previous = review?.subject;
     if (!review || !currentVote(event, part)) continue;
     if (review.change) {
+      if (part.mention?.changed) return true;
       if (['all', 'vote'].includes(review.change.topic) && concerns(review.change, target)) return true;
       continue;
     }
@@ -86,8 +89,7 @@ export function superseded(event, clauses, at, target) {
       if (!part.target || part.target === target) return true;
       continue;
     }
-    if (part.kind === 'vote' || part.scope === 'vote' || part.mention?.kind === 'vote' ||
-        part.kind === 'unknown' && part.body.includes('票') && !revises(part.body)) return true;
+    if (part.kind === 'vote' || part.scope === 'vote' || part.mention?.kind === 'vote') return true;
   }
   return false;
 }

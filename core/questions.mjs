@@ -133,8 +133,8 @@ const voteVerb = /弃了?票|改票|换票|换人|换了目标|改?投票?|票�
 function voteObject(body, request, size) {
   const ambiguous = { ambiguous: true };
   const text = body.replace(voteDate, '').replace(/[呢吗吧]?[。!?;】]?$/, '').replace(/了$/, '');
-  const clause = text.replace(roundOne, '').replace(roundTwo, '');
-  if (/^(?:那|你)?(?:警徽票|放逐票)?$/.test(clause)) return {};
+  const clause = text.replace(roundOne, '').replace(roundTwo, '').replace(currentRound, '');
+  if (/^(?:那|你)?(?:警徽票|放逐票|的?票向)?$/.test(clause)) return {};
   const action = clause.match(voteVerb) ?? text.match(voteVerb) ?? clause.match(/给|选(?!警)/);
   if (!action) return ambiguous;
   const head = action.input.slice(0, action.index).replace(/是否|是不是|有没有|分别/g, '');
@@ -166,12 +166,12 @@ function voteTime(body, view, prompt, ballot, prior) {
   const cast = /已(?:经)?(?:投|弃票|改票)|实投|投过|(?:投|票).*了|弃了/.test(body);
   const modal = !cast && /会|要投/.test(body);
   const intent = /打算|准备|计划|决定|倾向|想投|投不投/.test(body) || modal && !basis.test(body);
-  // 在同一听众范围内一次继承窗口。显式日期和新计划另起，换轮只保留日期和票种。
-  const scope = explicit === null && !back && !intent &&
-    (!ballot || ballot === prior?.ballot) ? prior : undefined;
-  if (/当时/.test(body) && !scope && explicit === null && !back) return;
-  const date = explicit ?? scope?.day ?? null;
-  const previous = back || !!scope?.previous;
+  // 同一听众换票种仍共享明示日期。轮次只在同一票种内延续，显式改期或新计划另起。
+  const calendar = explicit === null && !back && !intent ? prior : undefined;
+  const scope = !ballot || ballot === calendar?.ballot ? calendar : undefined;
+  const date = explicit ?? calendar?.day ?? null;
+  const previous = back || !!calendar?.previous;
+  if (/当时/.test(body) && !scope && date === null && !previous) return;
   ballot ??= scope?.ballot;
   // 此处只处理日间发言。明确指向本轮的实投不能误选当天已有的竞选票。
   if (present && date === day && isTwelve(view.counts)) ballot ??= 'exile';
@@ -191,8 +191,7 @@ function voteTime(body, view, prompt, ballot, prior) {
   }
   if (current && !cast && !election && !scope) return 'plan';
   if (election || earlier || cast || specified || changed || scope) {
-    return { day: date ?? (ballot === 'sheriff' ? 1 : null), round: turn,
-      both, previous, changed, ...(ballot && { ballot }) };
+    return { day: date, round: turn, both, previous, changed, ...(ballot && { ballot }) };
   }
   if (/票向/.test(body) || prompt) return 'plan';
 }
@@ -288,8 +287,9 @@ function topicsFor(body, request, view, topic, prefix, size, detached, priorVote
       topic, priorVote);
     if (time === 'plan') {
       topics.push('plan');
-      const { target } = voteObject(voteBody, request, size);
-      if (!doubt && target) about = [target];
+      // 保留完整宾语。明确弃票、宾语不明和开放提问都没有可放进 about 的席号。
+      timeRef = { day: null, round: null, ...voteObject(voteBody, request, size) };
+      if (!doubt && timeRef.target) about = [timeRef.target];
     } else if (time) {
       topics.push('ballot', 'history');
       timeRef = { ...time, ...voteObject(voteBody, request, size) };
@@ -417,7 +417,8 @@ function collect(event, eventIndex, size, view, pending, evidence) {
       }
       const body = address?.body ?? clause;
       if (!body || lead.test(body)) continue;
-      const priorVote = address || detached ? undefined : preceding ?? current?.timeRef;
+      const priorVote = address || detached ? undefined :
+        preceding ?? (current?.topics.has('history') ? current.timeRef : undefined);
       const topic = cues[i] ?? (separate && prefix ? ballotTopic(prefix) : undefined);
       // 保留已明确的听众和未解析的宾语这两种不同信息。前一问的对象无法定位时，
       // 后续独立子问仍可另起，但“为什么”不能借用更早的对象或指向本席自己的计划。
@@ -462,6 +463,7 @@ function collect(event, eventIndex, size, view, pending, evidence) {
           /^(?:和|与|及|还有|或|还是)?[\p{Nd}零一二三四五六七八九十百千万两]+号?[吗呢]?[。!?;】]?$/u.test(next)) {
         delete item.timeRef.target;
         item.timeRef.ambiguous = true;
+        if (item.topics[0] === 'plan') item.about = [];
       }
       const bareSeat = item?.topics.includes('checks') &&
         /^(?:和|与|及|还有)?[\p{Nd}零一二三四五六七八九十百千万两]+[吗呢]?[。!?;】]?$/u.test(next);
@@ -507,6 +509,8 @@ function question(request, view, evidence) {
   const { actor, eventIndex, span, mode, addressees } = request;
   const topics = [...request.topics];
   const timeRef = request.timeRef ?? { day: null, round: null };
+  // 等并列子问全部拆完才补警选的默认日期，避免另一张放逐票继承推断值。
+  if (timeRef.ballot === 'sheriff' && !timeRef.previous) timeRef.day ??= 1;
   const day = timeRef.day ?? (timeRef.previous ? (view.round === 2 ? view.day : view.day - 1) : null);
   const kind = topics.includes('ballot') && historyTopic(view, evidence, timeRef);
   const ballots = kind === 'sheriff' ? evidence.sheriffBallots ?? [] : kind === 'exile' ? evidence.ballots : [];

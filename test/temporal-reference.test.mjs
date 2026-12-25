@@ -94,3 +94,51 @@ test('十二人首日询问本轮已投时不能借用更早的警选结果', ()
   assert.equal(question.timeRef.ballot, 'exile');
   assert.equal(question.ballot, undefined);
 });
+
+test('同一听众切换警选与放逐只共享明示日期，不把警选默认日期或轮次外推', () => {
+  const history = [vote(1, 1, 10, 'sheriffVote'), vote(1, 1, 4), vote(2, 1, 6)];
+  const text = '3号，第一天，警选首投投谁，放逐首投为什么投了4号？';
+  const { action, audit } = decide({ counts: standardTwelve, alive: seatsFor(standardTwelve),
+    selfSeat: 3, role: 'VILLAGER', privateInfo: {}, sheriffSeat: null, day: 3, phase: 'day', round: 1,
+    events: [...history, say(3, text)], options: [{ actionType: 'DAY_SPEAK', targets: [] }], limits: { speech: 250 } });
+  assert.deepEqual(audit.plan.continuity.requests.map(q => q.ballotEventIndices), [[0], [1]]);
+  assert.match(action.speech, /第1天警长竞选首投我投了10号.*第1天放逐首投我投了4号/);
+  assert.doesNotMatch(action.speech, /第2天|记录不符/);
+  for (const [first, next, day, round, target] of [
+    ['第一天警选复投', '放逐首投', 1, 1, 4],
+    ['第一天放逐首投', '警选复投', 1, 2, 11],
+    ['第一天警选复投', '放逐', 1, null, undefined],
+    ['警选复投', '放逐首投', null, 1, 6],
+    ['第一天警选首投', '昨天放逐首投', 2, 1, 6],
+  ]) {
+    const [election, q] = ask('3号，' + first + '投谁，' + next + '投了谁？');
+    assert.equal(election.timeRef.day, 1);
+    assert.deepEqual([q.timeRef.day, q.timeRef.round, q.ballot?.target], [day, round, target]);
+  }
+});
+
+for (const counts of [standardEight, standardTwelve]) {
+  test(seatsFor(counts).length + ' 人追问本轮投票理由，查杀只能解释匹配的目标或开放的票向提问', () => {
+    const reply = body => decide({ counts, alive: seatsFor(counts), selfSeat: 3, role: 'SEER',
+      privateInfo: { checks: [{ day: 1, seat: 6, wolf: true }] }, sheriffSeat: null, day: 1, phase: 'day', round: 1,
+      events: [say(1, '3号，' + body)], options: [{ actionType: 'DAY_SPEAK', targets: [] }], limits: { speech: 250 } });
+    for (const [body, expected] of [
+      ['本轮你为何弃票？', false], ['今天你为什么想投4号或5号？', false],
+      ['今天你为什么想投6号或5号？', false], ['今天你为什么想投6号，5号？', false], ['这轮为何投他？', false],
+      ['今天为什么投4号？', false], ['今天想弃票吗？为什么？', false],
+      ['今天想投6号吗？为什么？', true], ['这轮投给谁？为什么？', true],
+      ['你今天为什么想投6号？', true], ['你打算投谁，依据呢？', true], ['你今天票向呢？为什么？', true],
+    ]) {
+      const { action, audit } = reply(body);
+      assert.match(action.speech, /验6号是狼.*我投6号/);
+      assert.equal(audit.delivery.speech.answers.find(a => a.topic === 'basis')?.delivered, expected, body);
+    }
+    const { audit } = reply('今天你为何弃票？今天你为什么想投4号或5号？今天想投谁？为什么？');
+    const [abstain, ambiguous, open] = audit.plan.questions;
+    assert.equal(abstain.timeRef.target, null);
+    assert.equal(ambiguous.timeRef.ambiguous, true);
+    assert.ok(!Object.hasOwn(open.timeRef, 'target') && !open.timeRef.ambiguous);
+    assert.deepEqual(audit.delivery.speech.answers.filter(a => a.topic === 'basis').map(a => a.delivered),
+      [false, false, true]);
+  });
+}
