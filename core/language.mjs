@@ -460,7 +460,9 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
         ...(part.disavowed && !conditional && !reported && !part.question && !denial.test(body) &&
           (actor === speaker || actor == null) && { mention: { kind, target, role, denied: true } }),
         body, ballot: part.ballot, actor, kind, mode, target, tentative, role, scope: subject,
-        ...(kind === 'claim' && { standalone: !before || !!before.end || !!before.fieldBoundary }),
+        ...(kind === 'claim' && { introduced: !!before && !before.end && !before.fieldBoundary &&
+          (before.colon || !body.startsWith('我')) &&
+          speechTokens(before.source, size).some(t => t.target && t.target !== speaker) }),
         start: part.start, end: part.endOffset, field,
         personal: personal && !part.framed, dependent: !!dependent,
         ...(personal && part.framed && { revokeOnly: true }),
@@ -495,21 +497,40 @@ export function citationClauses(event, size) {
     if ((c.personal || c.revokeOnly) && (c.kind === 'unknown' || c.kind === 'vote' && c.mode === 'uncertain')) {
       const direction = c.kind === 'unknown' && c.personal && !c.dependent && ballotMention(c.body);
       c.mention = direction || citationMention(c.body, c.actor, roles);
+      // 语气、时态助词不改变撤销对象。复用原动作语法，只能收回引用，不能新增主张。
+      if (c.kind === 'unknown' && !c.mention && c.body.endsWith('了')) {
+        const act = classify(c.body.slice(0, -1), null, c.actor, c.field, roles, c.ballot);
+        if (act.kind === 'withdraw' && act.scope === 'claim') c.mention = act;
+      }
     }
     clauses.push(c);
   });
   return clauses;
 }
 
-// 为投票归因检查自述的语境。要求独立起句或显式栏目，后续未解的本人同身份说法
-// 可能改写前提。这里只能阻止归因，不能新增声明或修改估计。
-export function clearDeclaration(speeches, size, role) {
-  const words = [...guardRoles].filter(([, r]) => r === role).map(([word]) => word);
-  const [first, ...rest] = speeches.map(e => citationClauses(e, size));
-  const i = first.findIndex(c => c.personal && c.kind === 'claim' && c.role === role && c.mode === 'direct');
-  if (i < 0 || !first[i].standalone) return false;
-  return ![...first.slice(i + 1), ...rest.flat()].some(c => c.personal && c.kind === 'unknown' &&
-    words.some(word => c.body.includes(word)));
+// 同一次发言可以先声明、退水、再举例。逐分句核实当前生效的那次声明，
+// 不能让另一处文字相同的主张代为授权。遇到归属不明的上下文只收紧公开引用。
+export function clearDeclaration(clauses, role) {
+  const at = clauses.findLastIndex(c => c.kind === 'claim' && c.role === role && c.mode === 'direct');
+  const claim = clauses[at];
+  if (!claim?.personal || claim.introduced) return false;
+  const before = clauses[at - 1];
+  if (before?.kind === 'unknown' && !claim.field && quoteCue(before.body)) return false;
+  // 下一项可独立核实的主张或明确转向其他席位，结束省略主语的连续表述。
+  // 未解分句可能修正前文。不能靠再次出现相同角色名才辨认出回指。
+  for (const next of clauses.slice(at + 1)) {
+    if (!next.personal || next.field !== claim.field || next.kind !== 'unknown') break;
+    if (retrospective.exec(next.body)?.[1]) return false;
+    if (next.target || next.mention) break;
+    if (quoteCue(next.body)) return false;
+    if (!denial.test(next.body)) continue;
+    // 否定夜间信息、技能或意向不等于撤回身份。系词省略宾语才沿用上句主张。
+    const verb = attributionVerb.exec(next.body);
+    if (verb && verb.index + verb[0].length === next.body.length) return false;
+    if ([...guardRoles].some(([word, kind]) => kind === role && next.body.includes(word))) return false;
+    break;
+  }
+  return true;
 }
 
 // 以票作主语、席号作唯一宾语，区分原方向、改向和否定。否定改向不能反推本人投谁。

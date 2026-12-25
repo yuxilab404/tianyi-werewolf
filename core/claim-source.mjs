@@ -1,7 +1,5 @@
 import { createHash } from 'node:crypto';
 import { activeDeclarations } from './claim-likelihood.mjs';
-import { boardSize } from './board.mjs';
-import { clearDeclaration } from './language.mjs';
 
 // 身份估计按席使用当前声明。同一身份反复确认，只追到这一轮声明首次生效的位置。
 export function claimSource(evidence, actor) {
@@ -21,13 +19,11 @@ export function claimSource(evidence, actor) {
 export function publicSource(table, actor) {
   const origin = claimSource(table, actor);
   if (!origin) return;
-  const { eventIndex, role } = origin.statement;
+  const { eventIndex } = origin.statement;
   const i = table.eventIndices.indexOf(eventIndex);
   const event = table.events[i];
   if (!event || event.type !== 'speech' || event.lastWord || event.sheriff || event.seat !== actor ||
       event.phase != null && event.phase !== 'day') return;
-  const speeches = table.events.slice(i).filter(e => e.type === 'speech' && e.seat === actor);
-  if (!clearDeclaration(speeches, boardSize(table.counts), role)) return;
   return origin;
 }
 

@@ -1,6 +1,6 @@
 import { isExile } from './ballot-scope.mjs';
 import { boardSize } from './board.mjs';
-import { citationClauses } from './language.mjs';
+import { citationClauses, clearDeclaration } from './language.mjs';
 import { check, concerns, currentVote, refers, reviewClause, topic } from './vote-origin.mjs';
 export { revises } from './vote-origin.mjs';
 
@@ -112,6 +112,11 @@ export function citationTable(table, counts = table.counts) {
     (s.mode === 'direct' || s.tentative) &&
     ['claim', 'checkWolf', 'checkGood', 'vote', 'abstain', 'pastVote', 'suspect', 'trust'].includes(s.kind) &&
     !origin(s)));
+  // 所有公开栏目共用同一份声明权限。原始语义和身份估计仍保留在原表。
+  for (const s of table.statements ?? []) {
+    if (s.actor !== s.speaker || s.kind !== 'claim' || s.mode !== 'direct') continue;
+    if (!clearDeclaration(sources.get(s.eventIndex) ?? [], s.role)) rejected.add(s);
+  }
   if (!revisions.length && !rejected.size && !contextual.size) return table;
   // 先匹配撤销范围，再核对同一条原文中的先后。只有原表认可的来源能重新生效。
   function revoked(s) {

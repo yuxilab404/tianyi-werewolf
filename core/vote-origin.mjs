@@ -26,6 +26,7 @@ export function refers(change, seat) {
 // 只撤回本人提到的主张。否定须修饰撤回本身，不能用前半句的否定替代。
 function cancellation(clause, previous) {
   const { body, kind, mention } = clause;
+  if (mention?.kind === 'withdraw' && mention.scope === 'claim' && !mention.denied) return { topic: 'claim' };
   if (mention?.denied && ['vote', 'check', 'checkWolf', 'checkGood', 'claim', 'suspect', 'trust'].includes(mention.kind)) {
     return { topic: topic(mention.kind), target: mention.target, role: mention.role,
       kind: check(mention.kind) || topic(mention.kind) === 'stance' ? mention.kind : undefined };

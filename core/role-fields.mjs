@@ -47,7 +47,7 @@ function respond({ rivalRole, rivals, challenges, contrary, assessments, rebutta
       case 'checkWolf': parts.push(`${by}报我查杀，我不认可这次指认。`); break;
       case 'suspect': parts.push(`${by}怀疑我。`); review = true; break;
       case 'vote': parts.push(`${by}说要投我。`); review = true; break;
-      case 'lean': parts.push(`${by}倾向投我，我不同意这个判断。`); break;
+      case 'lean': parts.push(`${by}倾向投我。`); review = true; break;
       case 'mention': clarify = `${by}提到投我，指的是这轮放逐吗？`; break;
     }
   }

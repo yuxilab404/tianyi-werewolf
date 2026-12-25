@@ -288,7 +288,7 @@ export function planSpeech(view, chosen, table, checks = [], change, sources = {
   }
   const issues = responseTo(view, evidence);
   if (issues.length) plan.challenges = issues;
-  if (issues.some(c => ['vote', 'suspect'].includes(c.kind))) {
+  if (issues.some(c => ['vote', 'suspect', 'lean'].includes(c.kind))) {
     const at = evidence.events.findLastIndex(e => e.seat === selfSeat && e.type === 'speech' &&
       !e.lastWord && !e.sheriff && e.text?.trim());
     const speech = at >= 0 ? (evidence.eventIndices?.[at] ?? at) : null;

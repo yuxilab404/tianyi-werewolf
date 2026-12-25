@@ -84,6 +84,8 @@ test('多人明确施压时合并相同质疑，仍回应独立点名的提问',
   const { action, audit } = decide({ ...day, events });
   assert.match(action.speech, /回应5号。.*平民.*2号、1号怀疑我。.*4号说要投我。/);
   assert.deepEqual(audit.plan.challenges.map(s => s.eventIndex), [1, 0, 2]);
+  const answer = decide({ ...day, events: [say(1, '我怀疑3号。'), say(2, '我倾向投3号。')] }).action.speech;
+  assert.equal(answer.match(/我不同意/g)?.length, 1);
 });
 
 test('请人复核前后的发言与票型须有本席在当时可见的对应记录', () => {
