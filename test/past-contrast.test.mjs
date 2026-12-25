@@ -59,7 +59,9 @@ for (const counts of [standardEight, standardTwelve]) {
     assert.doesNotMatch(decide({ ...base, events: mixed }).action.speech, /我是女巫|解药|救了|对跳/);
     for (const comment of ['我说的都不算。', '我刚才说的只是替别人传话。', '我说的都是举例。',
       '我说的是假的。', '我说的都是假的。']) {
-      for (const prior of [[speech(4, first.text + comment, 2)], [first, speech(4, comment, 2)]]) {
+      for (const prior of [[speech(4, first.text + comment, 2)], [first, speech(4, comment, 2)],
+        [speech(4, first.text + '我想了想，' + comment, 2)],
+        [first, speech(4, '等等。', 2), speech(7, '我怀疑8号。', 2), speech(4, comment, 2)]]) {
         for (const events of [prior, [...prior, speech(4, '举例：我是女巫。', 3)]]) {
           const result = decide({ ...base, events });
           assert.equal(result.audit.plan.rivals, undefined, comment);
