@@ -311,6 +311,28 @@ test('改变标点和重新点名不改变明确的日次，当前观点与当�
   }
 });
 
+test('陈述者与日期交换位置不改变前问，投票宾语与真正的时间补充仍在原窗口', () => {
+  for (const sep of ['，', '？']) {
+    for (const who of ['我', '他', '她', '别人']) {
+      for (const action of ['投了8号', '验了5号', '最怀疑6号']) {
+        for (const subject of [who + '昨天', '昨天' + who, '昨天，' + who, '第一晚' + who]) {
+          const line = '你现在最怀疑谁' + sep + subject + action + '。';
+          const { questions, answered } = askOnThirdDay(line);
+          assert.deepEqual(questions.map(q => q.topics), [['suspicion']], line);
+          assert.deepEqual(answered, ['suspicion'], line);
+        }
+      }
+    }
+  }
+  const own = askOnThirdDay('你现在最怀疑谁？昨天你投了我吗？');
+  assert.equal(own.questions.length, 2);
+  assert.ok(own.answered.includes('suspicion'));
+  assert.equal(own.questions.find(q => q.topics.includes('history')).timeRef.day, 2);
+  const keep = askOnThirdDay('你对5号的查验怎么看，你自己什么身份？');
+  assert.ok(keep.questions.some(q => q.topics.includes('identity')));
+  assert.deepEqual(askOnThirdDay('你最怀疑谁？我说的是昨天。').answered, []);
+});
+
 test('投票宾语不确定也有自己的谓词，投票日次不能覆盖前一问的判断', () => {
   for (const separator of ['，', '？', '以及']) {
     for (const target of ['他', '5号或7号']) {

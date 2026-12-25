@@ -384,10 +384,22 @@ function checkRequest(body, day, size) {
   return { about, checkDay, checkKind, checkRange };
 }
 
-// 先看主谓关系。“谁”可以是动作的发起者，也可以是待评价的人或听众报的查验对象。
+// 只看谓词前的施事。时间状语可位于人称两侧，动作宾语不改变发问或陈述的归属。
+function beforeAction(body, verb) {
+  return (verb ? body.slice(0, body.indexOf(verb)) : body).replace(/告诉我|给我/, '');
+}
+const otherActor = /他|她|\d+号|有人|别人|我/;
+const statementSubject = new RegExp('^(?:' + otherActor.source + ')');
+function changesSpeaker(body, verb) {
+  // 宾语前置（如“你对某席的报验”）只会阻止把查验归给听众，不能让听众失效。
+  if (!verb) return /^(?:我|他|她)/.test(body);
+  return statementSubject.test(beforeAction(body, verb).replace(night, '').replace(voteModifier, ''));
+}
+
+// “谁”可以是动作的发起者，也可以是待评价的人或听众报的查验对象。
 function asksListener(body, verb, request) {
-  const subject = (verb ? body.slice(0, body.indexOf(verb)) : body).replace(/告诉我|给我/, '');
-  if (/他|她|\d+号|有人|别人|我|听到|听说|你知道|你听见|你说过/.test(subject)) return false;
+  const subject = beforeAction(body, verb);
+  if (otherActor.test(subject) || /听到|听说|你知道|你听见|你说过/.test(subject)) return false;
   const ownsResult = /是你们?的?$/.test(subject) && checks.test(verb);
   if (/谁|哪[个位]/.test(subject) && !ownsResult && !/像狼|可疑|狼面/.test(verb)) return false;
   if (suspicion.test(verb)) return !specificRole.test(body);
@@ -643,12 +655,12 @@ function collect(event, eventIndex, size, view, pending, evidence) {
         break;
       }
       if (!item) {
-        if (assessment || query.test(body) && (predicate.test(body) || /[晚夜]/.test(body))) detached = true;
-        else if (/^(?:我|他|她)/.test(body)) {
-          if (predicate.test(body)) scope.detach(body);
+        const verb = body.match(predicate)?.[0];
+        if (assessment || query.test(body) && (verb || /[晚夜]/.test(body))) detached = true;
+        else if (changesSpeaker(body, verb)) {
+          if (verb) scope.detach(body);
           current = undefined;
-        }
-        else if (current && /[晚夜]上?$/.test(body) && !predicate.test(body)) {
+        } else if (current && /[晚夜]上?$/.test(body) && !verb) {
           // “第二夜，验了谁？”的出处要从时间状语开始。
           nightStart ??= start;
           prefix += body;
