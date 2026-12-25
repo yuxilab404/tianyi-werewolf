@@ -376,6 +376,23 @@ test('判断和被追问的成因分开取人、取日次，查验不能证明�
   }
 });
 
+test('前问只接收时间补充，后问能否解析都不影响已成立的判断与实投', () => {
+  for (const board of [eight, twelve]) {
+    const target = board === eight ? 7 : 11;
+    for (const join of ['，', '？']) {
+      for (const other of ['昨天的发言你怎么看？', '第一天，评价一下这段逻辑？',
+        '第一晚的情况你能解释一下吗？', '昨天那个笑话听懂了吗？', '昨天风向就变了。',
+        '第一天，场上风向就变了。', '昨天，你听懂那个笑话了吗？']) {
+        assert.ok(scopeTrial('你现在最怀疑谁' + join + other, board).doubt, other);
+        assert.deepEqual(scopeTrial('你昨天投了谁' + join + other, board).ballots, [target], other);
+      }
+      for (const tail of ['我问的是昨天。', '说的是第一天。', '指的是第一晚。', '在首投前。']) {
+        assert.ok(!scopeTrial('你最怀疑谁' + join + tail, board).doubt, tail);
+      }
+    }
+  }
+});
+
 test('票种阶段修饰的是投票，未给日次时仍按该票种核对', () => {
   for (const title of ['警长选举', '选警长', '竞选警长', '警长竞选']) {
     for (const moment of ['那次', '那会儿', '阶段', '的时候']) {
