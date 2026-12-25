@@ -149,7 +149,7 @@ test('改票原因在确认实投后随遗言说明，提交意图本身不能�
   assert.equal(vote.audit.change.reason, 'candidate-removed');
   const to = vote.action.actionData.targetSeat;
   const last = record => decide(state('SEER', { checks: [{ ...good, wolf: true }], actionType: 'LAST_WORD',
-    events: [...events, ...record], prior: [...prior, { day: 1, ...vote }] })).action.speech;
+    events: [...events, ...record], prior: [...prior, { day: 1, round: 1, ...vote }] })).action.speech;
   assert.doesNotMatch(last([]), /改票说明|实投/);
   assert.match(last([cast(3, to)]), new RegExp('【改票说明】.*4号.*' + to + '号.*候选'));
   assert.doesNotMatch(last([cast(3, 4)]), /改票说明/);
@@ -240,11 +240,54 @@ test('同时有两名在场查杀时预告合票条件，换线后解释为什�
   const before = [{ day: 2, ...first }];
   const vote = decide(state('SEER', { actionType: 'DAY_VOTE', day: 2, events, prior: before, checks }));
   assert.equal(vote.action.actionData.targetSeat, 4);
-  assert.match(vote.action.voteReason, /两.*查杀.*票型.*我投4号/);
-  const changed = { day: 2, ...vote };
+  assert.match(vote.action.voteReason, /两.*查杀.*改投另一席.*我投4号/);
+  const changed = { day: 2, round: 1, ...vote };
   const next = decide(state('SEER', { day: 3, events: [...events, cast(3, 4, 2)], prior: [...before, changed], checks }));
   assert.match(next.action.speech, /【改票说明】.*6号.*4号.*两.*查杀.*票型/);
   assert.doesNotMatch(next.action.speech, /已不在候选/);
+});
+
+test('改到另一张查杀不等于合票，自定义排序时不能据此归因', () => {
+  const checks = [{ ...good, wolf: true }, hit];
+  const first = decide(state('SEER', { day: 2, checks }));
+  const prior = [{ day: 2, round: 1, ...first }];
+  const events = [talk(3, first.action.speech, 2)];
+  const custom = createDecider({ ...versions, rank: rows => rows.sort((a, b) => a.target - b.target) });
+  const vote = custom(state('SEER', { actionType: 'DAY_VOTE', day: 2, events, prior, checks,
+    options: [{ actionType: 'DAY_VOTE', targets: [4, 5, 6] }] }));
+  assert.equal(vote.action.actionData.targetSeat, 4);
+  assert.deepEqual(vote.audit.votePredictions, {});
+  assert.doesNotMatch(vote.action.voteReason, /合票/);
+  const result = decide(state('SEER', { day: 3, checks, prior: [...prior, { day: 2, round: 1, ...vote }],
+    events: [...events, cast(3, 4, 2), talk(1, '3号，昨天为什么改投4号？', 3)] }));
+  assert.doesNotMatch(result.action.speech, /更新后的票型|按票型选择合票/);
+  assert.match(result.action.speech, /先前说投6号.*说不准/);
+  assert.equal(result.audit.delivery.speech.answers.find(a => a.topic === 'basis').delivered, false);
+});
+
+test('承诺改票和历史答问共用实际交付的理由，短稿只留事实时不核销原因', () => {
+  const checks = [{ ...good, wolf: true }];
+  const first = decide(state('SEER', { checks }));
+  assert.equal(first.audit.plan.target, 4);
+  const prior = [{ day: 1, round: 1, ...first }];
+  const events = [talk(3, first.action.speech)];
+  const vote = decide(state('SEER', { actionType: 'DAY_VOTE', events, prior, checks,
+    options: [{ actionType: 'DAY_VOTE', targets: [6] }] }));
+  prior.push({ day: 1, round: 1, ...vote });
+  events.push(cast(3, 6), talk(2, '3号，昨天为什么改投6号？', 2));
+  const answered = new Set();
+  for (const speech of [35, 57, 85, 210]) {
+    const reply = decide(state('SEER', { checks, prior, events, day: 2, limits: { speech } }));
+    const text = reply.action.speech;
+    assert.ok((text.match(/不在候选/g) ?? []).length <= 1);
+    const explained = text.includes('不在候选');
+    answered.add(explained);
+    assert.equal(reply.audit.delivery.speech.answers.find(a => a.topic === 'basis').delivered, explained);
+    const later = decide(state('SEER', { day: 3, checks, prior: [...prior, { day: 2, round: 1, ...reply }],
+      events: [...events, talk(3, text, 2)] }));
+    assert.equal(later.audit.plan.continuity.commitments[0].status, explained ? 'explained' : 'changed');
+  }
+  assert.equal(answered.size, 2);
 });
 
 test('压缩查验按完整短句读回，带标签和去标签都不丢失席位及阵营', () => {

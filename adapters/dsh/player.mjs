@@ -183,7 +183,7 @@ function respond(db, session, input, agentId, now, signal, previousText, player)
       const observed = rows.filter(row => row.type === 'turn' && !(replacing && row.slot === slot));
       check(!observed.some(r => isLate(r.view, view)), 'STALE_TASK');
       check(!previousView || view.alive.every(s => previousView.alive.includes(s)), 'REVIVED_SEAT');
-      const prior = earlier.map(r => ({ day: r.view.day, ...(isTwelve(view.counts) && { round: r.view.round }),
+      const prior = earlier.map(r => ({ day: r.view.day, round: r.view.round,
         action: r.action, audit: r.audit }));
       const { action, audit } = decide({ ...view, prior });
       // 十二人推理按本窗口的存活名单计数，常规夜间技能用结算前名单。

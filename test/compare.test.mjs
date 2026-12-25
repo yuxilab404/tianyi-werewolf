@@ -150,7 +150,7 @@ test('更正只沿用原局未被拒绝的行动，变更未来及结算不会�
   assert.equal(prior.length, 3);
   assert.deepEqual(prior[0].view.prior, []);
   assert.deepEqual(prior[1].view.prior, []);
-  assert.deepEqual(prior[2].view.prior, [{ day: 1, ...prior[1].original }]);
+  assert.deepEqual(prior[2].view.prior, [{ day: 1, round: 1, ...prior[1].original }]);
   const changed = structuredClone(records);
   changed[2].view.events.push({ type: 'vote', ...ballot(4, 5, 2) });
   changed[3].audit = { roles: { 3: 'VILLAGER' }, votes: [ballot(3, 4)] };

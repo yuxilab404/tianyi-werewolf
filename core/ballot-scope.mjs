@@ -7,15 +7,20 @@ export function ballotTopic(text) {
   if (exile.test(text)) return 'exile';
 }
 
-// 逗号后的投法继承票种。只有末尾单独的票种说明可以回指前面的投法。
+// 只读明示票种，只有末尾单独的票种说明可以回指前面的投法。
 // “我投甲，警徽票，我投乙”中间的标记只管乙，“我投甲，说的是警徽票”则回指甲。
-export function ballotTopics(clauses) {
+export function ballotCues(clauses) {
   const cues = clauses.map(ballotTopic);
   const last = cues.length - 1;
-  let topic;
   if (cues[last] && !/[0-9]|谁|哪|弃票|撤票|退水/u.test(clauses[last]) &&
-      cues.findIndex(Boolean) === last) topic = cues[last];
-  return cues.map(cue => {
+      cues.findIndex(Boolean) === last) cues.fill(cues[last]);
+  return cues;
+}
+
+// 陈述在同句内延续票种。问句由提问解析器按听众、日期和投票窗口延续。
+export function ballotTopics(clauses) {
+  let topic;
+  return ballotCues(clauses).map(cue => {
     topic = cue ?? topic;
     return topic;
   });
@@ -41,3 +46,27 @@ export function markBallots(parts, sheriff) {
 }
 
 export const isExile = statement => !statement.sheriff && !statement.ballot;
+
+// 同日可能既投了警长又参与放逐。先限定时间和轮次，再看提问的对象能否区分两张票。
+// 问话里的前提不能更改实投。系统未投只说明该窗口存在，不能据此认领某个目标。
+export function historyTopic(view, evidence, ref) {
+  if (ref.ballot) return ref.ballot;
+  const mine = rows => (rows ?? []).filter(b => b.actor === view.selfSeat);
+  const exile = mine(evidence.ballots), sheriff = mine(evidence.sheriffBallots);
+  for (const e of evidence.events ?? []) {
+    if (e.type === 'missedVote' && e.seat === view.selfSeat && typeof e.sheriff === 'boolean' &&
+        ['timeout', 'error', 'circuit'].includes(e.outcome)) (e.sheriff ? sheriff : exile).push(e);
+  }
+  if (!sheriff.length) return 'exile';
+  const day = ref.day ?? (ref.previous ? (view.round === 2 ? view.day : view.day - 1) :
+    Math.max(...[...exile, ...sheriff].map(b => b.day)));
+  const select = rows => rows.filter(b => b.day === day && (!ref.round || ref.round === b.round));
+  const dayVotes = select(exile), elections = select(sheriff);
+  if (!elections.length) return 'exile';
+  if (!dayVotes.length) return 'sheriff';
+  if (!ref.ambiguous && Object.hasOwn(ref, 'target')) {
+    const matches = b => b.target === ref.target;
+    if (dayVotes.some(matches) !== elections.some(matches)) return dayVotes.some(matches) ? 'exile' : 'sheriff';
+  }
+  return 'unknown';
+}

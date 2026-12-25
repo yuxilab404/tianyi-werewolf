@@ -3,16 +3,17 @@ import { confirmedSpeaking } from './speaking.mjs';
 import { boardSize, isSeatKey, isTwelve, isWolf } from './board.mjs';
 import { isTwelveAction, twelveData } from './twelve-actions.mjs';
 import { readTable } from './evidence.mjs';
+import { permitsForecast } from './language.mjs';
 import { forecastVotes } from './forecast.mjs';
 import { infer, weight } from './worlds.mjs';
-import { evaluateCandidates, rankCandidates, scoreAction, strategy } from './candidates.mjs';
+import { evaluateCandidates, rankCandidates, scoreAction, strategy, twelveStrategyVersion } from './candidates.mjs';
 import { reviewPlan, planSpeech } from './plans.mjs';
 import { deliver } from './speech.mjs';
 
 const daytime = new Set(['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN']);
 
-export const versions = Object.freeze({ algorithmVersion: 'local-rules-26', strategyVersion: strategy.version });
-export const twelveVersions = Object.freeze({ ...versions, strategyVersion: 'twelve-seat-v2' });
+export const versions = Object.freeze({ algorithmVersion: 'local-rules-27', strategyVersion: strategy.version });
+export const twelveVersions = Object.freeze({ ...versions, strategyVersion: twelveStrategyVersion });
 
 // 替换函数仅用于受控的本地对照。任务解析、合法性、可见性和提交仍由同一条路径负责。
 export function createDecider({ algorithmVersion, strategyVersion, semanticVersion, classify, predict = forecastVotes, weigh = weight,
@@ -128,7 +129,9 @@ function checkSelection(plan, approved) {
 
 function answerDelivery(plan, selected) {
   return plan.questions.flatMap(q => q.topics.map(topic => {
-    const approved = plan.answers.find(a => a.id === q.id && a.topic === topic);
+    const approvals = plan.answers.filter(a => a.id === q.id && a.topic === topic);
+    const approved = approvals.find(a => selected.some(s => s.field === a.field && a.variants.includes(s.variant))) ??
+      approvals.find(a => selected.some(s => s.field === a.field)) ?? approvals[0];
     const kept = selected.find(item => item.field === approved?.field);
     const delivered = Boolean(kept && approved.variants.includes(kept.variant));
     const result = { id: q.id, actor: q.actor, eventIndex: q.eventIndex, topic, delivered };
@@ -163,11 +166,30 @@ function evaluate(input, methods) {
   const { actionType, target } = selected;
   const change = daytime.has(actionType) ? reviewPlan(view, target, ballotTargets, estimates) : null;
   const customPlan = methods.plan !== planSpeech;
+  const standardScores = methods.rank === rankCandidates && methods.value === scoreAction;
   const snapshot = value => customPlan ? structuredClone(value) : value;
   const queries = {
     estimate: seat => snapshot(estimates[seat]), prediction: seat => votePredictions[seat],
+    forecast: seat => {
+      const reason = voteReasons[seat];
+      if (methods.predict !== forecastVotes || !reason) return;
+      const vote = table.statements.find(s => s.eventIndex === reason.eventIndex && s.actor === seat &&
+        s.speaker === seat && s.kind === 'vote' && s.target === reason.target &&
+        (s.mode === 'direct' || s.tentative));
+      if (!vote || vote.estimate?.conditional || vote.estimate?.withheld || vote.estimate?.conflict) return;
+      if (vote.estimate && !permitsForecast(input.events[vote.eventIndex], boardSize(view.counts),
+        vote.target, vote.estimate.anchor)) return;
+      return { ...reason };
+    },
     consequences: () => snapshot(selected),
     compare: () => snapshot(alternatives),
+    standardScores,
+    // 只移除预测票，保留原身份估计、候选、硬约束和同分次序。
+    withoutSupport: () => {
+      if (!standardScores || actionType !== 'DAY_SPEAK' || voting) return;
+      const rows = evaluateCandidates(view, {}, estimates, ballotTargets);
+      return rankCandidates(rows, view)[0]?.target;
+    },
     supports: (eventIndex, kind, target) => !methods.classify || table.statements.some(s =>
       s.eventIndex === eventIndex && s.actor === s.speaker && s.kind === kind && s.target === target &&
       s.estimate && !s.estimate.withheld && !s.estimate.conflict && !s.estimate.conditional && s.mode === 'uncertain'),
@@ -210,6 +232,7 @@ function evaluate(input, methods) {
         announced: confirmed.announced, tentative: confirmed.tentative } }) },
     alternatives, selected: { actionType, target, ...(isTwelve(view.counts) && { actionData: { ...actionData } }) },
     plan, delivery, change,
+    ...(voting && { ballotMethod: standardScores ? 'scoreVote' : 'custom' }),
     wolfProbabilities: Object.fromEntries(Object.entries(estimates).map(([s, v]) => [s, v.wolf])),
     roleCertainty: Object.fromEntries(Object.entries(estimates).map(([s, v]) => [s, v.certain])),
   };

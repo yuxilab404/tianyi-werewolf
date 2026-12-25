@@ -40,6 +40,22 @@ test('日间回应只按公开选警票核对竞选，不借用同日放逐实�
   assert(audit.delivery.speech.answers.every(a => a.delivered));
 });
 
+test('省略票种时以唯一匹配的票作答，同日两张票均符合时不擅自认领或否定前提', () => {
+  const records = [elect(7), vote(4)];
+  const ask = text => history(records, text);
+  const which = ask('昨天首投为什么投7号？');
+  assert.equal(which.questions[0].ballot.sheriff, true);
+  assert.deepEqual(which.requests[0].ballotEventIndices, [0]);
+  assert.match(which.history[0], /竞选首投我投了7号/);
+  assert.doesNotMatch(which.history[0], /记录不符|投了4号/);
+  assert.match(ask('昨天首投为什么投4号？').history[0], /放逐首投我投了4号/);
+  for (const text of ['昨天首投为什么投6号？', '昨天首投我想问你投给谁？', '昨天首投投了谁？']) {
+    const h = ask(text);
+    for (const q of h.requests) assert.equal(q.ballot, 'unknown');
+  }
+  assert.match(history([elect(7), vote(7)], '昨天首投为什么投7号？').history[0], /竞选票还是放逐票/);
+});
+
 test('警徽票首轮、重投、弃票和未核实按轮分开，主动追问两种票也不混用', () => {
   const events = [{ ...elect(4), private: true }, elect(9), elect(9), elect(null, 2), vote(3), vote(5, 2)];
   const first = history(events, '昨天警徽票首轮你投了谁？');

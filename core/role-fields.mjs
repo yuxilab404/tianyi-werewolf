@@ -47,6 +47,7 @@ function respond({ rivalRole, rivals, challenges, contrary, assessments }) {
       case 'suspect': parts.push(`${by}怀疑我。我不同意，请核对我的发言和票型。`); break;
       case 'vote': parts.push(`${by}说要投我。我不同意，请核对我前后表态。`); break;
       case 'lean': parts.push(`${by}倾向投我，我不同意这个判断。`); break;
+      case 'mention': parts.push(`${by}提到投我，请先核对我的发言和票型。`); break;
     }
   }
   return parts.join('');
@@ -141,7 +142,7 @@ export function addressAnswer(plan, fields, required, limit) {
       reply('suspicion', '判断依据', null, opinions);
     } else {
       // 票向和身份判断分开批准，同分时不靠轮序点人。
-      const compare = plan.lean && plan.stance?.suspicion === plan.target;
+      const compare = plan.stance?.suspicion === plan.target;
       suspicion = compare ? `我更怀疑${plan.target}号。` :
         plan.point?.kind === 'revealed' && plan.point.wolf ? `${plan.target}号已翻狼。` :
           '我还分不出谁最可疑。';
@@ -150,11 +151,18 @@ export function addressAnswer(plan, fields, required, limit) {
       reply('suspicion', current, null, opinions);
     }
   }
-  if (plan.continuity?.history) {
+  const history = plan.continuity;
+  const historyRequest = q => history?.requests?.find(r =>
+    r.id === q.id && r.actor === q.actor && r.eventIndex === q.eventIndex);
+  if (history?.history) {
     const key = fields.回应质疑 ? '票型核对' : '回应质疑';
-    fields[key] = plan.continuity.history;
+    fields[key] = history.history;
     for (const q of asks('history')) {
-      for (const topic of q.topics.filter(t => ['ballot', 'history', 'basis'].includes(t))) note(q, topic, key);
+      const request = historyRequest(q);
+      if (!request || request.ballot === 'unknown' || request.missing.length) continue;
+      if (q.topics.includes('ballot') && !request.missedEventIndices) note(q, 'ballot', key);
+      note(q, 'history', key);
+      if (request.driver && q.topics.includes('basis')) note(q, 'basis', key);
     }
   }
   const reason = plan.checkedWolf ? '查验结果' : fields.判断依据 ? '判断依据' :
@@ -172,18 +180,27 @@ export function addressAnswer(plan, fields, required, limit) {
       if (['assessment', 'suspicion', 'basis'].includes(topic)) note(q, topic, item.field ?? '回应提问');
     }
   }
+  // 同一疑点可由当前判断或完整的两席比较答复。比较没有回答全桌最可疑的人是谁。
+  const comparison = assessments.find(a => a.field === '判断依据' && a.suspicion === plan.target && a.suspicion);
+  if (comparison) {
+    const bound = opinions.filter(q => q.about?.length === 1 && q.about[0] === comparison.suspicion);
+    reply('suspicion', comparison.field, null, bound);
+  }
   for (const q of asks('basis')) {
     // 公开结果不含选验理由，投票依据也不能解释为什么查某人或声明身份。
     if (q.topics.some(t => ['assessment', 'checks', 'identity'].includes(t)) ||
         assessments.some(a => a.id === q.id)) continue;
+    // 泛问计划可解释当前倾向。指定投法只有在本轮确实表达该倾向或承诺时才有对应理由。
+    if (q.topics.includes('plan') && q.timeRef && (q.timeRef.ambiguous ||
+        Object.hasOwn(q.timeRef, 'target') &&
+        (q.timeRef.target === null || q.timeRef.target !== plan.target || !(plan.lean || plan.committed)))) continue;
     const field = q.topics.includes('suspicion') && byCheck(q) ? '查验结果' :
       matches(q, plan.target) ? reason : undefined;
-    if (q.topics.includes('history') || !fields[field]) continue;
+    // 只有问题里明确绑定了当前计划或怀疑对象，才能用本轮依据作答。
+    // 单独的“为什么”可能追问的是历史行动或另一条主张。
+    if (!q.topics.some(t => t === 'plan' || t === 'suspicion') ||
+        q.topics.includes('history') || !fields[field]) continue;
     note(q, 'basis', field);
-    if (!q.topics.some(t => ['suspicion', 'plan', 'identity', 'checks'].includes(t))) {
-      if (!recipients.has(field)) recipients.set(field, new Set());
-      recipients.get(field).add(q.actor);
-    }
   }
   const dependsOn = {};
   const bind = (key, ...refs) => {
@@ -203,11 +220,14 @@ export function addressAnswer(plan, fields, required, limit) {
   }
   const covers = ({ id, field, topic }, text, i) => {
     if (degraded?.field === field) return false;
+    const q = questions.find(q => q.id === id);
+    if (topic === 'basis' && q?.topics.includes('history')) return historyRequest(q)?.basisVariants?.includes(i);
     if (field === '查验结果') return checkCovers(id, i);
     if (field === '回应提问') return choices[i].ids.has(id);
-    if (field === '回应质疑') {
-      const proof = assessments.find(a => a.id === id && a.field === field);
-      return !proof || text.includes(proof.text[0]);
+    if (field === '回应质疑' || field === '判断依据') {
+      const proof = topic === 'suspicion' && comparison?.field === field && q?.about?.[0] === comparison.suspicion
+        ? comparison : assessments.find(a => a.id === id && a.field === field);
+      return !proof || proof.text.some(s => text.includes(s));
     }
     return topic !== 'suspicion' || field !== current || text.includes(suspicion);
   };

@@ -13,7 +13,8 @@ function visibleEvents(view) {
     if (!inWindow(view, event)) continue;
     const { type, seat, text, lastWord, target } = event;
     if (type === 'speech' || type === 'vote' || type === 'sheriffVote') {
-      const key = JSON.stringify([type, event.day, event.round, seat, !!event.sheriff, !!lastWord, text]);
+      const key = JSON.stringify([type, event.day, event.round, seat, !!event.sheriff, !!lastWord, text,
+        type === 'vote' && event.ballot]);
       if (seen.has(key)) {
         if (type !== 'speech' && target !== seen.get(key)) throw new Error('同轮实投记录冲突');
         continue;
@@ -71,7 +72,8 @@ function tabulate(view, events, indices, parsed) {
     if (e.type === 'sheriffVote') {
       sheriffBallots.push({ day: e.day, round: e.round, actor, target: e.target, eventIndex, sheriff: true });
     }
-    if (e.type === 'vote') {
+    // 冲突或未知的票种留在原文，不进入放逐票线，也不能核销放逐承诺。
+    if (e.type === 'vote' && isExile(e)) {
       const promise = votes.get(actor);
       const ballot = { day: e.day, round: e.round, actor, target: e.target, promised: null, eventIndex };
       if (promise && !promise.tentative) {
@@ -89,7 +91,8 @@ function tabulate(view, events, indices, parsed) {
       const { kind, target, mode, tentative } = s;
       // 警上可以报身份、报查验。竞选拉票与放逐表态没有共用的承诺。
       if (!isExile(s) && (kind === 'vote' || s.scope === 'vote')) continue;
-      if (s.estimate?.conflict || s.estimate?.withheld || actor !== s.actor || mode !== 'direct' && mode !== 'denied' && !tentative &&
+      if (s.estimate?.conflict || s.estimate?.withheld || actor !== s.actor || kind !== 'invalidate' &&
+          mode !== 'direct' && mode !== 'denied' && !tentative &&
           !(s.estimate && (kind !== 'vote' || s.scope === 'vote'))) continue;
       const item = { actor, target, kind, eventIndex, day: e.day };
       if (s.estimate) item.estimate = s.estimate;

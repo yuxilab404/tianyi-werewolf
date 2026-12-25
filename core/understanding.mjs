@@ -232,8 +232,9 @@ export function corroborate(rules, estimated) {
   const committed = new Set();
   const byEvent = new Map();
   // 不一致的票意只撤回它之前的承诺，之后双方认可的新表态照常成立。
-  const undo = ({ speaker, day, round, eventIndex }) => ({ day, eventIndex, speaker, actor: speaker, target: null,
-    kind: 'withdraw', mode: 'direct', scope: 'vote', ...(round != null && { round }) });
+  // 失去引用资格是系统的判断，不能冒充玩家主动撤票。它只清理已有方向，不作立场证据。
+  const invalidate = ({ speaker, day, round, eventIndex }) => ({ day, eventIndex, speaker, actor: speaker, target: null,
+    kind: 'invalidate', mode: 'uncertain', scope: 'vote', ...(round != null && { round }) });
   const at = index => {
     if (!byEvent.has(index)) byEvent.set(index, { kept: [], unsettled: null });
     return byEvent.get(index);
@@ -255,10 +256,10 @@ export function corroborate(rules, estimated) {
     const firm = !s.ballot && checked.has(s.kind) && s.actor === s.speaker && (s.mode === 'direct' || s.tentative);
     const support = s.kind === 'vote' && !s.tentative ? committed : agreed;
     if (!firm || support.has(same(s)) || s.kind === 'vote' && estimated.voteSource === 'rules') entry.kept.push(s);
-    else if (s.kind === 'vote') entry.kept.push(undo(s));
+    else if (s.kind === 'vote') entry.kept.push(invalidate(s));
   }
   // 模型一侧的不一致没有可比的先后位置，只用来作废更早发言中的承诺。
   const statements = [...byEvent].sort(([a], [b]) => a - b)
-    .flatMap(([, { kept, unsettled }]) => unsettled ? [undo(unsettled), ...kept] : kept);
+    .flatMap(([, { kept, unsettled }]) => unsettled ? [invalidate(unsettled), ...kept] : kept);
   return { statements, claims: rules.claims };
 }

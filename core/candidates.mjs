@@ -8,6 +8,7 @@ export const strategy = Object.freeze({
   voteImpact: 0.35, support: 0.045, information: 0.035,
   consensus: 6, certainFinish: 10, poison: 0.58, shoot: 0.46,
 });
+export const twelveStrategyVersion = 'twelve-seat-v2';
 const round = n => Math.round(n * 1e6) / 1e6;
 
 // 只有硬约束才能判定某个条件必然成立。保留旧的纯数值评测输入。

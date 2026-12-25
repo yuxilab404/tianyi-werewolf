@@ -2,6 +2,7 @@ import { eightSeats, isSeatNumber, twelveSeats } from './board.mjs';
 import { ballotTopic, markBallots } from './ballot-scope.mjs';
 import { speechTokens, speechLines } from './seat-text.mjs';
 import { claimRoles } from './speech-fields.mjs';
+import { superseded } from './vote-origin.mjs';
 
 // 发言是公开的说法。每个座位的声明和票向仅从本人明确陈述中提取。
 const basicRoles = new Map([
@@ -447,13 +448,20 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
 
     // 公开引用核对时复用完整分句、票种、归属和否定作用域。原始识别输出不增加字段。
     if (inspect && !(introducing && !part.end && next)) {
+      // 逗号后的票意可能受前一分句制约。前件没有辨明时，仍保留原始判断供推理，
+      // 但不把后件单独拿给他人举证。句末、独立栏目和引号层级隔离这个约束。
+      const dependent = before?.scope === scope && !before.end && !before.fieldBoundary &&
+        before.unresolved && (vote || kind === 'unknown' && body.includes('票'));
+      part.unresolved = kind === 'unknown' && !part.framed && !ownTopic.test(value) &&
+        !scope.parent && !reported && !conditional;
       const personal = actor === speaker && !reported && !conditional && !scope.parent && !scope.nonPersonal &&
         !directed && !part.question && field !== '追问' && field !== '争票';
       inspect({
         ...(part.disavowed && !conditional && !reported && !part.question && !denial.test(body) &&
           (actor === speaker || actor == null) && { mention: { kind, target, role, denied: true } }),
         body, ballot: part.ballot, actor, kind, mode, target, tentative, role, scope: subject,
-        personal: personal && !part.framed,
+        start: part.start, end: part.endOffset, field,
+        personal: personal && !part.framed, dependent: !!dependent,
         ...(personal && part.framed && { revokeOnly: true }),
       });
     }
@@ -484,11 +492,46 @@ export function citationClauses(event, size) {
   const roles = claimRoles(size).includes('GUARD') ? guardRoles : basicRoles;
   parseSpeech(event, 0, size, c => {
     if ((c.personal || c.revokeOnly) && (c.kind === 'unknown' || c.kind === 'vote' && c.mode === 'uncertain')) {
-      c.mention = citationMention(c.body, c.actor, roles);
+      const direction = c.kind === 'unknown' && c.personal && !c.dependent && ballotMention(c.body);
+      c.mention = direction || citationMention(c.body, c.actor, roles);
     }
     clauses.push(c);
   });
   return clauses;
+}
+
+// 以票作主语、席号作唯一宾语，区分原方向、改向和否定。否定改向不能反推本人投谁。
+// 非标准改向只使旧方向失效，不授权新承诺或新预测。普通票型论证没有这个谓宾结构。
+const ballotSubject = /^(?:我的?|这(?:一)?)?票(?:还|先|暂时|暂|就|也|肯定|一定|决定|确定|准备|打算)?(?:会|要|想)?/u;
+const placement = /^(不再|不会|不|没)?(?:(改|转|换)(?:成|为|到|给|投给?)|(?:搁|放|落|压|押|挂|投|扔|丢)(?:在|到|给|向)?|给|归|在|指向|偏向|倾向于?)([1-9]\d*)号?$/u;
+
+function ballotMention(body) {
+  const subject = ballotSubject.exec(body);
+  if (!subject) return;
+  const match = placement.exec(body.slice(subject[0].length));
+  if (!match) return;
+  const [, denied, redirect, seat] = match;
+  if (denied && redirect) return;
+  return { kind: 'vote', target: +seat, denied: !!denied, changed: !denied, forecast: !denied && !redirect };
+}
+
+// 模型独立识别的票向可以进入争票推演。回到原始席号所在分句检查作用域，
+// 不从同一事件里的另一处提及借用主语，也不因此产生公开票意或改票证据。
+export function permitsForecast(event, size, target, anchor) {
+  if (!Array.isArray(anchor) || event?.type !== 'speech' || event.sheriff || event.lastWord) return false;
+  const [start, end] = anchor;
+  const tokens = speechTokens(event.text, size).filter(t => t.target);
+  if (!tokens.some(t => t.target === target && t.start === start &&
+      (t.end === end || t.end + 1 === end && event.text[t.end] === '号'))) return false;
+  const clauses = citationClauses(event, size);
+  const at = clauses.findIndex(c => c.start <= start && end <= c.end);
+  const c = clauses[at];
+  if (!c?.personal || c.dependent || c.actor !== event.seat || c.ballot || c.mention?.denied ||
+      c.field && !['当前判断', '行动计划'].includes(c.field)) return false;
+  if (superseded(event, clauses, at, target)) return false;
+  if (c.kind === 'vote') return c.target === target && (c.mode === 'direct' || c.tentative);
+  return c.kind === 'unknown' && c.mention?.forecast === true && c.mention.target === target &&
+    tokens.filter(t => t.start >= c.start && t.end <= c.end).length === 1;
 }
 
 // 对本人说法拆出否定的宾语，仍按原来的主张语法识别。这里只能阻止引用，

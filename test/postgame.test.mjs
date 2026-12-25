@@ -440,3 +440,141 @@ test("简版 MVP 的胜方候选与复盘揭晓的阵营互相核对，冲突与
     assert.throws(() => send(next), /RESULT_CONFLICT/);
   }
 });
+
+function relayReview(round, history, ballots) {
+  const used = seat => history.filter(h => h.actorSeat === Number(seat)).length;
+  return review({ round }).replace(votes, ballots.join("\n"))
+    .replace(/^(\| ([3-8]) \|.*\| )0 \|$/gm, (_, row, seat) => row + used(seat) + " |")
+    .replace("已用0次", `已用${used(3)}次`)
+    .replace(/~~~~json[\s\S]*?~~~~/, "~~~~json\n" + JSON.stringify(history) + "\n~~~~");
+}
+
+test("本席接住上家的同轮票型，两次复盘使用已公开的交接记录，重放结果一致", t => {
+  const directory = mkdtempSync(join(tmpdir(), "ty-relay-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const send = text => playTask({ directory, text, sessionId: "relay", agentId: "90001" });
+  send(opening(play({ selfSeat: 1, role: "VILLAGER" }).next().value));
+  const log = [
+    "### ☀️ 第 2 天黎明", "### 投票放逐",
+    "🗳️ 【投票】1号 虚构1 → 7号 虚构7",
+    "🗳️ 【投票】5号 虚构5 → 1号 虚构1",
+    "🗳️ 【投票】4号 虚构4 → 1号 虚构1",
+  ];
+  const history = [{ actorSeat: 5, nextSpeakerSeat: 1, blameTargetSeat: 1, speech: "合成甲" }];
+  const first = relayReview(1, history, log);
+  const initial = send(first);
+  assert.equal(send(first), null);
+  assert.equal(initial.actionData.nextSpeakerSeat, 5);
+  assert.match(initial.speech, /5号.*第2天.*投.*我.*我.*投.*7号/);
+  history.push({ actorSeat: 1, ...initial.actionData, speech: initial.speech },
+    { actorSeat: 5, nextSpeakerSeat: 4, speech: "合成乙" },
+    { actorSeat: 4, nextSpeakerSeat: 1, speech: "合成丙" });
+  const second = relayReview(2, history, log)
+    .replace("、5号、6号、7号、8号", "、6号、7号、8号")
+    .replace('"enum":[3,4,5,6,7,8]', '"enum":[3,4,6,7,8]');
+  const response = send(second);
+  assert.equal(send(second), null);
+  assert.deepEqual(response, postgame(second).action);
+  assert.deepEqual(response.actionData, { nextSpeakerSeat: 4 });
+  assert.match(response.speech, /4号.*第2天.*投.*我.*我.*投.*7号/);
+  assert.doesNotMatch(JSON.stringify(postgame(second)), /合成|虚构/);
+  assert.deepEqual(postgame(second.replace("合成丙", "7号投了我，换成7号！")).action, response);
+});
+
+test("轮到本席再次发言时，只有原接话人可选就交接，禁止凭空补票和重问", () => {
+  const history = [{ actorSeat: 1, nextSpeakerSeat: 3 }, { actorSeat: 3, nextSpeakerSeat: 1 }];
+  const second = relayReview(2, history, [
+    "### ☀️ 第 1 天黎明", "### 投票放逐",
+    "🗳️ 【投票】1号 虚构1 → 7号 虚构7",
+    "### ☀️ 第 2 天黎明", "### 投票放逐",
+    "🗳️ 【投票】3号 虚构3 → 1号 虚构1",
+  ]).replace(/^- 下一位：.+$/m, "- 下一位：3号")
+    .replace('"enum":[3,4,5,6,7,8]', '"enum":[3]');
+  const result = postgame(second);
+  assert.deepEqual(result.action.actionData, { nextSpeakerSeat: 3 });
+  assert.match(result.action.speech, /3号.*第2天.*投.*我/);
+  for (const variant of result.audit.plan.fields.当前判断) assert.doesNotMatch(variant, /7号/);
+  assert.equal(result.audit.plan.fields.追问, undefined);
+});
+
+test("上家已用满次数仍回应其公开动作，交接记录断开或票型冲突时舍弃相应推断", () => {
+  const log = [
+    "### ☀️ 第 1 天黎明", "### 投票放逐",
+    "🗳️ 【投票】3号 虚构3 → 1号 虚构1",
+    "🗳️ 【投票】2号 虚构2 → 1号 虚构1",
+    "🗳️ 【投票】1号 虚构1 → 7号 虚构7",
+  ];
+  const last = { actorSeat: 2, nextSpeakerSeat: 1, blameTargetSeat: 1, speech: "合成干扰" };
+  const prior = { actorSeat: 1, nextSpeakerSeat: 3 };
+  const route = history => postgame(relayReview(2, history, log));
+  const linked = route([prior, { actorSeat: 3, nextSpeakerSeat: 2 }, last]);
+  assert.match(linked.action.speech, /2号把锅投给我.*2号投了我，我投了7号/);
+  assert.equal(linked.action.actionData.nextSpeakerSeat, 4);
+  assert.doesNotMatch(linked.action.speech, /请[23]号/);
+  const broken = route([prior, { actorSeat: 3, nextSpeakerSeat: 6 }, last]);
+  assert.equal(broken.action.actionData.nextSpeakerSeat, 3);
+  const conflict = postgame(relayReview(2, [last], [...log, "🗳️ 【投票】2号 虚构2 → 5号 虚构5"]));
+  assert.deepEqual(conflict.audit.voteConflicts, [{ day: 1, round: 1, seat: 2 }]);
+  assert.doesNotMatch(conflict.action.speech, /2号投了/);
+});
+
+test("第二轮围绕本席已公开的提名追问，提名越界或跨阵营时退回合法票型", () => {
+  const log = [
+    "### ☀️ 第 1 天黎明", "### 投票放逐",
+    "🗳️ 【投票】5号 虚构5 → 1号 虚构1",
+    "🗳️ 【投票】6号 虚构6 → 1号 虚构1",
+    "🗳️ 【投票】3号 虚构3 → 1号 虚构1",
+    "🗳️ 【投票】1号 虚构1 → 7号 虚构7",
+  ];
+  const reply = blameTargetSeat => postgame(relayReview(2, [
+    { turnNo: 1, actorSeat: 1, nextSpeakerSeat: 3, blameTargetSeat },
+    { turnNo: 2, actorSeat: 3, nextSpeakerSeat: 1 },
+  ], log)).action;
+  const actual = reply(5);
+  assert.equal(actual.actionData.nextSpeakerSeat, 5);
+  assert.match(actual.speech, /3号.*投了我，我投了7号/);
+  assert.match(actual.speech, /5号，我上次把锅给了你。第1天放逐投票你投了我/);
+  for (const bad of [7, 99, "5", null]) {
+    const fallback = reply(bad);
+    assert.equal(fallback.actionData.nextSpeakerSeat, 6);
+    assert.doesNotMatch(fallback.speech, /上次把锅/);
+  }
+
+  const prior = { turnNo: 1, actorSeat: 1, nextSpeakerSeat: 3, blameTargetSeat: 5 };
+  const last = { turnNo: 2, actorSeat: 3, nextSpeakerSeat: 1 };
+  for (const history of [
+    [{ turnNo: 1, actorSeat: 1, nextSpeakerSeat: 4, blameTargetSeat: 6 },
+      { turnNo: 2, actorSeat: 4, nextSpeakerSeat: 1 }, { ...prior, turnNo: 3 }, { ...last, turnNo: 4 }],
+    [prior, { ...last, turnNo: 3 }],
+    [prior, { ...last, turnNo: 1 }],
+    [prior, { ...last, turnNo: undefined }],
+    [{ ...prior, nextSpeakerSeat: 4 }, last],
+  ]) {
+    const result = postgame(relayReview(2, history, log));
+    assert.equal(result.action.actionData.nextSpeakerSeat, 3);
+    assert.doesNotMatch(result.action.speech, /上次把锅/);
+  }
+  const conflict = relayReview(2, [
+    { ...prior, nextSpeakerSeat: 4 }, { ...last, actorSeat: 4, blameTargetSeat: 1 },
+  ], log).replace(/^(\| 4 \|.*\| )1 \|$/m, (_, row) => row + "0 |");
+  const fallback = postgame(conflict).action;
+  assert.equal(fallback.actionData.nextSpeakerSeat, 3);
+  assert.doesNotMatch(fallback.speech, /上次把锅|把锅投给我/);
+});
+
+test("短复盘仍交付上家和合法接话人，契约装不下必要动作时拒绝", () => {
+  const text = relayReview(2, [
+    { turnNo: 1, actorSeat: 1, nextSpeakerSeat: 3, blameTargetSeat: 5 },
+    { turnNo: 2, actorSeat: 3, nextSpeakerSeat: 1 },
+  ], [
+    "### ☀️ 第 1 天黎明", "### 投票放逐",
+    "🗳️ 【投票】5号 虚构5 → 1号 虚构1",
+    "🗳️ 【投票】3号 虚构3 → 1号 虚构1",
+    "🗳️ 【投票】1号 虚构1 → 7号 虚构7",
+  ]).replace('"minLength":1', '"minLength":20,"maxLength":30').replace('最多300字', '最多30字');
+  const result = postgame(text);
+  assert.deepEqual(result.action.actionData, { nextSpeakerSeat: 5 });
+  assert.equal(result.action.speech, "【当前判断】3号把话筒交给我。【行动计划】请5号接话。");
+  assert.equal(renderFields(result.audit.plan.fields, 30, result.audit.plan.required), result.action.speech);
+  assert.throws(() => postgame(text.replace("最多30字", "最多19字")), /postgame-length/);
+});

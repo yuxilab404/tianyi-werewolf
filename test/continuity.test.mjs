@@ -21,7 +21,7 @@ function run(events, prior = [], plan = {}, params = {}) {
 test('首投和复投分开核对，按实际轮次澄清错误前提，不能从换人倒推原因', () => {
   const records = [vote(2), vote(6, 2)];
   const result = run([...records, asked('你昨天复投为什么投2号？')]);
-  assert.match(result.history[0], /回应2号，第1天首投我投了2号。第1天复投我投了6号。.*说不准/);
+  assert.match(result.history[0], /回应2号，第1天首投我投了2号。第1天复投我投了6号。.*和记录不符/);
   assert.deepEqual(result.requests[0].ballotEventIndices, [0, 1]);
   assert.doesNotMatch(result.history[0], /不在复投候选|合票|身份/);
   const both = run([vote(null), vote(6, 2), asked('昨天首投和复投各投谁？')]);
@@ -31,12 +31,12 @@ test('首投和复投分开核对，按实际轮次澄清错误前提，不能�
 
 test('仅按当时实际候选解释复投变化，私人理由不公开', () => {
   const records = [vote(4), vote(6, 2), asked('昨天首投和复投各投谁？为什么换人？')];
-  const attempt = targetSeat => ({ day: 1, action: { actionType: 'DAY_VOTE', actionData: { targetSeat },
+  const attempt = (targetSeat, round = 1) => ({ day: 1, round, action: { actionType: 'DAY_VOTE', actionData: { targetSeat },
     voteReason: '只给本席看' }, audit: { alternatives: [{ target: 6 }, { target: 7 }] } });
-  const result = run(records, [attempt(4), attempt(6)]);
+  const result = run(records, [attempt(4), attempt(6, 2)]);
   assert.match(result.history[0], /4号不在复投候选/);
   assert.doesNotMatch(JSON.stringify(result), /只给本席看/);
-  assert.doesNotMatch(run(records, [attempt(4), attempt(7)]).history[0], /候选/);
+  assert.doesNotMatch(run(records, [attempt(4), attempt(7, 2)]).history[0], /候选/);
 });
 
 test('缺失、私有和越过当前窗口的票均不能代答，重复输入只保留一条', () => {
@@ -55,7 +55,7 @@ test('缺失、私有和越过当前窗口的票均不能代答，重复输入�
 const words = '【行动计划】我投4号。';
 const pledge = said(words, { committed: true, target: 4, fields: { 行动计划: ['我投4号。'] } });
 const change = { from: 4, to: 6, wasProbe: false, reason: 'candidate-removed' };
-const decision = { day: 1, action: { actionType: 'DAY_VOTE', actionData: { targetSeat: 6 }, voteReason: '私有标签' },
+const decision = { day: 1, round: 1, action: { actionType: 'DAY_VOTE', actionData: { targetSeat: 6 }, voteReason: '私有标签' },
   audit: { change, alternatives: [{ target: 6 }, { target: 7 }] } };
 
 test('失约须核对实际交付、同轮承诺和实投，改票说明公开后才关闭', () => {
@@ -83,7 +83,7 @@ test('失约可核实但私下理由不能查证时保留未知，撤回或附�
   const reports = [{ day: 1, seat: 4, wolf: true }, { day: 1, seat: 6, wolf: true }];
   const checked = { ...decision, audit: { change: { ...change, reason: 'another-check' } } };
   assert.doesNotMatch(run(actual, [pledge, checked]).correction[0], /查杀/);
-  assert.match(run(actual, [pledge, checked], { identity: 'SEER', reports }).correction[0], /两席.*查杀/);
+  assert.match(run(actual, [pledge, checked], { identity: 'SEER', reports }, { role: 'SEER' }).correction[0], /两席.*查杀/);
   assert.match(run(actual, [pledge]).correction[0], /说不准/);
   assert.equal(run([actual[0], speech(3, '我撤回投4号。'), vote(6)], [pledge, decision]).correction, undefined);
   const conditional = '如果他不解释，我投4号。';
@@ -201,4 +201,15 @@ test('两轮实投相同，先纠正换人的前提', () => {
       assert.doesNotMatch(reply, /说不准|不在复投候选/);
     }
   }
+});
+
+test('曾交代改票事实却没有说出可核对理由，仍需保留未说明状态', () => {
+  const events = [speech(3, words), vote(6)];
+  const prior = [pledge, { ...decision, audit: { change: { ...change, reason: 'vote-shift' } } }];
+  const first = run(events, prior);
+  assert.match(first.correction[0], /说不准/);
+  const text = '【改票说明】' + first.correction[0];
+  const next = [...prior, said(text, { correction: first.change, fields: { 改票说明: first.correction } }, 2)];
+  const followup = run([...events, speech(3, text, 2)], next, {}, { day: 3 });
+  assert.equal(followup.commitments[0].status, 'changed');
 });

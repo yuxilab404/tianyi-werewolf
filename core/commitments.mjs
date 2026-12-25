@@ -32,7 +32,7 @@ export function reasonText({ from, reason }, self) {
   switch (reason) {
     case 'candidate-removed': return `${earlier}已不在候选里。`;
     case 'known-good': return `我已确认${earlier}是好人。`;
-    case 'another-check': return '两席都是我的查杀，按更新后的票型合票。';
+    case 'another-check': return '两席都是我的查杀，这轮我改投另一席。';
     case 'known-wolf': return '有可投的确定狼人。';
     case 'evidence-updated': return `我对${earlier}的身份判断有变化。`;
     case 'vote-shift': return '我重新比较了各票向的出局风险。';
