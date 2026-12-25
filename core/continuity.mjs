@@ -163,7 +163,25 @@ function voteRecords(view, evidence, source, election) {
   return records.sort((a, b) => a.day - b.day || a.round - b.round);
 }
 
-function historyFor(view, plan, ballots, sheriffBallots, checks, evidence) {
+// 从已核实的公开关注和同轮实投核对排序，不引用私下理由、技能或具体分数。
+function rankedReason(view, turns, ballot, request) {
+  if (!ballot.target || ballot.round !== 1) return;
+  const turn = turns.findLast(t => t.day === ballot.day && t.round === ballot.round &&
+    t.eventIndex < ballot.eventIndex);
+  if (!turn || turn.plan.target !== ballot.target || turn.plan.stance?.strength !== 'attention' ||
+      !turn.delivered('当前判断')?.includes('关注' + ballot.target + '号')) return;
+  const vote = view.prior[turn.index + 1];
+  if (vote?.day !== ballot.day || (vote.round ?? 1) !== ballot.round || !ballotAction(vote) ||
+      targetOf(vote) !== ballot.target || vote.audit?.selected?.actionType !== 'DAY_VOTE' ||
+      vote.audit.selected.target !== ballot.target || vote.audit.change) return;
+  const [winner, ...others] = vote.audit.alternatives ?? [];
+  if (winner?.target !== ballot.target || !others.length || !others.every(o => Number.isFinite(o.score) && winner.score > o.score)) return;
+  request.voteIndex = turn.index + 1;
+  request.speechEventIndex = turn.eventIndex;
+  return '当时我已公开关注' + ballot.target + '号，比较出局风险和票型后他排在首位，不等于认定他是狼。';
+}
+
+function historyFor(view, plan, ballots, sheriffBallots, checks, evidence, turns) {
   const requests = [];
   const replies = new Map();
   for (const q of plan.questions ?? []) {
@@ -208,6 +226,9 @@ function historyFor(view, plan, ballots, sheriffBallots, checks, evidence) {
       if (ref.changed && first && runoff && first.target === runoff.target) {
         reason = '两轮实投没有变化。';
       } else if (!election && aboutRunoff) reason = runoffReason(view, evidence, first, runoff, request);
+      else if (!election && !correction && !missing.length && selected.length === 1) {
+        reason = rankedReason(view, turns, selected[0], request);
+      }
       if (!reason) reason = correction ? '' : '当时的理由我暂时说不准。';
     }
     const text = facts + reason;
@@ -329,7 +350,7 @@ export function continuityFor(view, plan, table) {
   const ballots = evidence.ballots.filter(own);
   const sheriffBallots = (evidence.sheriffBallots ?? []).filter(own);
   const commitments = checkPledges(view, turns, ballots, evidence);
-  const history = historyFor(view, plan, ballots, sheriffBallots, commitments, evidence);
+  const history = historyFor(view, plan, ballots, sheriffBallots, commitments, evidence, turns);
   const due = commitments.filter(c => c.status === 'changed');
   const outstanding = due.findLast(c => history.requests.some(q => !q.ballot && q.day === c.day)) ??
     due.findLast(c => c.day >= view.day - 1);

@@ -109,8 +109,48 @@ function sharesBasis(plan, subject, proof) {
   return subject === target && proof.position === point.kind && proof.other === point.other;
 }
 
+// 只回答提问所指的关系。提问者给出的前提不能充当报验、站边或投票证据。
+function positionAnswer(q, plan, evidence, signals) {
+  const [a, b] = q.about ?? [];
+  const proof = (fact, text, rows = []) => ({ kind: q.aspect, fact,
+    eventIndices: rows.map(r => r.eventIndex), text: [text] });
+  if (q.aspect === 'counterclaim') {
+    const claims = evidence.statements.filter(s => direct(s, s.actor) && s.kind === 'claim' &&
+      s.role === 'SEER' && evidence.claims[s.actor] === s.role);
+    const names = [...new Set(claims.map(c => c.actor))].map(seat => seat + '号').join('、');
+    const text = names ? '我能核实的公开跳预有' + names + '。' : '我暂时核不准有谁对跳。';
+    return proof(text, text, claims);
+  }
+  if (q.aspect === 'comparison') {
+    const votes = evidence.ballots.filter(isExile);
+    const left = votes.findLast(v => v.actor === a &&
+      votes.some(o => o.actor === b && o.day === v.day && o.round === v.round));
+    const right = left && votes.findLast(v => v.actor === b && v.day === left.day && v.round === left.round);
+    const pair = a + '号和' + b + '号';
+    const focus = plan.stance?.strength === 'attention' && q.about.includes(plan.target)
+      ? '我优先核对' + plan.target + '号的理由，' : '';
+    if (!right) return proof(pair, pair + '缺少同轮票型对照，' + focus + '仅凭点名不能定性。');
+    const fact = voteAt(left) + (left.target === right.target ? pair + '都' + cast(left) :
+      a + '号' + cast(left) + '，' + b + '号' + cast(right));
+    return proof(fact, fact + '。' + focus + '仅凭这轮票型还不能定狼。', [left, right]);
+  }
+  if (q.aspect === 'scope' || q.aspect === 'frameworks') {
+    const what = b ? a + '号和' + b + '号的框架' : a + '号的范围';
+    return proof(what, what + (b ? '我分开看，不整套接受。' : '我不照搬，提范围不能自证。'));
+  }
+  const align = q.aspect === 'alignment';
+  const checks = signals.filter(s => isCheck(s) && (align ? s.actor : s.target) === a);
+  if (checks.length === 1) {
+    const fact = report(checks[0]);
+    const { actor, target } = checks[0];
+    return proof(fact, fact + '。' + actor + '号不能靠报验自证，' + target + '号也要独立判断。', checks);
+  }
+  const text = align ? '我不单凭声明认' + a + '号是真预言家。' : '我不会仅凭点名给' + a + '号定身份。';
+  return proof(text, text);
+}
+
 export function assessmentsFor(plan, evidence) {
-  const requested = plan.questions.filter(q => q.about?.length === 1 &&
+  const requested = plan.questions.filter(q => q.aspect || q.about?.length === 1 &&
     (q.topics.includes('assessment') || q.topics.includes('suspicion') &&
       ![plan.livingHit, plan.target].includes(q.about[0])));
   if (!requested.length || !evidence.statements) return [];
@@ -118,15 +158,17 @@ export function assessmentsFor(plan, evidence) {
     (s.kind !== 'vote' || evidence.announced[s.actor] === s.target));
   const groups = new Map();
   for (const q of requested) {
-    const subject = q.about[0];
+    const subject = q.about?.[0];
     if (subject === plan.self) continue;
-    const proof = evaluate(subject, q.relation, evidence, signals, plan.self);
+    const proof = q.aspect ? positionAnswer(q, plan, evidence, signals) :
+      evaluate(subject, q.relation, evidence, signals, plan.self);
     if (!proof) continue;
     const doubt = q.topics.includes('suspicion');
     if (doubt && (plan.reports?.some(c => c.seat === subject) ||
         evidence.events.some(e => e.type === 'reveal' && e.seat === subject))) continue;
-    if (!groups.has(proof.fact)) groups.set(proof.fact, { proof, questions: [], doubts: new Set() });
-    const group = groups.get(proof.fact);
+    const key = q.aspect ? q.aspect + ':' + proof.text[0] : proof.fact;
+    if (!groups.has(key)) groups.set(key, { proof, questions: [], doubts: new Set() });
+    const group = groups.get(key);
     group.questions.push(q);
     if (doubt) group.doubts.add(subject);
   }
@@ -134,7 +176,7 @@ export function assessmentsFor(plan, evidence) {
   const result = [];
   for (const { proof, questions, doubts } of groups.values()) {
     const { kind, fact, eventIndices, reportTarget } = proof;
-    const shared = questions.some(q => sharesBasis(plan, q.about[0], proof));
+    const shared = questions.some(q => !q.aspect && sharesBasis(plan, q.about[0], proof));
     const opposite = plan.contrary;
     const response = opposite && opposite.target === reportTarget && eventIndices.includes(opposite.eventIndex) &&
       (kind === 'conflict' ? proof.signed.includes(opposite.actor) :
@@ -151,7 +193,7 @@ export function assessmentsFor(plan, evidence) {
       text = [premise + '。只凭这点，我还不能把' + subjects + '认作狼。', premise + '，据此判' + subjects + '是狼太早。'];
     }
     for (const q of questions) {
-      result.push({ id: q.id, actor: q.actor, subject: q.about[0], kind, fact, eventIndices, ...(reportTarget && { reportTarget }),
+      result.push({ id: q.id, actor: q.actor, ...(q.about && { subject: q.about[0] }), kind, fact, eventIndices, ...(reportTarget && { reportTarget }),
         ...(field && { field }), ...(shared && { shared: true }), text });
     }
   }
