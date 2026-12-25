@@ -9,6 +9,7 @@ import { questionsFor } from './questions.mjs';
 import { assessmentsFor } from './assessment.mjs';
 import { assessStance } from './stance.mjs';
 import { appealFor } from './appeal.mjs';
+import { currentArgument } from './ballot-impact.mjs';
 import { continuityFor } from './continuity.mjs';
 
 export { reviewPlan } from './commitments.mjs';
@@ -251,6 +252,7 @@ function publicFields(plan, limit, counts) {
   // 合答放不下时仍可单列原来批准的依据。它不能替合答核销站边或比较问题。
   if (shared) fields.判断依据 = [...new Set([...shared.text, ...(plan.stance?.basis ?? [])])];
   else if (plan.stance?.basis && !plan.assessments?.some(item => item.shared)) fields.判断依据 = plan.stance.basis;
+  if (plan.argument) fields.判断依据 = [...plan.argument.text, ...(fields.判断依据 ?? [])];
   if (plan.stance?.condition && plan.lean) fields.改票条件 = plan.stance.condition;
   else if (plan.stance?.condition) fields.跟进 = plan.stance.condition;
   if (plan.outreach?.appeal) fields.争票 = plan.outreach.appeal;
@@ -348,6 +350,8 @@ export function planSpeech(view, chosen, table, checks = [], change, sources = {
       const assessments = assessmentsFor(plan, evidence, view, sources);
       if (assessments.length) plan.assessments = assessments;
       plan.outreach = appealFor(view, plan, evidence, sources);
+      const argument = currentArgument(plan, sources, evidence);
+      if (argument) plan.argument = argument;
       // 末位有可核对的放逐分歧且确认存在争票机会时，交代当前倾向。投票仍须按投票窗口重算。
       if (plan.outreach.pressure) {
         plan.stance.strength = 'lean';

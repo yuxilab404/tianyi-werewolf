@@ -16,6 +16,18 @@ export function comparisonBallots(evidence) {
   });
 }
 
+// 试算所引的来票可能已经是两席对照中的一票。按原事件去重，保留另一席的实投和已核实的结算。
+export function ballotRemainder(stance, evidence, omitted, self) {
+  const remaining = stance.evidenceRefs.filter(ref => !omitted.includes(ref));
+  const name = seat => seat === self ? '我' : seat + '号';
+  const lines = comparisonBallots(evidence).filter(b => remaining.includes(b.eventIndex))
+    .map(b => when(b) + name(b.actor) + cast(b, name));
+  if (stance.exile && remaining.includes(stance.exile.eventIndex)) {
+    lines.push(name(stance.exile.seat) + '随后被放逐');
+  }
+  return { refs: remaining, lines: [lines.length ? lines.join('，') + '。票型不能定狼。' : ''] };
+}
+
 function exileAfter(view, evidence, ballots, left) {
   const { day, round, target: seat } = left;
   if (view.alive.includes(seat)) return;

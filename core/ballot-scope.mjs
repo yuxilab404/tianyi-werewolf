@@ -1,10 +1,23 @@
 // 同一段白天发言可能回顾竞选，再给出放逐票向。票种只约束投票相关的主张。
-const election = /警徽|警选|选警|竞选|警上|警下|上警|退选|警长(?:票|投票|选举|首投|复投|重投)/u;
+const election = /警徽|警选|选警长?|(?:警长)?竞选(?:警长)?|警上|警下|上警|退选|警长(?:票|投票|选举|首投|复投|重投)/u;
 const exile = /放逐|公投|出局票|白天票|(?:白天|日间)(?:的)?(?:投票|我投)/u;
 
 export function ballotTopic(text) {
   if (election.test(text)) return exile.test(text) ? 'unknown' : 'sheriff';
   if (exile.test(text)) return 'exile';
+}
+
+// 提及竞选不等于在问竞选票。跨分句只传递独立的票种短语，不能把完整叙述当作状语。
+// 解析次序为日期的连接成分、票种、名词中心语和时间后缀。日期和轮次由调用方解析。
+const phase = new RegExp('^(?:' + election.source + '|' + exile.source + ')', 'u');
+// 事件名词可以直接充当状语，也可以带指示词、量词或时段中心语。
+const period = /^的?(?:[这那](?:一?[轮次场]|会儿?)|[这那]?(?:时候?|阶段|期间))$/;
+export function ballotQualifier(text) {
+  const phrase = text.replace(/^的/, '');
+  const match = phrase.match(phase);
+  if (!match) return false;
+  const tail = phrase.slice(match[0].length).replace(/^的?投?票/, '');
+  return !tail || period.test(tail);
 }
 
 // 只读明示票种，只有末尾单独的票种说明可以回指前面的投法。
