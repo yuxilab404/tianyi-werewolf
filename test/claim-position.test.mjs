@@ -36,6 +36,16 @@ for (const counts of [standardEight, standardTwelve]) {
     assert.equal(audit.delivery.speech.answers[0].delivered, false);
     assert.doesNotMatch(action.speech, /回应2号/);
   });
+  test(n + '人评价范围和处理被验者共用同一组跨轮争点', () => {
+    for (const order of [false, true]) {
+      const questions = ['说明' + a + '号的范围怎么看？', '对' + t + '号怎么处理？'];
+      const { audit, action } = speak([{ ...hit, day: 1 }, say(a, '我相信' + t + '号。'),
+        say(2, '1号请' + (order ? questions.reverse() : questions).join(''))]);
+      assert.match(action.speech, /不一致/);
+      assert.doesNotMatch(action.speech, /暂按/);
+      assert.ok(!audit.plan.assessments.some(a => a.text.some(x => x.includes('暂按'))));
+    }
+  });
   test(n + '人跨轮范围同时核对既往报验与同一目标的最新不同立场', () => {
     const { audit, action } = speak([{ ...hit, day: 1 }, say(a, '我相信' + t + '号。'),
       say(2, '1号请说明' + a + '号的范围怎么看？')]);

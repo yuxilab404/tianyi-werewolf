@@ -65,15 +65,25 @@ function identity(claims, plan, priority) {
     (several ? '有对跳，我暂不站边。' : '对跳未核准，我暂不认定。') + focus);
 }
 
+// 分类汇总后的线索先还原顺序。范围和对被验者的处理必须核对同一份最新表态。
+function positions(actor, signals, view) {
+  return signals.filter(s => s.actor === actor && s.target !== view.selfSeat &&
+    (check(s) || s.day === view.day && ['suspect', 'trust'].includes(s.kind)))
+    .toSorted((a, b) => a.eventIndex - b.eventIndex);
+}
+
+function contraryPosition(own, latest) {
+  const negative = s => s.kind === 'checkWolf' || s.kind === 'suspect';
+  const other = own.findLast(s => s.target === latest.target && check(s) !== check(latest));
+  return other && negative(other) !== negative(latest) ? other : undefined;
+}
+
 function scope(q, signals, priority, view, evidence, plan, sources) {
   const actors = q.about.toSorted((a, b) => a - b);
   const rows = [];
   let disputed = false;
   for (const actor of actors) {
-    // signals 按类别汇总。先恢复发生顺序，区分旧报验和今天对同一人的相反评价。
-    const own = signals.filter(s => s.actor === actor && s.target !== view.selfSeat &&
-      (check(s) || s.day === view.day && ['suspect', 'trust'].includes(s.kind)))
-      .toSorted((a, b) => a.eventIndex - b.eventIndex);
+    const own = positions(actor, signals, view);
     if (!own.length) {
       // 没有核准的范围明细时，只讨论提出者能否被排除，不替他填补提名。
       const stated = evidence.claims?.[actor] === 'VILLAGER' && evidence.statements.findLast(s =>
@@ -86,9 +96,7 @@ function scope(q, signals, priority, view, evidence, plan, sources) {
       continue;
     }
     const latest = own.at(-1);
-    const negative = s => s.kind === 'checkWolf' || s.kind === 'suspect';
-    const contrary = own.findLast(s => s.target === latest.target && check(s) !== check(latest) &&
-      negative(s) !== negative(latest));
+    const contrary = contraryPosition(own, latest);
     if (contrary) {
       rows.push(contrary);
       disputed = true;
@@ -159,7 +167,7 @@ export function claimPosition(q, plan, evidence, signals, view, sources = {}) {
     (conflict ? stance.reportTarget === target : hit && plan.target === target && actors.includes(plan.point?.by));
   // 另一人报验本席也会削弱单方报验的说服力，由回应质疑栏目处理，不在此复述。
   const disputed = seats.length > 1 || rows.length > 1 || signals.some(r => check(r) && !actors.includes(r.actor));
-  const single = linked && !disputed;
+  const single = linked && !disputed && !contraryPosition(positions(actors[0], signals, view), rows[0]);
   const take = single && hit && shared && priority === target && !isWolf(view.role) &&
     stance.strength === 'lean' && wolfStatus(sources.estimate?.(target)) === null;
   const secondary = !hit && !conflict && priority && priority !== target && view.alive.includes(target) &&

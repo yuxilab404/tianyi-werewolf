@@ -191,6 +191,7 @@ export function assessmentsFor(plan, evidence, view, sources) {
     (s.kind !== 'vote' || evidence.announced[s.actor] === s.target));
   const groups = new Map();
   for (const q of requested) {
+    if (q.aspect === 'comparison' && q.timeRef?.ambiguous) continue;
     const subject = q.about?.[0];
     if (subject === plan.self) continue;
     const proof = q.aspect ? positionAnswer(q, plan, evidence, signals, view, sources) :

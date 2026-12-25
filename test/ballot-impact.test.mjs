@@ -18,6 +18,25 @@ function example(counts) {
 
 for (const counts of [standardEight, standardTwelve]) {
   const mode = counts === standardEight ? '八人' : '十二人';
+  test(mode + '比较只解释当前立场，不能用投票解释发生在投票前的判断', () => {
+    for (const line of ['你昨天发言时更怀疑4号还是7号？', '昨天，4号和7号你更怀疑谁？',
+      '你发言时，为什么更怀疑4号而不是7号？', '在首投前，4号和7号你更怀疑谁？',
+      '昨天，对4号和7号怎么判断？', '你当时为什么更怀疑4号而不是7号？']) {
+      const view = example(counts);
+      view.events.at(-1).text = '2号，' + line;
+      const { audit, action } = decide(view);
+      assert.deepEqual(audit.plan.questions.map(q => q.timeRef),
+        [{ day: line.includes('昨天') ? 1 : null, round: null, ambiguous: true }], line);
+      assert.ok(!audit.plan.assessments?.some(a => a.impact), line);
+      assert.ok(!audit.delivery.speech.answers.some(a => a.delivered), line);
+      assert.doesNotMatch(action.speech, /回应3号|比起7号/);
+    }
+    const view = example(counts);
+    view.events.at(-1).text = '2号，昨天，4号和7号你更怀疑谁？现在你更怀疑4号还是7号？';
+    const { audit } = decide(view);
+    assert.equal(audit.delivery.speech.answers.filter(a => a.delivered && a.topic === 'suspicion').length, 1);
+    assert.ok(audit.plan.assessments.some(a => a.impact));
+  });
   test(mode + '比较问题的两名对象可以前置，也可以在怀疑谓词后，答话人和依据分别核对', () => {
     for (const line of ['为什么更怀疑4号而不是7号？', '4号和7号你更怀疑谁？', '你更怀疑7号还是4号？']) {
       const view = example(counts);
