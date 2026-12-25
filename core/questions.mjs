@@ -37,20 +37,29 @@ function* sentences(text, size) {
 }
 
 const lead = /^(?:那么|接下来|最后|还有|那|再|也|现在|另外|然后|但)?我?(?:再|也|现在|就)?(?:想|要)?(?:(?:请问|追问|问问|问)(?:你们?)?(?:一下|一句)?|请|麻烦|希望)$/;
+const group = /^((?:[1-9]\d?号?[、和与及跟])+[1-9]\d?号?)(?=请|麻烦|你们|分别|各自|明确|交代|回答|说说)(.*)$/;
 const names = /^((?:[1-9]\d?号?[、和与及跟])*[1-9]\d?号)(.*)$/;
 function addressed(text, size) {
   const start = text.search(/\d/);
-  if (start < 0 || start && !lead.test(text.slice(0, start))) return;
-  const match = text.slice(start).match(names);
-  if (!match) return;
+  if (start < 0) return;
+  const before = text.slice(0, start);
+  const prompt = lead.test(before);
+  const positional = /^(?:后置位|末置位)$/.test(before);
+  if (start && !prompt && !positional) return;
+  const rest = text.slice(start);
+  // 裸号只在明确的呼叫结构里组成听众，不能把句中的普通列举或比较对象当点名。
+  const named = rest.match(group);
+  const match = named && (prompt || /^(?:请|麻烦|你们)/.test(named[2])) ? named :
+    rest.match(names);
+  if (!match || positional && !/^(?:请|麻烦|你们)/.test(match[2]) || /^[、和与及跟]\d/.test(match[2])) return;
   const seats = [...new Set(match[1].match(/\d+/g).map(Number))];
-  return { seats: seats.every(n => n <= size) ? seats : [], body: match[2], prompt: start > 0 };
+  return { seats: seats.every(n => n <= size) ? seats : [], body: match[2], prompt };
 }
 
 const conditional = /如果|假如|假设|要是|除非|只要|倘若|一旦|若|只有|否则|不然|的话/;
 const report = /转述|引用|复述|照着|听说|原话|(?:\d号|有人|别人|他|她)(?:刚才|刚刚|昨天|之前)?(?:曾|在|正在)?(?:追问|提问|问|说(?!说|出|下|一下|清|明)|表示|提到|要求)|(?:没有|没|不|别|并非|不是)(?:要|想)?问(?!(?:这个)?了)/;
 const withdrawn = /(?:撤回|收回|取消).*(?:提问|问题|追问)|(?:提问|问题|追问).*(?:撤回|收回|取消|作废)|不问(?:这个)?了|不用(?:回答|回复)了/;
-const command = /^(?:你们?|请|麻烦|都|各自?|分别|先|再|也|直接|明确|给我)*(?:说(?!过|了|你)|讲|谈谈|交代|报|亮|给出|解释|回答|表明|告诉|列出)/;
+const command = /^(?:你们?|请|麻烦|都|各自?|分别|先|再|也|直接|明确|给我)*(?:说(?!过|了|你)|讲|谈谈|交代|答(?=为何|为什么|为啥)|报|亮|给出|解释|回答|表明|告诉|列出)/;
 const query = /谁|哪|什么|为啥|凭啥|为何|怎么|是否|是不是|投不投|有没有|还是|吗|呢|\?/;
 const basis = /为什么|为啥|为何|凭什么|凭啥|怎么会|理由|原因|依据|根据|证据|哪条信息/;
 const suspicion = /怀疑|最疑|更疑|最像狼|更像狼|谁像狼|可疑|狼坑|狼面/;
@@ -81,6 +90,31 @@ function assessmentFor(body, request, size) {
     item.relation = { actor, target, kind: match[3] === '查杀' ? 'checkWolf' : 'checkGood' };
   }
   return item;
+}
+
+// 站边是对公开主张的评价。请求中的身份、对跳和票型本身都不是依据。
+const pairFrame = /^(?:对)?([1-9]\d?)号?[、和与]([1-9]\d?)号?(?:的?态度|怎么定|怎么判断|两套框架的态度)$/;
+function positionRequest(body, request, size) {
+  const text = body.replace(/^(?:今天|现在)?(?:请|麻烦)?(?:你们?)?(?:正面|直接|分别|各自)?(?:说说|说|明确|回答|答|交代)?/, '')
+    .replace(/[呢吧吗]?[。!?;】]?$/, '');
+  let aspect, about = [];
+  const pair = text.match(pairFrame);
+  if (pair) {
+    aspect = text.includes('框架') ? 'frameworks' : 'comparison';
+    about = pair.slice(1).map(Number);
+  } else if (/^(?:是否有|有没有)对跳$/.test(text)) {
+    aspect = 'counterclaim';
+  } else {
+    const match = text.match(/^(?:认不认([1-9]\d?)号(?:预言家)?|对([1-9]\d?)号怎么处理|(?:对)?([1-9]\d?)号(?:这套|这个|的)?范围怎么看|怎么看([1-9]\d?)号(?:这套|这个|的)?范围)$/);
+    if (!match) return;
+    aspect = match[1] ? 'alignment' : match[2] ? 'treatment' : 'scope';
+    about = [Number(match.slice(1).find(Boolean))];
+  }
+  if (new Set(about).size !== about.length ||
+      about.some(n => !isSeatNumber(n, size) || request.addressees.includes(n))) return;
+  const imperative = /请|明确|交代|回答/.test(body);
+  if (/态度$/.test(text) && !imperative && !request.prompt && !body.endsWith('?')) return;
+  return { topics: ['assessment'], aspect, about, imperative };
 }
 
 const dayNumber = word => Number(word) || '零一二三四五六七八九十'.indexOf(word);
@@ -204,7 +238,7 @@ function topicsFor(body, request, day, topic, prefix, size, detached) {
   if (topics.length) return { topics, timeRef, imperative, about, ...detail };
 }
 
-function include(request, { topics, timeRef, imperative, about, relation, checkDay, checkKind, checkRange }, start, end) {
+function include(request, { aspect, topics, timeRef, imperative, about, relation, checkDay, checkKind, checkRange }, start, end) {
   const prior = request.timeRef;
   // 追问理由沿用当前对象。新的评价、不同的怀疑对象和不同日期的实投各自保留出处。
   const changedBallot = prior && timeRef && (prior.ballot !== timeRef.ballot ||
@@ -226,6 +260,7 @@ function include(request, { topics, timeRef, imperative, about, relation, checkD
     prior.round = prior.both ? null : prior.round ?? timeRef.round;
   } else if (timeRef) request.timeRef = timeRef;
   if (imperative) request.mode = 'imperative';
+  if (aspect) request.aspect = aspect;
   if (relation) request.relation = relation;
   if (checkDay) request.checkDay = checkDay;
   if (checkKind) request.checkKind = checkKind;
@@ -246,15 +281,39 @@ function withdraw(clause, actor, pending, current) {
   return true;
 }
 
-function collect(event, eventIndex, size, view, pending) {
+// 时间省略时只接受带目标、直接要求解释的一票。不能让“请”把追问历史变成未来计划。
+function pastRequest(body, next, size, evidence, view, topic, prompted) {
+  const reason = body.match(/^(?:请|麻烦)?(?:你)?(?:回答|答|解释|交代|说说)?(?:为何|为什么|为啥)投(?:给|了)?(\d+)号?[呢吗]?[。!?;】]?$/);
+  const challenge = /^(?:今天)?(?:请|必须|务必)(?:交代|解释|说明)(?:清楚)?[。!?;】]?$/.test(next) &&
+    body.match(/^昨天投(?:给|了)?([1-9]\d?)号?(?:无|没|没有)(?:公开)?依据$/);
+  if (!reason && !challenge) return;
+  const [, key] = reason || challenge;
+  if (!isSeatKey(key, size) || topic === 'unknown' ||
+      reason && !prompted && !/^(?:请|麻烦|你|回答|答|解释|交代)/.test(body)) return false;
+  const records = topic === 'sheriff' ? evidence.sheriffBallots ?? [] : evidence.ballots ?? [];
+  const target = Number(key);
+  const hits = records.filter(b => b.actor === view.selfSeat && b.target === target &&
+    (!challenge || b.day === view.day - 1) && (b.day < view.day ||
+      b.day === view.day && (topic === 'sheriff' || b.round < view.round)));
+  if (hits.length !== 1 || !topic && evidence.sheriffBallots?.some(b =>
+    b.actor === view.selfSeat && b.target === target && (!challenge || b.day === view.day - 1))) return false;
+  const { day, round } = hits[0];
+  return { topics: ['ballot', 'history', 'basis'], about: [],
+    imperative: !!challenge || command.test(body), extendsToNext: !!challenge,
+    timeRef: { day, round, ...(topic === 'sheriff' && { ballot: topic }) } };
+}
+
+function collect(event, eventIndex, size, view, pending, evidence) {
   const actor = event.seat;
   let current, detached = false;
   const separate = isTwelve(view.counts);
   for (const { part, offsets, end } of sentences(event.text, size)) {
     // “3号、5号”和“3、5号”中的分隔符与子问之间的逗号不同。
-    const list = part.replace(/(?<=\d号?),(?=\d+号,?(?:你们|分别|各自|两位))/g, '、');
+    const list = part.replace(/^((?:后置位|末置位|请问|请|麻烦)?(?:[0-9]+号?[,、])+[0-9]+号?)(?=请|麻烦|你们|明确)/,
+      seats => seats.replaceAll(',', '、')).replace(/(?<=\d号?),(?=\d+号,?(?:你们|分别|各自|两位))/g, '、');
     let offset = 0;
-    const clauses = list.split(/[,:]|、(?!\d)/);
+    // “为何投某席、两人怎么定”中的顿号分开两问，普通并列席号仍是一个对象。
+    const clauses = list.split(/[,:]|、(?!\d)|(?<=投(?:给|了)?\d{1,2}号?)、(?=\d+号?[和与、]\d+号?怎么)/);
     const scopes = separate ? ballotTopics(clauses) : [];
     let prefix = '', nightStart;
     for (const [i, clause] of clauses.entries()) {
@@ -272,7 +331,7 @@ function collect(event, eventIndex, size, view, pending) {
       }
       // 冒号后换成第一人称或另起席号时，前面的席号可能是说话人标记。
       const next = clauses[i + 1] ?? '';
-      const address = addressed(clause, size);
+      const address = current && pairFrame.test(clause.replace(/[。!?;】]$/, '')) ? undefined : addressed(clause, size);
       if ((address || current) && list[offset - 1] === ':' && /^(?:我|\d+号)/.test(next)) {
         current = undefined;
         break;
@@ -295,8 +354,25 @@ function collect(event, eventIndex, size, view, pending) {
       // 后续独立子问仍可另起，但“为什么”不能借用更早的对象或指向本席自己的计划。
       const assessment = assessmentCue.test(body) && !(/狼坑|最像狼|最怀疑/.test(body) &&
         !/[0-9]号|查验|金水|查杀/.test(body));
-      const item = current && (assessment ? assessmentFor(body, current, size) :
-        topicsFor(body, current, view.day, topic, prefix, size, detached));
+      if (!current) {
+        if (topic && !query.test(body)) prefix += body;
+        continue;
+      }
+      if (/^(?:今天|现在)?(?:请|麻烦|让)(?:他|她|别人)/.test(body)) {
+        current = undefined;
+        continue;
+      }
+      const past = pastRequest(body, next, size, evidence, view, topic, current.prompt || !address);
+      if (past === false) {
+        detached = true;
+        continue;
+      }
+      const explicitPlan = /^(?:今天)?(?:请)?明确票向[。!?;】]?$/.test(body) &&
+        (current.prompt || body.includes('请')) && !topic;
+      const item = past ?? positionRequest(body, current, size) ??
+        (explicitPlan ? { topics: ['plan'], about: [], imperative: true } :
+          assessment ? assessmentFor(body, current, size) :
+            topicsFor(body, current, view.day, topic, prefix, size, detached));
       // 逗号后并列另一席或报验时，不能只截取首个对象。明确改问另一位听众时重新解析。
       const following = clauses[i + 2] ?? '';
       const nextAddress = /^\d+号$/.test(next) && (/^(?:请|你|麻烦)/.test(following) ||
@@ -327,7 +403,8 @@ function collect(event, eventIndex, size, view, pending) {
       }
       prefix = '';
       nightStart = undefined;
-      current = include(current, item, from, stop);
+      current = include(current, item, from, item.extendsToNext ?
+        offsets[offset + next.length] ?? end : stop);
       if (pending.at(-1) !== current) pending.push(current);
     }
     if (!part.endsWith('?')) current = undefined;
@@ -351,6 +428,7 @@ function question(request, view, evidence) {
     ...(request.checkDay && { checkDay: request.checkDay }),
     ...(request.checkKind && { checkKind: request.checkKind }),
     ...(request.checkRange && { checkRange: request.checkRange }),
+    ...(request.aspect && { aspect: request.aspect }),
     ...(request.relation && { relation: request.relation }), ...(ballot && { ballot }), priority };
 }
 
@@ -361,7 +439,7 @@ export function questionsFor(view, evidence) {
     if (event.type !== 'speech' || event.sheriff || event.day !== view.day ||
         event.round != null && view.round != null && event.round !== view.round) continue;
     if (event.seat === view.selfSeat) pending.length = 0;
-    else collect(event, evidence.eventIndices[index], size, view, pending);
+    else collect(event, evidence.eventIndices[index], size, view, pending, evidence);
   }
   // 撤回“刚才的问题”要按该发言者实际提问的次序处理，再取本席需答的部分。
   return pending.filter(q => q.addressees.includes(view.selfSeat)).map(q => question(q, view, evidence))
