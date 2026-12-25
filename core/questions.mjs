@@ -95,11 +95,27 @@ function assessmentFor(body, request, size) {
 
 // 站边是对公开主张的评价。请求中的身份、对跳和票型本身都不是依据。
 const pairFrame = /^(?:对)?([1-9]\d?)号?[、和与]([1-9]\d?)号?(?:的?态度|怎么定|怎么判断|两套框架的态度)$/;
+// 明确的二选一结构中，两席是比较对象，已有听众保持不变。普通并列点名仍按听众解析。
+const subjects = /^([1-9]\d?)号?[、和与]([1-9]\d?)号(?:里|中)?你(.+?)[呢吗]?[。!?;】]?$/;
+function comparisonObjects(text) {
+  const front = text.match(subjects);
+  if (!front) return;
+  const predicate = front[3].replace(/^(?:最|更)?/, '').replace(/(?:谁|哪位|哪个)$/, '');
+  // 仅接受单一主动谓词和未知宾语。反问、否定、第三人称和复合关系留给语义判断。
+  if (predicate !== front[3] && /(?:谁|哪位|哪个)$/.test(front[3]) &&
+      predicate.match(suspicion)?.[0] === predicate) return front.slice(1, 3).map(Number);
+}
 function positionRequest(body, request, size) {
   const text = body.replace(/^(?:今天|现在)?(?:请|麻烦)?(?:你们?)?(?:正面|直接|分别|各自)?(?:说说|说明|说|明确|回答|答|交代)?(?:自己)?/, '')
     .replace(/[呢吧吗]?[。!?;】]?$/, '');
   let aspect, about = [];
   const pair = text.match(pairFrame);
+  const candidates = comparisonObjects(text);
+  if (candidates && !candidates.some(n => !isSeatNumber(n, size) || request.addressees.includes(n)) &&
+      candidates[0] !== candidates[1]) {
+    return { topics: basis.test(text) ? ['suspicion', 'basis'] : ['suspicion'],
+      aspect: 'comparison', about: candidates, imperative: false };
+  }
   if (pair) {
     aspect = text.includes('框架') ? 'frameworks' : 'comparison';
     about = pair.slice(1).map(Number);
@@ -296,7 +312,12 @@ function topicsFor(body, request, view, topic, prefix, size, detached, priorVote
     }
   }
   if (basis.test(body) && (topics.length || !vote.test(body))) topics.push('basis');
-  if (topics.length) return { topics, timeRef, imperative, about, ...detail };
+  // 谓词后的两个数字也可能是同一主张的发起人与对象。只有选择关系才按两名候选比较。
+  const pair = doubt && about.length === 2 && about[0] !== about[1] &&
+    !/不|别|没|未|无/.test(body.slice(0, body.indexOf(verb))) &&
+    !about.some(s => request.addressees.includes(s)) && !joint &&
+    /^\d+号(?:还是|而不是|而非)\d+号[呢吗]?[。!?;】]?$/.test(body.slice(body.indexOf(verb) + verb.length));
+  if (topics.length) return { topics, timeRef, imperative, about, ...detail, ...(pair && { aspect: 'comparison' }) };
 }
 
 function include(request, { aspect, topics, timeRef, imperative, about, relation, checkDay, checkKind, checkRange }, start, end) {
@@ -401,7 +422,8 @@ function collect(event, eventIndex, size, view, pending, evidence) {
       }
       // 冒号后换成第一人称或另起席号时，前面的席号可能是说话人标记。
       const next = clauses[i + 1] ?? '';
-      const address = current && pairFrame.test(clause.replace(/[。!?;】]$/, '')) ? undefined : addressed(clause, size);
+      const address = current && (pairFrame.test(clause.replace(/[。!?;】]$/, '')) || comparisonObjects(clause))
+        ? undefined : addressed(clause, size);
       if ((address || current) && list[offset - 1] === ':' && /^(?:我|\d+号)/.test(next)) {
         current = undefined;
         break;
