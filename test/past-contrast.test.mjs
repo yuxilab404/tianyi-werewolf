@@ -43,7 +43,8 @@ for (const counts of [standardEight, standardTwelve]) {
       privateInfo: { checks: [], guards: [], potions: [{ day: 1, kind: 'save', seat: 6 }] } };
     const first = speech(4, '我是女巫。', 1);
     for (const stop of ['我退水。', '我不是女巫。', '我不跳了。', '我是女巫，但我不是。',
-      '我刚才认的身份不算。', '我收回身份声明。']) {
+      '我刚才认的身份不算。', '我收回身份声明。', '我前面报的女巫不算了。',
+      '我刚才报女巫不算。', '上一句不算。', '我刚才的话不算。', '刚才说的那句话不算。']) {
       for (const repeat of ['举例：我是女巫。', '复述一下8号。我是女巫。']) {
         for (const events of [[speech(4, first.text + stop, 1), speech(4, repeat)],
           [first, speech(4, stop + repeat)], [first, speech(4, stop), speech(4, repeat)]]) {
@@ -53,7 +54,12 @@ for (const counts of [standardEight, standardTwelve]) {
         }
       }
     }
-    for (const text of ['我是女巫。举例：我是女巫。', '我刚才说的身份没变。', '我说8号的身份不算。']) {
+    const mixed = [speech(4, '我是女巫。我刚才报女巫不算。复述一下8号。我是女巫。', 1),
+      speech(4, '举例：我是女巫。')];
+    assert.doesNotMatch(decide({ ...base, events: mixed }).action.speech, /我是女巫|解药|救了|对跳/);
+    for (const text of ['我是女巫。举例：我是女巫。', '我刚才说的身份没变。', '我说8号的身份不算。',
+      '我觉得猜身份不算数。', '我觉得光报身份不算数。', '我刚才报猎人不算。',
+      '8号说我的话不算。', '如果我刚才报女巫不算，那我还要报几遍？']) {
       const { audit } = decide({ ...base, events: [first, speech(4, text)] });
       assert.deepEqual(audit.plan.rivals, [4], text);
     }

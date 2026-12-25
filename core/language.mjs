@@ -392,6 +392,28 @@ function citationFrames(parts, roles, speaker) {
   }
 }
 
+// 后置撤回的主语是被收回的主张，和“我觉得……”中的评价者是两种句法成分。
+// 只解析指向本人或前一句的名词短语。省略宾语时交给同席时间线，不能跨席猜测。
+function cancelledSubject(value, roles) {
+  const predicate = /不算(?:数)?了?$/u.exec(value);
+  if (!predicate) return;
+  const subject = value.slice(0, predicate.index);
+  const reference = retrospective.exec(subject);
+  if (reference?.[1] && reference[0].length === subject.length) return { scope: 'previous' };
+  const phrase = /^(我|本人)?(刚才|刚刚|前面|之前|上轮|昨天)?(我|本人)?(.*)$/u.exec(subject);
+  if (!phrase || !(phrase[1] || phrase[2] || phrase[3])) return;
+  const noun = phrase[4];
+  const pointer = noun.replace(/的?话$/u, '').replace(/^(?:说|讲)过?的/u, '');
+  const local = retrospective.exec(pointer);
+  if (local?.[1] && local[0].length === pointer.length ||
+      speechNoun.test(noun) && !noun.replace(speechNoun, '').replace(/的$/u, '').replace(speechVerb, '')) {
+    return { scope: 'previous' };
+  }
+  const object = noun.replace(/^(?:认|报|说|声明|跳|自称)过?的?|^的/u, '');
+  if (object === '身份' || object === '身份声明' || object === '起跳') return { scope: 'claim' };
+  if (roles.has(object)) return { scope: 'claim', role: roles.get(object) };
+}
+
 function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eventIndex, size, inspect, anchors) {
   const roles = claimRoles(size).includes('GUARD') ? guardRoles : basicRoles;
   const parts = fragments(text, size, sheriff);
@@ -416,8 +438,9 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
     }
     if (size === twelveSeats.length) value = value.replace(/^(?:放逐|公投|白天|日间)(?:票|时)?(?=我)/, '');
     // “刚才投”中的“才”是时间词的一部分。仅在举证时消歧，保留原始估计的分句和审计。
+    const cancellation = inspect && cancelledSubject(value, roles);
     const startsCondition = conditionIntro.test(value) || !!inspect && value.startsWith('我') && conditionIntro.test(value.slice(1))
-      || condition.test(inspect ? value.replace(/刚才/g, '刚刚') : value);
+      || !cancellation && condition.test(inspect ? value.replace(/刚才/g, '刚刚') : value);
     if (startsCondition) scope.reference = Number(value.match(/(?<!\d)([1-9]\d*)(?!\d)/)?.[1]) || scope.reference;
     const main = value
       .replace(conditionIntro, '')
@@ -471,6 +494,8 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff }, eve
       const personal = actor === speaker && !reported && !conditional && !scope.parent && !scope.nonPersonal &&
         !directed && !part.question && field !== '追问' && field !== '争票';
       inspect({
+        ...(personal && !part.framed && kind === 'unknown' && cancellation &&
+          { mention: { kind: 'withdraw', ...cancellation } }),
         ...(part.disavowed && !conditional && !reported && !part.question && !denial.test(body) &&
           (actor === speaker || actor == null) && { mention: { kind, target, role, denied: true } }),
         body, ballot: part.ballot, actor, kind, mode, target, tentative, role, scope: subject,
@@ -519,7 +544,7 @@ export function citationClauses(event, size) {
   parseSpeech(event, 0, size, c => {
     if ((c.personal || c.revokeOnly) && (c.kind === 'unknown' || c.kind === 'vote' && c.mode === 'uncertain')) {
       const direction = c.kind === 'unknown' && c.personal && !c.dependent && ballotMention(c.body);
-      c.mention = direction || citationMention(c.body, c.actor, roles);
+      c.mention ??= direction || citationMention(c.body, c.actor, roles);
       // 本人否认的宾语必须能独立还原成声明。否定其他人或其他信息不撤销本人的身份。
       // 将它交给统一的撤销时间线，跟前一条主张是否在同一段发言无关。
       if (c.kind === 'unknown' && !c.mention && denial.test(c.body)) {
