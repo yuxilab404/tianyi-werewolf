@@ -95,7 +95,7 @@ function assessmentFor(body, request, size) {
 // 站边是对公开主张的评价。请求中的身份、对跳和票型本身都不是依据。
 const pairFrame = /^(?:对)?([1-9]\d?)号?[、和与]([1-9]\d?)号?(?:的?态度|怎么定|怎么判断|两套框架的态度)$/;
 function positionRequest(body, request, size) {
-  const text = body.replace(/^(?:今天|现在)?(?:请|麻烦)?(?:你们?)?(?:正面|直接|分别|各自)?(?:说说|说|明确|回答|答|交代)?/, '')
+  const text = body.replace(/^(?:今天|现在)?(?:请|麻烦)?(?:你们?)?(?:正面|直接|分别|各自)?(?:说说|说明|说|明确|回答|答|交代)?(?:自己)?/, '')
     .replace(/[呢吧吗]?[。!?;】]?$/, '');
   let aspect, about = [];
   const pair = text.match(pairFrame);
@@ -112,7 +112,7 @@ function positionRequest(body, request, size) {
   }
   if (new Set(about).size !== about.length ||
       about.some(n => !isSeatNumber(n, size) || request.addressees.includes(n))) return;
-  const imperative = /请|明确|交代|回答/.test(body);
+  const imperative = /请|明确|交代|回答|说明/.test(body);
   if (/态度$/.test(text) && !imperative && !request.prompt && !body.endsWith('?')) return;
   return { topics: ['assessment'], aspect, about, imperative };
 }
@@ -283,7 +283,10 @@ function withdraw(clause, actor, pending, current) {
 
 // 时间省略时只接受带目标、直接要求解释的一票。不能让“请”把追问历史变成未来计划。
 function pastRequest(body, next, size, evidence, view, topic, prompted) {
-  const reason = body.match(/^(?:请|麻烦)?(?:你)?(?:回答|答|解释|交代|说说)?(?:为何|为什么|为啥)投(?:给|了)?(\d+)号?[呢吗]?[。!?;】]?$/);
+  const why = body.match(/^(?:请|麻烦)?你?(?:回答|答|解释|交代|说说|说明)?(?:为何|为什么|为啥)投(?:给|了)?(.*)$/);
+  const reason = why?.[1].match(/^(\d+)号?[呢吗]?[。!?;】]?$/);
+  // 目标列表或非法数字不能截取一席，也不能退回到“请投票”的意图解释。
+  if (!reason && /^\p{Nd}/u.test(why?.[1])) return false;
   const challenge = /^(?:今天)?(?:请|必须|务必)(?:交代|解释|说明)(?:清楚)?[。!?;】]?$/.test(next) &&
     body.match(/^昨天投(?:给|了)?([1-9]\d?)号?(?:无|没|没有)(?:公开)?依据$/);
   if (!reason && !challenge) return;
@@ -358,11 +361,20 @@ function collect(event, eventIndex, size, view, pending, evidence) {
         if (topic && !query.test(body)) prefix += body;
         continue;
       }
-      if (/^(?:今天|现在)?(?:请|麻烦|让)(?:他|她|别人)/.test(body)) {
+      if (/^(?:今天|现在)?(?:请|麻烦|让)(?:他|她|别人)|^(?:请|你们?)?先?(?:别|不用|不要|不必)(?:答|回答|解释|交代)$/.test(body)) {
         current = undefined;
         continue;
       }
-      const past = pastRequest(body, next, size, evidence, view, topic, current.prompt || !address);
+      if (/^(?:明天|后天|下轮|下次)$/.test(body)) {
+        current = undefined;
+        continue;
+      }
+      if (/^(?:昨天|昨日|前天|前日|今天|今日|第[一二三四五六七八九十0-9]+天|上轮|上次)$/.test(body)) {
+        prefix = body;
+        continue;
+      }
+      const past = prefix ? undefined :
+        pastRequest(body, next, size, evidence, view, topic, current.prompt || !address);
       if (past === false) {
         detached = true;
         continue;
