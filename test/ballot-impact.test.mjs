@@ -18,6 +18,24 @@ function example(counts) {
 
 for (const counts of [standardEight, standardTwelve]) {
   const mode = counts === standardEight ? '八人' : '十二人';
+  test(mode + '同一限定在点名前后、谓词前后和并列子问之间移动，历史判断都不借未来票型', () => {
+    for (const subject of ['昨天发言时', '首日首投前']) {
+      for (const ask of ['更怀疑4号还是7号', '4号和7号你更怀疑谁']) {
+        for (const after of ['？', '，今天又打算投谁？', '，1号你又怎么想？']) {
+          for (const parts of [[subject, '2号', ask], ['2号', subject, ask], ['2号', ask, '指的是' + subject]]) {
+            const view = example(counts);
+            const line = parts.join('，') + after;
+            view.events.at(-1).text = line;
+            const { audit } = decide(view);
+            const q = audit.plan.questions.find(x => x.aspect === 'comparison');
+            assert.equal(q?.timeRef.day, 1, line);
+            assert.ok(!audit.plan.assessments?.some(a => a.impact), line);
+            assert.equal(audit.delivery.speech.answers.find(a => a.topic === 'suspicion')?.delivered, false, line);
+          }
+        }
+      }
+    }
+  });
   test(mode + '比较只解释当前立场，不能用投票解释发生在投票前的判断', () => {
     for (const line of ['你昨天发言时更怀疑4号还是7号？', '昨天，4号和7号你更怀疑谁？',
       '你发言时，为什么更怀疑4号而不是7号？', '在首投前，4号和7号你更怀疑谁？',
@@ -33,6 +51,12 @@ for (const counts of [standardEight, standardTwelve]) {
       assert.doesNotMatch(action.speech, /回应3号|比起7号/);
     }
     const view = example(counts);
+    for (const where of ['昨天发言时', '昨天首投前', '你在昨天刚说完话时']) {
+      view.events.at(-1).text = where + '，2号，你更怀疑4号还是7号？';
+      const { audit } = decide(view);
+      assert.deepEqual(audit.plan.questions.map(q => q.timeRef), [{ day: 1, round: null, ambiguous: true }]);
+      assert.ok(!audit.delivery.speech.answers.some(a => a.delivered));
+    }
     view.events.at(-1).text = '2号，昨天，4号和7号你更怀疑谁？现在你更怀疑4号还是7号？';
     const { audit } = decide(view);
     assert.equal(audit.delivery.speech.answers.filter(a => a.delivered && a.topic === 'suspicion').length, 1);

@@ -165,8 +165,8 @@ function comparisonTime(head, tail, view) {
 // 划分范围，再把尚未归属的片段交给时间判断。普通陈述不跨越新听众。
 function comparisons(view) {
   let context = '', last;
-  function close() {
-    if (last && context) last.request.timeRef = comparisonTime(last.head, context, view);
+  function close(tail = context) {
+    if (last) last.request.timeRef = comparisonTime(last.head, tail, view);
     context = '';
     last = undefined;
   }
@@ -174,15 +174,15 @@ function comparisons(view) {
     close,
     add(body) { context += body; },
     bind(request, item, body) {
-      if (item.topics.every(t => t === 'basis')) return;
+      // 追问依据、轮次不明或宾语未确定的票型片段，都不能证明已经切换到另一问。
+      if (item.topics.every(t => t === 'basis') || item.timeRef?.ambiguous) return;
       const before = context.slice(0, context.length - body.length);
-      context = '';
-      last = undefined;
+      // 两个独立问题之间的限定无法唯一归属时，两边都核对，不让后一题清掉前一题的语境。
+      close(before);
       if (item.aspect !== 'comparison') return;
       const lead = item.lead ?? '';
       const head = (/^(?:你们?)?(?:现在|今[天日]|本轮|这一?轮)/.test(body) ? '' : before) + lead;
       last = { request, head };
-      request.timeRef = comparisonTime(head, '', view);
     },
   };
 }
@@ -478,9 +478,10 @@ function collect(event, eventIndex, size, view, pending, evidence) {
         break;
       }
       if (address) {
-        scope.close();
-        if (current || nightStart != null) prefix = '';
-        if (prefix) scope.add(prefix);
+        if (current || nightStart != null) {
+          scope.close();
+          prefix = '';
+        }
         nightStart = undefined;
         current = undefined;
         if (!address.seats.length) continue;
@@ -490,7 +491,7 @@ function collect(event, eventIndex, size, view, pending, evidence) {
       }
       const body = address?.body ?? clause;
       if (!body || lead.test(body)) continue;
-      if (current) scope.add(body);
+      scope.add(body);
       const priorVote = address || detached ? undefined :
         preceding ?? (current?.topics.has('history') ? current.timeRef : undefined);
       const topic = cues[i] ?? (separate && prefix ? ballotTopic(prefix) : undefined);
