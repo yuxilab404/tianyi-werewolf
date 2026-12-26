@@ -147,23 +147,91 @@ test('补全动作提交时逾期，其他读者只能看到恢复后的未答',
   const game = setup(t);
   let calls = 0;
   assert.throws(() => game.send(speech, { now: () => {
-    if (++calls < 6) return 999;
+    if (++calls < 7) return 999;
     assert.throws(game.read, { errcode: 5 });
     return 1000;
   } }), /EXPIRED/);
   verifyUnanswered(game);
 });
 
-test('拉取正文时账本被占用，未答保持静默且不影响后续回合', async t => {
+test('短读锁释放后拉取同一段正文，事件循环能继续推进，重投静默', async t => {
   const game = setup(t);
-  t.mock.method(Date, 'now', () => 999);
-  const stream = game.stream(speech);
+  const input = turn(view, Date.now() + 3000);
+  const stream = game.stream(input);
+  assert.equal((await stream.next()).value.type, 'block-start');
+  game.db.exec('BEGIN; SELECT COUNT(*) FROM decisions');
+  const unlock = setTimeout(() => game.db.exec('ROLLBACK'), 6);
+  try {
+    const delta = (await stream.next()).value;
+    assert.equal(delta.type, 'text-delta');
+    assert.deepEqual(JSON.parse(delta.text), game.read().at(-1).action);
+    assert.equal(game.send(input), null);
+  } finally {
+    clearTimeout(unlock);
+    if (game.db.isTransaction) game.db.exec('ROLLBACK');
+  }
+});
+
+for (const cancel of [false, true]) test('等待补全锁时' + (cancel ? '取消' : '到原截止') + '不交付纠错', async t => {
+  const game = setup(t);
+  const control = new AbortController();
+  let now = 950;
+  t.mock.method(Date, 'now', () => now);
+  game.send(speech);
+  const stream = game.stream(retry, control.signal);
   assert.equal((await stream.next()).value.type, 'block-start');
   game.db.exec('BEGIN IMMEDIATE');
   try {
-    await assert.rejects(stream.next(), { errcode: 5 });
+    const pending = stream.next();
+    queueMicrotask(() => {
+      if (cancel) control.abort();
+      else now = 1000;
+    });
+    await assert.rejects(pending, cancel ? { name: 'AbortError' } : /EXPIRED/);
   } finally {
     game.db.exec('ROLLBACK');
   }
-  verifyUnanswered(game);
+  verifyUnanswered(game, true);
+});
+
+test('未声明截止的补全也有等待上限，超时保留未答', async t => {
+  const game = setup(t);
+  const input = turn(view);
+  const stream = game.stream(input);
+  assert.equal((await stream.next()).value.type, 'block-start');
+  game.db.exec('BEGIN IMMEDIATE');
+  try {
+    await assert.rejects(stream.next(), /LEDGER_BUSY/);
+  } finally {
+    game.db.exec('ROLLBACK');
+  }
+  assert.equal(game.send(input), null);
+  assert.equal(game.read().at(-1).type, 'rejection');
+});
+
+test('调用者改动动作对象时保留原始投票及审计，已交付的回合不能再补全', async t => {
+  const game = setup(t);
+  const result = await playTaskForStream({ ...game.options, text: vote }, { deferDelivery: true });
+  const original = structuredClone(result.action);
+  result.action.actionData.targetSeat = 2;
+  await result.deliver();
+  const row = game.read().at(-1);
+  assert.deepEqual(row.action, original);
+  assert.equal(row.action.actionData.targetSeat, row.audit.selected.target);
+  await assert.rejects(async () => result.deliver(), /STALE_TASK/);
+  assert.deepEqual(game.read().at(-1), row);
+});
+
+test('等待补全锁时同会话已推进，取锁后不得追补旧窗口', async t => {
+  const game = setup(t);
+  const input = turn(view, Date.now() + 3000);
+  const stream = game.stream(input);
+  assert.equal((await stream.next()).value.type, 'block-start');
+  game.db.exec('BEGIN IMMEDIATE');
+  const pending = stream.next();
+  game.db.exec('ROLLBACK');
+  game.send(vote);
+  await assert.rejects(pending, /STALE_TASK/);
+  assert.equal(game.read().at(-1).audit.change, null);
+  assert.equal(game.send(input), null);
 });

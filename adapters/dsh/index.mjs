@@ -55,7 +55,8 @@ class LocalPlayer extends LlmAdapter {
     if (text) {
       yield { type: 'block-start', index: 0, blockType: 'text' };
       checkDelivery();
-      deliver?.();
+      const pending = deliver?.();
+      if (pending) await pending;
       yield { type: 'text-delta', index: 0, text };
       checkDelivery();
       yield { type: 'block-end', index: 0, block: { type: 'text', text } };

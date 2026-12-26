@@ -257,29 +257,52 @@ function respond(db, session, input, agentId, now, signal, previousText, player,
     // 先占住窗口，保留收到的事实和决策依据。更正依旧排除旧动作，未答本身不能触发更正。
     const { action, ...observed } = record;
     const pending = save({ ...observed, type: 'rejection', rejectedType: 'turn', reason: 'UNANSWERED' });
-    return { action, deadlineMs: record.deadlineMs, turn: { session, kind, pending, record } };
+    return { action, deadlineMs: record.deadlineMs, turn: { session, kind, pending, data: JSON.stringify(record) } };
   }
   save(record);
   return { action: record.action, deadlineMs: record.deadlineMs };
 }
 
+const isBusy = error => error.code === 'ERR_SQLITE_ERROR' && error.errcode === 5;
+
+function remainingTime(signal, deadline, now) {
+  const remaining = deadline === null ? Infinity : deadline - now();
+  signal?.throwIfAborted();
+  check(remaining > 0, 'EXPIRED');
+  return remaining;
+}
+
+function waitForLock(signal, deadline, now, limit) {
+  const remaining = remainingTime(signal, deadline, now);
+  const budget = limit - performance.now();
+  check(budget > 0, 'LEDGER_BUSY');
+  return delay(Math.min(15, remaining, budget), undefined, { signal });
+}
+
 // 仅在即将交出正文时补全本次决定。锁不能跨越宿主两次拉取，也不能让其他读者见到已知逾期的动作。
-function deliverTurn(path, { session, kind, pending, record }, now, signal) {
-  function checkDelivery() {
-    check(record.deadlineMs === null || now() < record.deadlineMs, 'EXPIRED');
-    signal?.throwIfAborted();
-  }
-  checkDelivery();
+function deliverTurn(path, turn, deadline, now, signal, sync, limit = performance.now() + 150) {
+  const { session, kind, pending, data } = turn;
+  const remaining = remainingTime(signal, deadline, now);
+  check(performance.now() < limit, 'LEDGER_BUSY');
+  const timeout = sync ? Math.floor(Math.min(15, remaining)) : 0;
   const db = new DatabaseSync(path);
   try {
-    db.exec('PRAGMA synchronous=FULL; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE');
+    try {
+      db.exec(`PRAGMA busy_timeout=${timeout}; PRAGMA synchronous=FULL; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE`);
+    } catch (error) {
+      // 只重试还未开始写入的取锁冲突。等待前 finally 关闭连接，不重算决定。
+      if (sync || !isBusy(error)) throw error;
+      return waitForLock(signal, deadline, now, limit)
+        .then(() => deliverTurn(path, turn, deadline, now, signal, sync, limit));
+    }
+    remainingTime(signal, deadline, now);
     const result = db.prepare(`UPDATE decisions SET data = ? WHERE session = ? AND kind = ? AND data = ?
       AND id = (SELECT max(id) FROM decisions WHERE session = ?)`)
-      .run(JSON.stringify(record), session, kind, pending, session);
+      .run(data, session, kind, pending, session);
     check(result.changes === 1, 'STALE_TASK');
     db.exec('COMMIT');
     try {
-      checkDelivery();
+      remainingTime(signal, deadline, now);
     } catch (error) {
       // EXCLUSIVE 模式在 COMMIT 后仍持锁，恢复未答后再释放。
       db.prepare('UPDATE decisions SET data = ? WHERE session = ? AND kind = ?').run(pending, session, kind);
@@ -311,7 +334,7 @@ function transaction({ directory, sessionId, text, agentId, now = Date.now, sign
       check(result.deadlineMs === null || now() < result.deadlineMs, 'EXPIRED');
       if (result.turn) {
         const { action, deadlineMs, turn } = result;
-        return { action, deadlineMs, deliver: () => deliverTurn(path, turn, now, signal) };
+        return { action, deadlineMs, deliver: () => deliverTurn(path, turn, deadlineMs, now, signal, wait) };
       }
     }
     return result;
@@ -338,13 +361,10 @@ async function acquire(options, resumed) {
   let deadline = resumed?.deadlineMs;
   for (;;) {
     try { return transaction(options, resumed, false); } catch (error) {
-      if (error.code !== 'ERR_SQLITE_ERROR' || error.errcode !== 5) throw error;
+      if (!isBusy(error)) throw error;
       signal?.throwIfAborted();
       if (deadline === undefined) deadline = queuedDeadline(options.text);
-      const remaining = deadline === null ? Infinity : deadline - now();
-      check(remaining > 0, 'EXPIRED');
-      check(performance.now() < limit, 'LEDGER_BUSY');
-      await delay(Math.min(15, remaining), undefined, { signal });
+      await waitForLock(signal, deadline, now, limit);
     }
   }
 }
@@ -357,7 +377,8 @@ export async function playTaskForStream(options, { deferDelivery = false } = {})
     result = await acquire(options, resumed);
   }
   if (!result?.deliver || deferDelivery) return result;
-  result.deliver();
+  const pending = result.deliver();
+  if (pending) await pending;
   return { action: result.action, deadlineMs: result.deadlineMs };
 }
 
