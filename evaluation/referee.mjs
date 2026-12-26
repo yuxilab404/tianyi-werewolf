@@ -1,3 +1,6 @@
+import { citationTable } from '../core/citations.mjs';
+import { readTable } from '../core/evidence.mjs';
+
 const counts = Object.freeze({ WOLF: 2, VILLAGER: 3, SEER: 1, HUNTER: 1, WITCH: 1 });
 const seats = Array.from({ length: 8 }, (_, i) => i + 1);
 const textLimit = 210;
@@ -66,9 +69,27 @@ function actionFor(view, type, target, text = '') {
   return action;
 }
 
+// 每段至多贡献一次本人仍可引用的怀疑，沿用原桌每段计数和本人跟票的权重。
+// 听众只看到当前已公布的一段原文。合成裁判的事件追加后不再修改。
+function createListener(mode) {
+  if (mode === 'literal') {
+    return event => Number(event.text.match(/我更怀疑(\d)号/u)?.[1]) || null;
+  }
+  if (mode !== 'table') throw new RangeError('unknown listener');
+  const heard = new WeakMap();
+  return event => {
+    if (!heard.has(event)) {
+      const { signals } = citationTable(readTable({ day: event.day, phase: 'day', round: event.round, counts, events: [event] }));
+      const signal = signals.find(s => s.actor === event.seat && s.kind === 'suspect');
+      heard.set(event, signal?.target ?? null);
+    }
+    return heard.get(event);
+  };
+}
+
 // Every fictional opponent is called with only its own view. No access to the
 // referee's roles, other seats' actions, or unresolved simultaneous votes.
-function suspect(view, targets, random) {
+function suspect(view, targets, random, listen) {
   const candidates = targets.filter(seat => seat !== view.selfSeat
     && !view.privateInfo.teammates.includes(seat));
   const knownWolves = view.privateInfo.checks.filter(check => check.wolf && candidates.includes(check.seat));
@@ -79,15 +100,12 @@ function suspect(view, targets, random) {
   const eligible = pool.length ? pool : candidates.length ? candidates : targets;
   if (!eligible.length) return null;
   const recent = view.events.filter(event => event.type === 'speech' && event.day === view.day);
-  const accusations = recent.flatMap(event => {
-    const match = event.text.match(/我更怀疑(\d)号/u);
-    return match && eligible.includes(Number(match[1])) ? [Number(match[1])] : [];
-  });
+  const accusations = recent.map(listen).filter(seat => eligible.includes(seat));
   if (accusations.length && random() < 0.55) return choose(accusations, random);
   return choose(eligible, random);
 }
 
-function opponent(view, random) {
+function opponent(view, random, listen) {
   const { privateInfo, options, selfSeat } = view;
   const first = options[0];
   const submit = (type, target, text) => actionFor(view, type, target, text);
@@ -97,7 +115,7 @@ function opponent(view, random) {
       if (enemies.includes(privateInfo.proposal) && random() < 0.7) {
         return submit('WOLF_KILL', privateInfo.proposal, '同意这个刀口。');
       }
-      return submit('WOLF_KILL', suspect(view, enemies.length ? enemies : first.targets, random), '建议这一刀。');
+      return submit('WOLF_KILL', suspect(view, enemies.length ? enemies : first.targets, random, listen), '建议这一刀。');
     }
     case 'WITCH_SAVE':
       if (random() < 0.93) return submit('WITCH_SAVE', first.targets[0], '使用解药。');
@@ -106,7 +124,7 @@ function opponent(view, random) {
       return submit('WITCH_SKIP_SAVE', null, '不救。');
     case 'WITCH_POISON':
       if (random() < (view.day === 1 ? 0.18 : 0.65)) {
-        return submit('WITCH_POISON', suspect(view, first.targets, random), '选择使用毒药。');
+        return submit('WITCH_POISON', suspect(view, first.targets, random, listen), '选择使用毒药。');
       }
       return submit('WITCH_SKIP_POISON', null, '暂且保留毒药。');
     case 'SEER_CHECK': {
@@ -114,11 +132,11 @@ function opponent(view, random) {
       return submit('SEER_CHECK', choose(unchecked.length ? unchecked : first.targets, random), '选择查验。');
     }
     case 'HUNTER_SHOOT':
-      if (random() < 0.85) return submit('HUNTER_SHOOT', suspect(view, first.targets, random));
+      if (random() < 0.85) return submit('HUNTER_SHOOT', suspect(view, first.targets, random, listen));
       return submit('HUNTER_PASS');
     case 'DAY_SPEAK':
     case 'LAST_WORD': {
-      const target = suspect(view, view.alive, random);
+      const target = suspect(view, view.alive, random, listen);
       const lastCheck = privateInfo.checks.at(-1);
       if (view.role === 'SEER' && lastCheck && (lastCheck.wolf || first.actionType === 'LAST_WORD')) {
         const identity = lastCheck.wolf ? '狼人' : '好人';
@@ -129,7 +147,7 @@ function opponent(view, random) {
     }
     case 'DAY_VOTE':
       if (random() < 0.08) return submit(skipVote, null, '暂时无法认定。');
-      return submit('DAY_VOTE', suspect(view, first.targets, random), '根据发言和现有判断投票。');
+      return submit('DAY_VOTE', suspect(view, first.targets, random, listen), '根据发言和现有判断投票。');
     default:
       throw new Error(`Unknown opponent action: ${first.actionType}`);
   }
@@ -144,11 +162,12 @@ export function* play(options) {
   return yield* game;
 }
 
-export function* playWithOpening({ seed = demo.seed, selfSeat = demo.selfSeat, role = demo.role } = {}) {
+export function* playWithOpening({ seed = demo.seed, selfSeat = demo.selfSeat, role = demo.role, listener = 'literal' } = {}) {
   if (!Number.isSafeInteger(seed)) throw new TypeError('seed must be an integer');
   if (!seats.includes(selfSeat)) throw new RangeError('selfSeat must be a seat from 1 to 8');
   if (typeof role !== 'string' || !Object.hasOwn(counts, role)) throw new RangeError('unknown role');
 
+  const listen = createListener(listener);
   const random = randomStream(seed);
   const roles = deal(selfSeat, role, random);
   const wolves = seats.filter(seat => roles[seat] === 'WOLF');
@@ -183,7 +202,7 @@ export function* playWithOpening({ seed = demo.seed, selfSeat = demo.selfSeat, r
     };
     // Never let a caller mutate the history or the authoritative options used
     // for validation while the generator is suspended.
-    const reply = seat === selfSeat ? yield structuredClone(view) : opponent(view, randomForSeat[seat]);
+    const reply = seat === selfSeat ? yield structuredClone(view) : opponent(view, randomForSeat[seat], listen);
     validateAction(view, reply);
     const action = structuredClone(reply);
     actions.push({ day, phase, round, pk, lastWordNight, seat, action });
