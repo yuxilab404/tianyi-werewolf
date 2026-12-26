@@ -1,4 +1,4 @@
-import { maySeeCheck } from './visibility.mjs';
+import { historyDay, maySeeCheck, maySeeSkill } from './visibility.mjs';
 import { confirmedSpeaking } from './speaking.mjs';
 import { boardSize, isSeatKey, isTwelve, isWolf } from './board.mjs';
 import { isTwelveAction, twelveData } from './twelve-actions.mjs';
@@ -76,14 +76,13 @@ function visibleView(input, events) {
   const speaking = confirmedSpeaking({ ...input, events });
   const large = isTwelve(counts);
   const { sheriffSeat, sheriffPk, sheriffCandidates, sheriffEntrants, phaseName, windowKey } = input;
-  const undated = day === null && options.some(o => o.actionType === 'SHERIFF_BADGE');
+  const cutoff = historyDay(input);
   const coordinating = large && isWolf(role) && round === 2 && options.some(o => o.actionType === 'WOLF_STRIKE');
-  const guarding = options.some(o => o.actionType.startsWith('GUARD_'));
   return { role, selfSeat, day, phase, round, pk, pkSeats, lastWordNight, counts, alive, events,
     ...(large && { sheriffSeat, sheriffPk, sheriffCandidates, sheriffEntrants, phaseName, windowKey }),
     ...(speaking && { speaking }),
     ...(input.publicHunter === true && { publicHunter: true }),
-    options, limits, prior: prior.filter(p => undated || p.day != null && p.day <= day),
+    options, limits, prior: prior.filter(p => p.day != null && p.day <= cutoff),
     privateInfo: {
       checks, teammates: isWolf(role) ? privateInfo.teammates : [],
       ...(large && isWolf(role) && privateInfo.teammateRoles && {
@@ -96,13 +95,13 @@ function visibleView(input, events) {
           .map(({ seat, target }) => ({ seat, target })),
       }),
       ...(large && role === 'GUARD' && {
-        guards: (privateInfo.guards ?? []).filter(g => undated || g.day < day || g.day === day && !guarding)
+        guards: (privateInfo.guards ?? []).filter(g => maySeeSkill(input, g, 'GUARD'))
           .map(({ day, seat }) => ({ day, seat })),
       }),
       victim: role === 'WITCH' ? privateInfo.victim : null,
       ...(role === 'WITCH' && privateInfo.potions && {
-        potions: privateInfo.potions.filter(p => undated || p.day < day || p.day === day &&
-          !options.some(o => o.actionType.startsWith('WITCH_'))).map(({ day, seat, kind }) => ({ day, seat, kind })),
+        potions: privateInfo.potions.filter(p => maySeeSkill(input, p, 'WITCH'))
+          .map(({ day, seat, kind }) => ({ day, seat, kind })),
       }),
       proposal: coordinating || !large && role === 'WOLF' ? privateInfo.proposal : null,
     } };

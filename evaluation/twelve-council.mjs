@@ -4,7 +4,7 @@
 import { isTwelve, isWolf, standardTwelve, twelveSeats, wolfCount } from '../core/board.mjs';
 import { ballotWeight } from '../core/consequences.mjs';
 import { readTable } from '../core/evidence.mjs';
-import { maySeeCheck } from '../core/visibility.mjs';
+import { maySeeCheck, maySeeSkill } from '../core/visibility.mjs';
 import { createTwelveOpponent } from './twelve-opponent.mjs';
 import { createTwelvePool } from './twelve-pool.mjs';
 
@@ -156,8 +156,7 @@ export function createTwelveCouncil(seed = 0, { wolves = 'mixed', omit } = {}) {
     const p = input.privateInfo;
     const info = { ...p, victim: role === 'WITCH' ? p.victim : null, teammates: isWolf(role) ? p.teammates : [],
       checks: p.checks.filter(c => maySeeCheck(input, c)),
-      potions: role === 'WITCH' ? p.potions?.filter(x => x.day < day || x.day === day && input.phase === 'day' ||
-        x.day === day && type === 'LAST_WORD') : undefined };
+      potions: role === 'WITCH' ? p.potions?.filter(x => maySeeSkill(input, x, 'WITCH')) : undefined };
     const view = { ...input, privateInfo: info };
     if (isWolf(role)) {
       if (omit === 'noStrikeFollow' && type === 'WOLF_STRIKE' && round === 2) {

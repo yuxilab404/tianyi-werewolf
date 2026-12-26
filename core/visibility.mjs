@@ -96,13 +96,18 @@ export function inWindow(view, event) {
   return true;
 }
 
+// 传徽任务不带日期。仅用本席已公开的死讯确定上限，不能取回放记录的最后一天。
+export function historyDay(view) {
+  if (!badge(view)) return view.day;
+  return view.events?.find(e => isPublic(e) && e.seat === view.selfSeat && e.type === 'death')?.day;
+}
+
+export function maySeeSkill(view, record, role) {
+  if (view.role !== role || !Number.isSafeInteger(record.day) || record.day < 1) return false;
+  const day = historyDay(view);
+  return record.day < day || record.day === day && !view.options?.some(o => o.actionType.startsWith(role + '_'));
+}
+
 export function maySeeCheck(view, check) {
-  const { day, role, options } = view;
-  if (role !== 'SEER') return false;
-  if (badge(view)) {
-    const death = view.events?.find(e => isPublic(e) && e.seat === view.selfSeat && e.type === 'death');
-    return !!death && check.day <= death.day;
-  }
-  const choosing = options?.some(o => o.actionType === 'SEER_CHECK' || o.actionType === 'SEER_SKIP_CHECK');
-  return check.day < day || check.day === day && !choosing;
+  return maySeeSkill(view, check, 'SEER');
 }

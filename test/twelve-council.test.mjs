@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { standardTwelve, twelveSeats } from '../core/board.mjs';
+import { readWindow } from '../core/engine.mjs';
 import { validateAction } from '../adapters/dsh/contract.mjs';
 import { runTwelveArena } from '../evaluation/twelve-arena.mjs';
 import { createTwelvePool } from '../evaluation/twelve-pool.mjs';
@@ -13,6 +14,34 @@ const vote = (events = [], role = 'VILLAGER') => ({
   options: [{ actionType: 'DAY_VOTE', targets: [4, 5] }], limits: { voteReason: 210 },
   alive: twelveSeats, sheriffSeat: 9, events,
   privateInfo: { checks: [], teammates: role === 'WOLF' ? [4, 6, 7] : [], victim: null },
+});
+
+test('无日期传徽保留本席出局前的用药，不能读取后续技能和行动', () => {
+  const alive = twelveSeats.filter(s => s !== 1);
+  const dead = { day: 2, seat: 1, type: 'death', phase: 'night', cause: 'night' };
+  const view = {
+    ...vote([{ day: 1, type: 'sheriffResult', seat: 1 }, dead], 'WITCH'),
+    day: null, phase: null, alive, sheriffSeat: 1, limits: {},
+    options: [{ actionType: 'SHERIFF_BADGE', targets: alive }],
+  };
+  const play = createTwelveCouncil(1);
+  const action = p => play({ ...view, privateInfo: { ...view.privateInfo, potions: p } }).action;
+  for (const seat of [7, 8]) {
+    const saved = { day: 1, seat, kind: 'save' };
+    assert.deepEqual(action([saved]).actionData, { targetSeat: seat });
+    assert.deepEqual(action([{ ...saved, day: 3 }]), action([]));
+    const potions = [saved, { day: 2, seat: 4, kind: 'poison' }];
+    const future = { day: 3, seat: 9, kind: 'poison' };
+    const projected = readWindow({ ...view, privateInfo: { ...view.privateInfo, potions: [...potions, future] },
+      prior: [{ day: 1 }, { day: 3 }] }).view;
+    assert.deepEqual(projected.privateInfo.potions, potions);
+    assert.deepEqual(projected.prior, [{ day: 1 }]);
+  }
+  const guards = [{ day: 1, seat: null }, { day: 2, seat: 7 }, { day: 3, seat: 3 }];
+  for (const [death, expected] of [[dead, guards.slice(0, 2)], [{ ...dead, private: true }, []]]) {
+    const input = { ...view, events: [death], role: 'GUARD', privateInfo: { ...view.privateInfo, guards } };
+    assert.deepEqual(readWindow(input).view.privateInfo.guards, expected);
+  }
 });
 
 test('公开报验可改变选择，同轮未公布票、未来发言和非本席私有记录不能改变选择', () => {
