@@ -1,5 +1,5 @@
 import { isWolf, twelveSeats, standardTwelve } from '../../core/board.mjs';
-import { check, sameSet } from './contract.mjs';
+import { check, quoteDepth, sameSet } from './contract.mjs';
 import { readAttackReport } from './potions.mjs';
 
 export function listOfSeats(value) {
@@ -64,6 +64,8 @@ function wolfRound(text, { alive, board, primary, selfSeat }, teammates) {
     const teamEnd = lines.findIndex(line => line.startsWith('- 你的狼队友是'));
     const seen = new Set();
     for (const row of teamEnd < 0 ? [] : lines.slice(teamEnd + 1)) {
+      // 余下行的孤立引号可能来自被提前截断的夜聊，其间的提案不可信。
+      check(!quoteDepth(row), 'SPEECH_QUOTE');
       const entry = /^- ([1-9]\d*)号提议刀([1-9]\d*)号(?:，并说“.*”)?。$/.exec(row);
       if (!entry) continue;
       const seat = +entry[1], target = +entry[2];

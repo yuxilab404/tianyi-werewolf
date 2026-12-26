@@ -3,7 +3,7 @@ import { resolveBallot } from '../../core/consequences.mjs';
 import { confirmedSpeaking } from '../../core/speaking.mjs';
 import { visibleEvents } from '../../core/evidence.mjs';
 import { readAttackReport, readPotions, witchNightHeading } from './potions.mjs';
-import { check, one, readContract, sameSet } from './contract.mjs';
+import { check, one, quoteDepth, quoteSection, readContract, sameSet } from './contract.mjs';
 import { readTwelveOpening } from './twelve-private.mjs';
 import { readTwelveTurn, protectTwelveQuotes } from './twelve-task.mjs';
 
@@ -268,28 +268,16 @@ function readPrivate(text, day, brief, options, previous, alive) {
   return { round, privateInfo: { teammates, checks, victim: null, ...state, proposal } };
 }
 
-// 私有区的普通说明须在行内配平引号。夜聊可以跨行，最外层引号必须在句末闭合。
-function quoteDepth(line, depth = 0, message = false) {
-  for (let i = 0; i < line.length; i++) {
-    if (line[i] === '“') depth++;
-    if (line[i] !== '”') continue;
-    check(depth > 0, 'SPEECH_QUOTE');
-    depth--;
-    if (message && !depth) check(line.slice(i) === '”。', 'SPEECH_QUOTE');
-  }
-  return depth;
-}
-
 const speechPrefix = /^- 第(\d+)(夜|天)(平票PK自辩)? ([1-8])号(公开发言|遗言|发言)原文：“/;
 
 // 在识别 Markdown 章节之前收起玩家原文。换行、引文和标题都只能是该段发言的一部分。
 function isolateSpeeches(text) {
   const lines = text.split('\n');
   const records = [];
-  let hidden = false;
+  let section;
   for (let i = 0; i < lines.length; i++) {
-    if (lines[i].startsWith('## ')) hidden = /^## [四五]、本局私有信息$/.test(lines[i]);
-    const proposal = hidden && wolfProposal.exec(lines[i])?.[0];
+    if (lines[i].startsWith('## ')) section = quoteSection(lines[i]);
+    const proposal = section === 'private' && wolfProposal.exec(lines[i])?.[0];
     if (proposal && lines[i].startsWith('，并说“', proposal.length)) {
       // 只留下外层提案。引文中的任务标题、提案和通知都不作为平台字段。
       let depth = quoteDepth(lines[i], 0, true);
@@ -298,7 +286,7 @@ function isolateSpeeches(text) {
       records.push(proposal + '。');
       continue;
     }
-    const prefix = speechPrefix.exec(lines[i])?.[0];
+    const prefix = section === 'public' && speechPrefix.exec(lines[i])?.[0];
     if (!prefix) {
       records.push(lines[i]);
       continue;

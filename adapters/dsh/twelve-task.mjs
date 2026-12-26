@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { twelveSeats } from '../../core/board.mjs';
 import { isPublic } from '../../core/visibility.mjs';
-import { check, one, sameSet } from './contract.mjs';
+import { check, one, quoteDepth, quoteSection, sameSet } from './contract.mjs';
 import { twelveActor } from './twelve-contract.mjs';
 import { readTwelvePrivate, listOfSeats } from './twelve-private.mjs';
 import { readTwelvePublic } from './twelve-public.mjs';
@@ -11,11 +11,14 @@ export function protectTwelveQuotes(text) {
   check(!text.includes('\uE000'), 'TASK_LAYOUT');
   const lines = text.split(/[\n\r\u2028\u2029]/);
   const result = [];
+  let section;
   for (let i = 0; i < lines.length; i++) {
     const row = lines[i];
-    const speech = /^- 第\d+天(?:警上)? \d+号(?:公开发言|遗言)原文：“/.test(row);
-    const message = /^- \d+号提议刀\d+号，并说“/.test(row);
-    const history = /^- 你此前的记录：(?:第[1-9]\d*夜狼队|WOLF_KING_PRIVATE_REPLY:)/.test(row);
+    if (row.startsWith('## ')) section = quoteSection(row);
+    const hidden = section === 'private';
+    const speech = section === 'public' && /^- 第\d+天(?:警上)? \d+号(?:公开发言|遗言)原文：“/.test(row);
+    const message = hidden && /^- \d+号提议刀\d+号，并说“/.test(row);
+    const history = hidden && /^- 你此前的记录：(?:第[1-9]\d*夜狼队|WOLF_KING_PRIVATE_REPLY:)/.test(row);
     if (!speech && !message && !history) {
       result.push(row);
       continue;
@@ -27,17 +30,16 @@ export function protectTwelveQuotes(text) {
       // 不能把本人记录或私聊并入另一栏。只对公开发言保留玩家自己的半个引号。
       if (/^## [五六七]、(?:公开记录|本人记录)$/.test(lines[i])) break;
       if (end >= start && /^(?:### |- 第\d+天|- \d+号提议刀)/.test(lines[i])) break;
+      // 历史行可在引文后续写结算结果，当前提案的外层引号须在句末闭合。
+      if (!speech) {
+        depth = quoteDepth(lines[i], depth, message);
+        if (depth) continue;
+        end = i;
+        break;
+      }
       for (const c of lines[i]) {
         if (c === '“') depth++;
         else if (c === '”' && depth) depth--;
-      }
-      // 累计狼聊和当前提案都须先配平引号。嵌套引文的句号不代表提案已结束。
-      // 历史行可以在引文后续写结算结果，当前提案须有完整的行尾。
-      if (!speech) {
-        if (depth) continue;
-        check(!message || lines[i].endsWith('”。'), 'SPEECH_QUOTE');
-        end = i;
-        break;
       }
       if (lines[i].endsWith('”')) {
         end = i;

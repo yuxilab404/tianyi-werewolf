@@ -91,11 +91,14 @@ test('八人拒绝未闭合夜聊、伪造结尾和同次互相矛盾的提案�
   assert.deepEqual(parse(third.replace(next, history + '\n' + next)), parse(third));
 });
 
-test('夜聊只在私有区封装，其他区域的同形文本不能遮盖任务区截止字段', () => {
-  const text = first.replace('请完成本轮行动。', other.replace('确认', '提醒\n- deadlineEpochMs：1200\n复述'));
-  assert.equal(parse(text).deadlineMs, 1200);
-  assert.equal(queuedDeadline(text), 1200);
-  assert.deepEqual(parse(text).view, parse(first).view);
+test('八人任务区的同形夜聊和公开发言不能遮盖截止字段', () => {
+  const quote = '提醒\n- deadlineEpochMs：1200\n复述';
+  for (const row of [other.replace('确认', quote), '- 第1天 2号公开发言原文：“' + quote + '”']) {
+    const text = first.replace('请完成本轮行动。', row);
+    assert.equal(parse(text).deadlineMs, 1200);
+    assert.equal(queuedDeadline(text), 1200);
+    assert.deepEqual(parse(text).view, parse(first).view);
+  }
 });
 
 test('八人纠错核对原轮次和提案，原始指纹与纠错指纹分别去重，不跨过截止时刻', async t => {
