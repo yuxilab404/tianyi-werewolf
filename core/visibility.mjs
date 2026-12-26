@@ -27,6 +27,34 @@ export function isPublic(event) {
 }
 
 const badge = view => view.day === null && view.options?.some(o => o.actionType === 'SHERIFF_BADGE');
+const ownDeath = ({ events, selfSeat }) => events?.find(e =>
+  isPublic(e) && e.type === 'death' && e.seat === selfSeat && Number.isSafeInteger(e.day) && e.day > 0);
+
+// 传徽没有日期。按本人公开死讯定位，同批死讯、枪口和遗言都先于交徽。
+// 即使节选漏了本人交接行，遇到定向、普通发言或下一批死亡也必须停止。
+function beforeBadge(view, event) {
+  const { events, selfSeat } = view;
+  const death = ownDeath(view);
+  if (!death || event.day !== death.day) return !!death && event.day < death.day;
+  const start = events.indexOf(death);
+  const end = events.indexOf(event);
+  if (end <= start) return end >= 0 && !(event.type === 'sheriffBadge' && event.seat === selfSeat);
+  const dead = new Set();
+  for (let i = 0; i <= end; i++) {
+    const e = events[i];
+    if (e.day !== death.day || !isPublic(e)) continue;
+    if (e.type === 'death' && (i <= start || e.cause === 'shot' ||
+        e.cause === 'night' && death.cause === 'night' ||
+        e.cause === 'explode' && death.cause === 'selfDestruct')) {
+      dead.add(e.seat);
+      continue;
+    }
+    if (i <= start || dead.has(e.seat) && (e.type === 'hunterResult' ||
+        e.type === 'reveal' && e.role === 'HUNTER' || e.lastWord)) continue;
+    return false;
+  }
+  return true;
+}
 
 // 线上决策、世界枚举和离线计分使用相同的本席时间边界。
 export function inWindow(view, event) {
@@ -35,14 +63,21 @@ export function inWindow(view, event) {
   // 夜间只有已公布的遗言属于公开发言，回看以前各夜也一样。
   if (event.phase === 'night' && !event.lastWord &&
       (event.type === 'speech' || event.type === 'missedSpeech')) return false;
-  // 警徽处置没有回合日期，只使用随本次任务提供的出局前后记录。
-  if (badge(view)) {
-    const death = events?.find(e => isPublic(e) && e.seat === selfSeat && e.type === 'death');
-    return !!death && event.day <= death.day && !(event.type === 'sheriffBadge' && event.seat === selfSeat);
-  }
+  if (badge(view)) return beforeBadge(view, event);
   if (event.day !== day) return !(event.day > day);
   const action = options?.[0]?.actionType;
   if (phase === 'night' && /^(WOLF|WITCH|SEER|GUARD)_/.test(action)) return false;
+  // 公开询枪紧接本人出局翻牌。旧视图里独立的身份明示缺少死讯，不能据此截断。
+  const choosing = action?.startsWith('HUNTER_');
+  if (choosing || action === 'LAST_WORD') {
+    const own = e => e.day === day && e.seat === selfSeat && isPublic(e);
+    const marker = events?.findIndex(e => own(e) && (choosing ? e.type === 'hunterResult' : e.lastWord));
+    if (marker >= 0 && events.indexOf(event) >= marker) return false;
+    if (choosing && events?.some(e => own(e) && e.type === 'death')) {
+      const reveal = events.findIndex(e => own(e) && e.type === 'reveal' && e.role === 'HUNTER');
+      if (reveal >= 0 && events.indexOf(event) > reveal) return false;
+    }
+  }
   const king = options?.some(o => o.actionType.startsWith('WOLF_KING_'));
   if (event.lastWord && event.type === 'speech' && (king || options?.some(o => o.actionType.startsWith('DAY_'))) &&
       (event.phase === 'day' || view.alive?.includes(event.seat))) return false;
@@ -63,7 +98,6 @@ export function inWindow(view, event) {
   // 当天首投前的猎人信息只能来自晨间。枪杀日期由猎人自身的死亡时点确定。
   const dawn = seat => events?.some(d => isPublic(d) && d.type === 'death' && d.day === day &&
     d.cause === 'night' && d.seat === seat && !d.afterVote && !(d.round > 1));
-  const choosing = action?.startsWith('HUNTER_');
   if (choosing && (event.type === 'hunterResult' || event.cause === 'shot')) return false;
   // 当日放逐或自爆触发的枪，至多可见之前晨间出局者的遗言和传徽。
   // 合成裁判的遗言不一定带 phase，按当日公开夜死记录核对。
@@ -71,7 +105,17 @@ export function inWindow(view, event) {
     return !dawn(selfSeat) && event.phase !== 'day' && dawn(event.seat);
   }
   const beforeSpeeches = choosing && dawn(selfSeat) || phase === 'night' && action === 'LAST_WORD';
-  if (beforeSpeeches && event.type === 'speech' && (choosing || !event.lastWord || event.phase === 'day')) return false;
+  if (beforeSpeeches) {
+    if (['speech', 'missedSpeech'].includes(event.type)) return !choosing && !!event.lastWord &&
+      event.phase !== 'day' && !event.afterVote;
+    if (['sheriffOrder', 'sheriffHolder', 'sheriffBadge', 'noExile', 'exileRunoff'].includes(event.type)) return false;
+    // 只有首夜死讯之前发生的警选自爆能进入晨间窗口。
+    if (event.cause === 'selfDestruct' || event.cause === 'explode' ||
+        event.type === 'reveal' && event.role === 'WHITE_WOLF_KING') {
+      const first = events?.findIndex(e => isPublic(e) && e.day === day && e.type === 'death' && e.cause === 'night');
+      return day === 1 && first >= 0 && events.indexOf(event) < first && !event.afterVote;
+    }
+  }
   // 警上已在上方处理。PK 已知首投和此前的自辩，普通复投还可有平台已展示
   // 的逐席投票进度。白狼王询问在投票前，只能看到首投。
   if (beforeVote) {
@@ -98,8 +142,7 @@ export function inWindow(view, event) {
 
 // 传徽任务不带日期。仅用本席已公开的死讯确定上限，不能取回放记录的最后一天。
 export function historyDay(view) {
-  if (!badge(view)) return view.day;
-  return view.events?.find(e => isPublic(e) && e.seat === view.selfSeat && e.type === 'death')?.day;
+  return badge(view) ? ownDeath(view)?.day : view.day;
 }
 
 export function maySeeSkill(view, record, role) {
