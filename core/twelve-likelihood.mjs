@@ -34,6 +34,7 @@ const choiceScale = 0.25;
 const claimMix = 0.45;
 
 export const twelveInferenceMethod = 'twelve-factorized-v3';
+export const villagerCalibration = 'twelve-villager-v1';
 
 function smooth(hit, total) {
   return (hit + 0.5) / (total + 1);
@@ -134,7 +135,7 @@ function countBits(mask) {
 
 // 各因子都以同席为平民时的似然作基准。没有证据时全部为 1。
 // 神职只依赖席位和身份，狼队只依赖四狼组合，报验和救人再分别依赖真预、真女巫。
-export function twelveLikelihood({ claims, reports, choices, saves }) {
+export function twelveLikelihood({ claims, reports, choices, saves }, calibration) {
   const roleFactor = Object.fromEntries(seats.map(s => [s, Object.fromEntries(Object.keys(counts).map(r => [r, 1]))]));
   for (const { seat, claimed, exiled, scoredAs = claimed } of claims) {
     const rates = exiled ? exileRates : liveRates;
@@ -142,6 +143,10 @@ export function twelveLikelihood({ claims, reports, choices, saves }) {
     const index = Math.max(0, kinds.indexOf(scoredAs));
     for (const role of Object.keys(counts)) {
       roleFactor[seat][role] = (rates[role][index] / rates.VILLAGER[index]) ** temperature;
+      // 报民与用词共享证据。先按各分配中的真实角色修正，白狼王与普狼等比，不能再乘一次。
+      if (calibration === villagerCalibration && scoredAs === 'VILLAGER' && role !== 'VILLAGER') {
+        roleFactor[seat][role] *= Math.exp(isWolf(role) ? 2 : 0.5);
+      }
     }
   }
   // 先为每次选择列出“行动者阵营 × 可选狼数”的对数似然，再供 495 组狼队查表。

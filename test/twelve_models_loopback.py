@@ -19,7 +19,7 @@ def check(prefix, bundle, prep_wait):
         env.update(json.loads(models.stdout))
         for size in (8, 12):
             args = [sys.executable, '-B', 'scripts/linux/probe.py', str(prefix), '--bundle', str(bundle),
-                    '--game', '--semantic', '--pairs', '--twelve-semantic']
+                    '--game', '--semantic', '--pairs', '--twelve-semantic', '--twelve-table']
             if size == 12:
                 args += ['--twelve', '--reconnect', '--prep-wait', str(prep_wait)]
             result = subprocess.run(args, cwd=ROOT, env=env, encoding='utf-8', stdout=subprocess.PIPE, timeout=120)
@@ -28,9 +28,10 @@ def check(prefix, bundle, prep_wait):
             report = json.loads(result.stdout)
             info = report['semantic']
             require(report['ok'] and info['seats'] == size and info['estimates'] > 0 and
-                    all(info[k] for k in ('loaded_eight', 'loaded_twelve', 'loaded_pairs')),
-                    'expected both synthetic models and speech estimates')
+                    all(info[k] for k in ('loaded_eight', 'loaded_twelve', 'loaded_pairs', 'loaded_table')),
+                    'expected all synthetic models')
             require(bool(info.get('pair_turns')) == (size == 8), 'unexpected pair scope')
+            require(info['table_turns'] == (report['result']['days'] if size == 12 else 0), 'unexpected table scope')
 
 
 if __name__ == '__main__':

@@ -268,7 +268,8 @@ class GameProbe:
         # 只模拟准备完毕到正式开局间的等待。裁判尚未启动，不延长任何任务或重连时限。
         if self.prep_wait:
             await asyncio.sleep(self.prep_wait)
-        scenario = ['--villager'] if 'TIANYI_PAIR_FILE' in env else []
+        villager = not self.twelve and env.get('TIANYI_TEST_VILLAGER') == '1'
+        scenario = ['--villager'] if villager else []
         if self.twelve:
             scenario = ['--twelve']
         table = await asyncio.create_subprocess_exec(
@@ -310,6 +311,9 @@ class GameProbe:
                         and summary.get('role') == 'GUARD' and summary.get('reviews') == 2
                         and len(self.timings['POSTGAME_REVIEW_SPEAK']) == 2,
                         'twelve-seat game or review mismatch')
+            elif villager:
+                require(summary.get('seats') == 8 and summary.get('role') == 'VILLAGER',
+                        'eight-seat villager game mismatch')
             self.accepted = summary['accepted']
             self.summary = summary
             self.completed_at = time.monotonic()

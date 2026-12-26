@@ -1,5 +1,5 @@
 import { boardSize, isEight, isTwelve, seatsFor, isSeatNumber } from './board.mjs';
-import { ballotReason, ballotRecord, checkedVoteSupport } from './ballot-reasons.mjs';
+import { ballotRecord, reviewBallots } from './ballot-reasons.mjs';
 import { resolveBallot } from './consequences.mjs';
 import { reasonText } from './commitments.mjs';
 import { revises } from './citations.mjs';
@@ -88,16 +88,18 @@ function checkPledges(view, turns, ballots, evidence) {
   return checks;
 }
 
-function publicReason(view, plan, check) {
+function publicReason(view, plan, check, review) {
   if (check.voteIndex == null) return;
   const { change, alternatives } = view.prior[check.voteIndex].audit;
   const { from, to, day } = check;
   // 只有当前获准报验的两席才可带入合票理由。私下的投票理由不能原样引用。
   if (change.reason === 'another-check' && view.role === 'SEER' && plan.identity === 'SEER' && [from, to].every(seat =>
     plan.reports?.some(r => r.day <= day && r.seat === seat && r.wolf === true))) {
-    if (checkedVoteSupport(view, plan, check)) return { text: '两席都是我的查杀，当时按票型选择合票。' };
+    if (review.support(plan, check)) return { text: '两席都是我的查杀，当时按票型选择合票。' };
+    if (review.impact(plan, check)) return { driver: 'impact',
+      text: '两席都是我的查杀。我比较了这票对出局的影响，不计这点我会投' + from + '号。' };
     // 合票项未改变排序时仍可能复算出同分取舍，保留投票记录本身能证明的原因。
-    const choice = ballotReason(view, { actor: view.selfSeat, day, round: check.round, target: to });
+    const choice = review.reason({ actor: view.selfSeat, day, round: check.round, target: to });
     if (choice) return choice;
     return { text: '两席都是我的查杀，具体为什么换人我说不准。', partial: true };
   }
@@ -105,8 +107,8 @@ function publicReason(view, plan, check) {
       !alternatives.some(a => a.target === from)) return { text: '当时' + reasonText(change, view.selfSeat) };
 }
 
-function correctionFor(view, plan, check) {
-  const reason = publicReason(view, plan, check);
+function correctionFor(view, plan, check, review) {
+  const reason = publicReason(view, plan, check, review);
   if (reason && !reason.partial) check.basisApproved = true;
   const facts = `第${check.day}天我说投${check.from}号，${roundName(check.round)}实际${cast(check.to)}。`;
   return [facts + (reason?.text ?? '具体原因我暂时说不准。')];
@@ -169,8 +171,32 @@ function voteRecords(view, evidence, source, election) {
   return records.sort((a, b) => a.day - b.day || a.round - b.round);
 }
 
+// 只核对此前公开交付的普通发言倾向。试探、短稿降级、后续更正及本地稿缺回显时不引用。
+function earlierLean(view, evidence, turns, ballot) {
+  if (ballot.round !== 1) return;
+  const rows = turns.filter(t => t.day === ballot.day && t.round === ballot.round && t.eventIndex < ballot.eventIndex);
+  if (rows.length !== 1) return;
+  const [turn] = rows;
+  const { plan, index, eventIndex } = turn;
+  const { audit, round } = view.prior[index];
+  const from = plan.target;
+  if (!isSeatNumber(from, boardSize(view.counts)) || from === view.selfSeat || plan.self !== view.selfSeat ||
+      round !== 1 || !audit.delivery?.speech?.verified || audit.selected?.target !== from ||
+      plan.actionType !== 'DAY_SPEAK' || plan.defense || !plan.probe || plan.committed ||
+      !plan.lean || plan.degraded || plan.stance?.strength !== 'lean' || plan.stance.topicSeat !== from ||
+      !turn.delivered('当前判断')) return;
+  if (evidence.events.some((e, i) => !e.sheriff && !e.lastWord && e.seat === view.selfSeat &&
+      e.day === ballot.day && e.round === ballot.round && ['speech', 'missedSpeech'].includes(e.type) &&
+      evidence.eventIndices[i] !== eventIndex && evidence.eventIndices[i] < ballot.eventIndex)) return;
+  const vote = ballotRecord(view, ballot);
+  const change = vote?.audit?.change;
+  if (!vote || vote.index <= index || !change?.wasProbe || change.from !== from ||
+      change.to !== ballot.target || change.to === from) return;
+  return from;
+}
+
 // 票向是公开事实，问题中的目标只是待核对的前提。实投和理由各自绑定到同一轮。
-function explainHistory(view, evidence, request, ref, first, runoff, rows, checks, plan) {
+function explainHistory(view, evidence, request, ref, first, runoff, rows, checks, plan, review, turns) {
   if (request.ballot === 'sheriff' || request.missing.length || request.missedEventIndices || ref.ambiguous) return;
   const specified = Object.hasOwn(ref, 'target');
   if (ref.changed && first && runoff && ref.round !== 1) {
@@ -178,7 +204,7 @@ function explainHistory(view, evidence, request, ref, first, runoff, rows, check
     if (first.target === runoff.target) return { text: '两轮实投没有变化。' };
     const text = runoffReason(view, evidence, first, runoff, request);
     if (text && specified) {
-      const next = ballotReason(view, runoff);
+      const next = review.reason(runoff);
       return next ? { ...next, text: text + next.text } : { text: text + '具体为什么选这一票，我说不准。' };
     }
     if (text) return { text, driver: 'candidate-removed' };
@@ -193,10 +219,18 @@ function explainHistory(view, evidence, request, ref, first, runoff, rows, check
   // 先定位被问的实投，再复用与这张票对应的公开解释。仅保留票向时不核销失约。
   const check = checks.find(c => c.day === ballot.day && c.round === ballot.round &&
     c.eventIndex === ballot.eventIndex && c.to === ballot.target && c.voteIndex != null);
-  const reason = check && publicReason(view, plan, check);
+  const reason = check && publicReason(view, plan, check, review);
   if (!reason) {
-    if (ref.changed) return;
-    const why = ballotReason(view, ballot);
+    if (ref.changed) {
+      const kept = checks.find(c => c.eventIndex === ballot.eventIndex && c.status === 'fulfilled');
+      if (kept) return { text: prefix + '我先前说的也是投' + kept.from + '号，这轮没有改票。' };
+      const from = earlierLean(view, evidence, turns, ballot);
+      if (!from) return;
+      const why = review.reason(ballot);
+      const fact = prefix + '我当时只是倾向' + from + '号，尚未定票。';
+      return why ? { ...why, text: fact + why.text } : { text: fact + '投票理由我暂时说不准。' };
+    }
+    const why = review.reason(ballot);
     return why && { ...why, text: prefix + why.text };
   }
   const { from, to, day, round, voteIndex } = check;
@@ -206,13 +240,13 @@ function explainHistory(view, evidence, request, ref, first, runoff, rows, check
   if (reason.partial) return { text };
   // 候选缩小只解释放弃原目标。问到新票时还要独立复核选择依据。
   if (check.reason === 'candidate-removed' && (specified || !ref.changed)) {
-    const next = ballotReason(view, ballot);
+    const next = review.reason(ballot);
     return next ? { ...next, text: text + next.text } : { text: text + '至于为什么选这一票，我说不准。' };
   }
   return { text, driver: reason.driver ?? check.reason, voteIndex };
 }
 
-function historyFor(view, plan, ballots, sheriffBallots, checks, evidence) {
+function historyFor(view, plan, ballots, sheriffBallots, checks, evidence, review, turns) {
   const requests = [];
   const replies = new Map();
   for (const q of plan.questions ?? []) {
@@ -255,7 +289,7 @@ function historyFor(view, plan, ballots, sheriffBallots, checks, evidence) {
       if (!b) return label + '没有可核对的投票记录。';
       return label + (b.missed ? '系统记录我' + missedReasons.get(b.missed) + '未投票' : '我' + cast(b.target)) + '。';
     }).join('');
-    const reply = wantsReason && explainHistory(view, evidence, request, ref, first, runoff, rows, checks, plan);
+    const reply = wantsReason && explainHistory(view, evidence, request, ref, first, runoff, rows, checks, plan, review, turns);
     if (reply?.driver) {
       request.driver = reply.driver;
       if (reply.voteIndex != null) request.voteIndex = reply.voteIndex;
@@ -393,7 +427,8 @@ export function continuityFor(view, plan, table) {
   const ballots = evidence.ballots.filter(own);
   const sheriffBallots = (evidence.sheriffBallots ?? []).filter(own);
   const commitments = checkPledges(view, turns, ballots, evidence);
-  const history = historyFor(view, plan, ballots, sheriffBallots, commitments, evidence);
+  const review = reviewBallots(view);
+  const history = historyFor(view, plan, ballots, sheriffBallots, commitments, evidence, review, turns);
   const due = commitments.filter(c => c.status === 'changed' && !history.requests.some(({ correction: q }) =>
     q && q.day === c.day && q.round === c.round && c.from === q.from && c.to === q.to));
   const outstanding = due.findLast(c => history.requests.some(q => !q.ballot && q.day === c.day)) ??
@@ -401,5 +436,5 @@ export function continuityFor(view, plan, table) {
   const followup = followupFor(view, plan, evidence, turns);
   checkBallots(view, plan, evidence, turns, followup);
   return { ballots, commitments, ...history, ...followup,
-    ...(outstanding && { correction: correctionFor(view, plan, outstanding), change: outstanding }) };
+    ...(outstanding && { correction: correctionFor(view, plan, outstanding, review), change: outstanding }) };
 }

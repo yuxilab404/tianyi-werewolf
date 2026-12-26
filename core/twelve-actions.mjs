@@ -73,17 +73,19 @@ function guard(view, target, stats) {
 }
 
 function strike(view, target, stats) {
-  const { selfSeat, privateInfo: { teammates, proposal, proposals } } = view;
+  const { selfSeat, privateInfo: { teammates, proposal, proposals, selfProposal } } = view;
   const ally = target === selfSeat || teammates.includes(target) || wolfStatus(stats) === true;
   const offers = proposals?.filter(p => p.seat !== selfSeat && teammates.includes(p.seat));
   const previous = proposals?.length ? offers.at(-1)?.target ?? null : proposal;
   const proposed = previous === target;
   const support = offers?.length ? offers.filter(p => p.target === target).length : Number(proposed);
+  // 同伴支持和本席倾向分开。只认平台在本次协商中列出的本席上一轮提案。
+  const own = Boolean(view.coordinateStrike && offers?.length && selfProposal === target);
   const { wolfFinish, seer, guard, witch, hunter } = stats;
   const finish = stats.certain.wolfFinish === true;
-  const score = ally ? -20 : (finish ? 10 : 3 * wolfFinish) + 2 * support +
+  const score = ally ? -20 : (finish ? 10 : 3 * wolfFinish) + 2 * (support + Number(own)) +
     seer + 0.6 * witch + 0.5 * guard - 0.5 * hunter + (view.sheriffSeat === target ? 0.25 : 0);
-  return { score, ally, proposed, previous, support, finish, seer, guard, witch, hunter };
+  return { score, ally, proposed, previous, support, ...(own && { ownProposal: true }), finish, seer, guard, witch, hunter };
 }
 
 function explosion(view, target, stats) {

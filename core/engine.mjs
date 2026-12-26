@@ -5,6 +5,9 @@ import { isTwelveAction, twelveData } from './twelve-actions.mjs';
 import { readTable } from './evidence.mjs';
 import { permitsForecast } from './language.mjs';
 import { forecastVotes } from './forecast.mjs';
+import { estimateVoteTable, voteChanges } from './table-vote.mjs';
+import { speechEvidence } from './speech-evidence.mjs';
+import { villagerCalibration } from './twelve-likelihood.mjs';
 import { infer, weight } from './worlds.mjs';
 import { evaluateCandidates, rankCandidates, scoreAction, strategy, twelveStrategyVersion } from './candidates.mjs';
 import { reviewPlan, planSpeech } from './plans.mjs';
@@ -14,11 +17,12 @@ import { claimImpact } from './claim-impact.mjs';
 
 const daytime = new Set(['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN']);
 
-export const versions = Object.freeze({ algorithmVersion: 'local-rules-33-window', strategyVersion: strategy.version });
+export const versions = Object.freeze({ algorithmVersion: 'local-rules-33', strategyVersion: strategy.version });
 export const twelveVersions = Object.freeze({ ...versions, strategyVersion: twelveStrategyVersion });
 
 // 替换函数仅用于受控的本地对照。任务解析、合法性、可见性和提交仍由同一条路径负责。
-export function createDecider({ algorithmVersion, strategyVersion, semanticVersion, classify, predict = forecastVotes, weigh = weight,
+export function createDecider({ algorithmVersion, strategyVersion, semanticVersion, classify, tableVersion, tableModel,
+  evidenceVersion, scoreSpeeches, claimVersion, coordinationVersion, predict = forecastVotes, weigh = weight,
   value = scoreAction, rank = rankCandidates, plan = planSpeech }) {
   if (![algorithmVersion, strategyVersion].every(id => typeof id === 'string' && id.trim())) {
     throw new Error('需要算法和参数版本');
@@ -29,7 +33,25 @@ export function createDecider({ algorithmVersion, strategyVersion, semanticVersi
       throw new Error('发言理解方法与版本必须同时指定');
     }
   }
-  const methods = { algorithmVersion, strategyVersion, semanticVersion, classify, predict, weigh, value, rank, plan };
+  if (tableModel !== undefined || tableVersion !== undefined) {
+    if (typeof tableModel !== 'function' || typeof tableVersion !== 'string' || !tableVersion.trim() ||
+        predict !== forecastVotes || value !== scoreAction || rank !== rankCandidates || weigh !== weight) {
+      throw new Error('整桌票向需要独立版本和标准计票方法');
+    }
+  }
+  if (scoreSpeeches !== undefined || evidenceVersion !== undefined) {
+    if (typeof scoreSpeeches !== 'function' || typeof evidenceVersion !== 'string' || !evidenceVersion.trim() ||
+        weigh !== weight) throw new Error('发言识狼需要独立版本和标准身份权重');
+  }
+  if (claimVersion !== undefined && (claimVersion !== villagerCalibration || !scoreSpeeches ||
+      strategyVersion !== twelveStrategyVersion)) throw new Error('报民校准需要配套的十二人发言识狼模型');
+  if (coordinationVersion !== undefined && (coordinationVersion !== 'shared-v1' ||
+      strategyVersion !== twelveStrategyVersion || value !== scoreAction || rank !== rankCandidates)) {
+    throw new Error('夜刀协商需要受支持的版本和十二人标准评分方法');
+  }
+  const methods = { algorithmVersion, strategyVersion, semanticVersion, classify, tableVersion, tableModel, coordinationVersion,
+    evidenceVersion, scoreSpeeches, claimVersion,
+    predict, weigh, value, rank, plan };
   return view => evaluate(view, methods);
 }
 
@@ -46,7 +68,7 @@ function visibleView(input, events) {
   const large = isTwelve(counts);
   const { sheriffSeat, sheriffPk, sheriffCandidates, sheriffEntrants, phaseName, windowKey } = input;
   const undated = day === null && options.some(o => o.actionType === 'SHERIFF_BADGE');
-  const coordinating = isWolf(role) && options.some(o => o.actionType === 'WOLF_STRIKE');
+  const coordinating = large && isWolf(role) && round === 2 && options.some(o => o.actionType === 'WOLF_STRIKE');
   const guarding = options.some(o => o.actionType.startsWith('GUARD_'));
   return { role, selfSeat, day, phase, round, pk, pkSeats, lastWordNight, counts, alive, events,
     ...(large && { sheriffSeat, sheriffPk, sheriffCandidates, sheriffEntrants, phaseName, windowKey }),
@@ -58,8 +80,10 @@ function visibleView(input, events) {
       ...(large && isWolf(role) && privateInfo.teammateRoles && {
         teammateRoles: Object.fromEntries(privateInfo.teammates.map(s => [s, privateInfo.teammateRoles[s]])),
       }),
+      ...(coordinating && alive.includes(privateInfo.selfProposal) && { selfProposal: privateInfo.selfProposal }),
       ...(coordinating && privateInfo.proposals && {
-        proposals: privateInfo.proposals.filter(p => privateInfo.teammates.includes(p.seat))
+        proposals: privateInfo.proposals.filter(p => privateInfo.teammates.includes(p.seat) &&
+            alive.includes(p.seat) && alive.includes(p.target))
           .map(({ seat, target }) => ({ seat, target })),
       }),
       ...(large && role === 'GUARD' && {
@@ -156,6 +180,9 @@ function evaluate(input, methods) {
   const { table, view } = readWindow(input, methods.classify);
   const { options, selfSeat, alive, privateInfo: { checks } } = view;
   const types = options.map(o => o.actionType);
+  if (methods.coordinationVersion && isTwelve(view.counts) && isWolf(view.role) && types.includes('WOLF_STRIKE')) {
+    view.coordinateStrike = true;
+  }
   const isDay = types.some(type => daytime.has(type));
   if ((isDay || types.some(type => type.startsWith('WOLF_KING_'))) && !alive.includes(selfSeat)) {
     throw new Error('本席已出局，无法进行日间常规行动');
@@ -165,13 +192,16 @@ function evaluate(input, methods) {
     view.pk && types.includes('DAY_SPEAK') ? (view.pkSeats ?? []).filter(s => alive.includes(s)) : alive;
   const { predictions: votePredictions, reasons: voteReasons } = !isDay && types.some(isTwelveAction) ?
     { predictions: {}, reasons: {} } : forecast(view, table, ballotTargets, methods.predict);
+  const speech = voting && methods.scoreSpeeches ? speechEvidence(view, table.eventIndices, methods.scoreSpeeches) : undefined;
   const { estimates, worlds, constraints, excludedByPhase, phaseConflict, reportConflicts, claimEvidence, inferenceMethod } =
-    infer(view, table, checks, isDay, methods.weigh);
+    infer(view, table, checks, isDay, methods.weigh, speech, { claimVersion: methods.claimVersion });
   for (const c of constraints) {
     if (c.eventIndex != null) c.eventIndex = table.eventIndices[c.eventIndex];
     if (c.eventIndices) c.eventIndices = c.eventIndices.map(i => table.eventIndices[i]);
   }
-  const candidates = evaluateCandidates(view, votePredictions, estimates, ballotTargets, methods.value);
+  const tableVote = voting && !phaseConflict && methods.tableModel ? estimateVoteTable(view, methods.tableModel) : undefined;
+  const changes = tableVote && voteChanges(tableVote, selfSeat, votePredictions);
+  const candidates = evaluateCandidates(view, votePredictions, estimates, ballotTargets, methods.value, changes);
   const alternatives = ordered(candidates, view, methods.rank);
   const selected = alternatives[0];
   const { actionType, target } = selected;
@@ -234,6 +264,15 @@ function evaluate(input, methods) {
   const audit = {
     version: 2, algorithmVersion: methods.algorithmVersion, strategyVersion: methods.strategyVersion,
     ...(methods.semanticVersion && { semanticVersion: methods.semanticVersion }),
+    ...(methods.tableVersion && { tableVersion: methods.tableVersion }),
+    ...(methods.coordinationVersion && { coordinationVersion: methods.coordinationVersion }),
+    ...(methods.evidenceVersion && { evidenceVersion: methods.evidenceVersion }),
+    ...(methods.claimVersion && { claimVersion: methods.claimVersion }),
+    ...(speech && methods.claimVersion && isTwelve(view.counts) && {
+      calibratedClaims: claimEvidence.filter(c => c.claimed === 'VILLAGER').map(c => c.seat),
+    }),
+    ...(speech && { speechEvidence: speech }),
+    ...(tableVote && { tableVote }),
     worlds, constraints, excludedByPhase, phaseConflict, votePredictions, voteReasons,
     ...(inferenceMethod && { inferenceMethod }),
     ...(claimEvidence && { claimEvidence }),
@@ -249,7 +288,7 @@ function evaluate(input, methods) {
     wolfProbabilities: Object.fromEntries(Object.entries(estimates).map(([s, v]) => [s, v.wolf])),
     roleCertainty: Object.fromEntries(Object.entries(estimates).map(([s, v]) => [s, v.certain])),
   };
-  if (voting && standardScores && methods.weigh === weight && methods.predict === forecastVotes) {
+  if (voting && !speech && standardScores && methods.weigh === weight && methods.predict === forecastVotes) {
     const impact = claimImpact(view, table, audit, reduced => infer(view, reduced, checks, isDay));
     if (impact) audit.claimImpact = impact;
   }

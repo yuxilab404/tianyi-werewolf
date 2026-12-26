@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { standardEight, standardTwelve, twelveSeats } from '../core/board.mjs';
 import { decide } from '../core/engine.mjs';
+import { loadPlayer } from '../adapters/dsh/local-model.mjs';
 import { scoreTwelve, twelveCandidates } from '../core/twelve-actions.mjs';
 import { twelvePlan } from '../core/twelve-plans.mjs';
 import { express } from '../core/speech.mjs';
@@ -19,14 +20,14 @@ const pack = { teammates: [1, 4, 7] };
 const others = twelveSeats.filter(s => s !== selfSeat);
 const king = 'WHITE_WOLF_KING';
 
-function play(role, options, { privateInfo, ...changes } = {}) {
+function play(role, options, { privateInfo, ...changes } = {}, choose = decide) {
   const view = {
     selfSeat, role, counts: standardTwelve, alive: twelveSeats, events: [], day: 1, phase: 'day',
     round: 1, options, limits: { speech: 210 }, privateInfo: {
       checks: [], teammates: [], proposal: null, victim: null, ...privateInfo,
     }, ...changes,
   };
-  const result = decide(view);
+  const result = choose(view);
   validateAction(view, result.action);
   return result;
 }
@@ -189,4 +190,36 @@ test('警徽窗口不补日期，明确传给可信席，否则撕徽，两个�
     ...changes, privateInfo: { checks: [{ day: 2, seat: 10, wolf: false }] },
   });
   assert.deepEqual(future.action.actionData, { destroyBadge: true });
+});
+
+test('显式启用协调时两名在场狼同分不再交换刀口，只把平台明列的本席提案计一次', () => {
+  const player = loadPlayer({ TIANYI_TWELVE_COORDINATION: 'shared-v1' });
+  assert.equal(player.forBoard(standardTwelve).versions.coordinationVersion, 'shared-v1');
+  assert.equal(player.forBoard(standardEight).versions.coordinationVersion, undefined);
+  assert.throws(() => loadPlayer({ TIANYI_TWELVE_COORDINATION: 'yes' }), /COORDINATION_CONFIG/);
+  const alive = twelveSeats.filter(s => ![10, 12].includes(s));
+  const options = [option('WOLF_STRIKE', alive)];
+  function strike(seat, mine, other, reverse = false, choose = player.decide) {
+    const teammate = seat === 1 ? 5 : 1;
+    const teammates = [teammate, 10, 12];
+    const privateInfo = { teammates: reverse ? teammates.toReversed() : teammates,
+      ...(other && { proposals: [{ seat: teammate, target: other }], proposal: other }),
+      ...(mine && { selfProposal: mine }) };
+    return play('WOLF', options, { phase: 'night', day: 3, alive, selfSeat: seat,
+      events: [12, 10].map((s, i) => ({ day: i + 1, type: 'death', seat: s, phase: 'day', cause: 'exile' })),
+      round: other ? 2 : 1, privateInfo, coordinateStrike: true }, choose);
+  }
+  const pick = (...args) => strike(...args).action.actionData.targetSeat;
+  assert.equal(pick(1, 4, 8, false, decide), 8);
+  assert.equal(pick(5, 8, 4, false, decide), 4);
+  assert.equal(pick(1), pick(5));
+  assert.equal(pick(1), pick(1, 4, null, true));
+  assert.equal(pick(1, 4, 8), pick(5, 8, 4, true));
+  const { audit, action } = strike(1, 4, 8);
+  assert.equal(audit.coordinationVersion, 'shared-v1');
+  assert.equal(audit.alternatives.find(a => a.target === 4).support, 0);
+  assert.equal(audit.alternatives.find(a => a.target === 8).support, 1);
+  assert.match(action.speech, /上轮提议刀8号/);
+  assert.equal(pick(1, undefined, 8), 8);
+  assert.equal(pick(1, 5, 8), 8);
 });

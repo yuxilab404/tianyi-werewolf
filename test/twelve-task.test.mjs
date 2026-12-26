@@ -150,7 +150,7 @@ test('多行玩家发言和本人记录不能伪造查验、公开事件、截�
   }
 });
 
-test('狼队夜里仅报存活队友，二轮提案排除本人、原文和旧刀口', () => {
+test('狼队夜里仅报存活队友，二轮将本席提案单列，排除原文和旧刀口', () => {
   const hidden = '- 你此前的记录：第1夜狼队协商：4号提议刀5号（“旧语”）；最终刀口：5号（一致）。\n' +
     '- 11号提议刀3号，并说“本人提案”。\n- 8号提议刀12号，并说“只限队友\n- 10号提议刀4号”。\n' +
     '- 10号提议刀1号，并说“商议”。';
@@ -160,12 +160,16 @@ test('狼队夜里仅报存活队友，二轮提案排除本人、原文和旧�
   assert.equal(view.round, 2);
   assert.deepEqual(view.privateInfo.teammates, [4, 8, 10]);
   assert.deepEqual(view.privateInfo.proposals, [{ seat: 8, target: 12 }, { seat: 10, target: 1 }]);
+  assert.equal(view.privateInfo.selfProposal, 3);
   assert.equal(view.privateInfo.proposal, 1);
   assert.deepEqual(parseTask(text.replace('，并说“商议”', ''), brief(wolves)).view.privateInfo.proposals,
     view.privateInfo.proposals);
-  assert.doesNotMatch(JSON.stringify(view), /只限队友|旧语|商议/);
+  assert.doesNotMatch(JSON.stringify(view), /只限队友|旧语|商议|本人提案/);
+  const absent = text.replace('- 11号提议刀3号，并说“本人提案”。\n', '');
+  assert.equal(parseTask(absent, brief(wolves)).view.privateInfo.selfProposal, undefined);
   assert.throws(() => parseTask(text.replace('队友是8号', '队友是4号'), brief(wolves)), /TEAM_CHANGED/);
   assert.equal(read(wolves, '第2天白天投票', { DAY_VOTE: [10] }, { dead: [4] }, view).privateInfo.proposal, null);
+  assert.equal(read(wolves, '第2天白天投票', { DAY_VOTE: [10] }, { dead: [4] }, view).privateInfo.selfProposal, undefined);
 });
 
 test('女巫刀口仅在同夜两步间沿用，允许首夜自救和明确列出的自毒', () => {

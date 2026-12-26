@@ -239,13 +239,14 @@ function totals() {
   return { wolf: 0, seer: 0, witch: 0, hunter: 0, villager: 0, goodFinish: 0, wolfFinish: 0 };
 }
 
-export function infer(view, evidence, checks, dayAction, weigh = weight) {
+// 仅离线训练按需取出各狼队的相对权重。与逐席边际共用同一遍枚举与阶段过滤。
+export function infer(view, evidence, checks, dayAction, weigh = weight, speech, { collectTeams, claimVersion } = {}) {
   if (isTwelve(view.counts)) {
     if (weigh !== weight) throw new Error('十二人分组推理不接受逐组合权重');
     const constraints = constraintsFor(view, view.events, checks, true);
     const nights = constraints.filter(c => c.source === 'nightDeaths');
     return inferTwelve(view, { ...evidence, signals: distinctSignals(evidence.signals) }, constraints,
-      dayAction, layout => possibleDeaths(layout, nights));
+      dayAction, layout => possibleDeaths(layout, nights), speech, { collectTeams, claimVersion });
   }
   // 硬约束回指原始视图。语义层去重后，events 中的位置可能与输入不同。
   const { worlds, constraints, excludedByPhase, phaseConflict } = enumerateWorlds(view, view.events, checks, dayAction);
@@ -261,8 +262,14 @@ export function infer(view, evidence, checks, dayAction, weigh = weight) {
     const value = weigh(Object.freeze(world), context, view.selfSeat);
     const log = value != null && typeof value === 'object' && Object.hasOwn(value, 'logWeight');
     logarithmic ??= log;
-    const w = log ? value.logWeight : value;
+    let w = log ? value.logWeight : value;
     if (logarithmic !== log || !Number.isFinite(w) || !log && w <= 0) throw new Error('身份组合权重无效');
+    if (speech) {
+      if (weigh !== weight) throw new Error('发言得分只配合标准权重');
+      let extra = 0;
+      for (const s of seats) if (world[s] === 'WOLF') extra += speech[s]?.logRatio ?? 0;
+      w *= Math.exp(extra);
+    }
     largest = Math.max(largest, w);
     return w;
   });
@@ -275,9 +282,15 @@ export function infer(view, evidence, checks, dayAction, weigh = weight) {
   const initial = () => afterKnife ? { ...totals(), poisonEffective: 0, poisonWolf: 0 } : totals();
   const support = [null, ...seats.map(initial)];
   const estimates = Object.fromEntries(seats.map(s => [s, initial()]));
+  const teamWeights = collectTeams ? new Map() : undefined;
   let mass = 0;
   for (const [i, world] of worlds.entries()) {
     const w = logarithmic ? Math.exp(weights[i] - largest) : weights[i] / largest;
+    if (teamWeights) {
+      let team = 0;
+      for (const seat of seats) if (world[seat] === 'WOLF') team |= 1 << (seat - 1);
+      teamWeights.set(team, (teamWeights.get(team) ?? 0) + w);
+    }
     mass += w;
     const live = afterKnife ?? view.alive;
     const { wolves, villagers, gods, ongoing } = sides(world, live);
@@ -316,6 +329,7 @@ export function infer(view, evidence, checks, dayAction, weigh = weight) {
     stats.certain = certain;
   }
   return { estimates, worlds: worlds.length, constraints, excludedByPhase, phaseConflict,
+    ...(teamWeights && { teamWeights }),
     ...(items && { claimEvidence: items }),
     ...(contrary?.size && { reportConflicts: [...contrary.values()] }) };
 }

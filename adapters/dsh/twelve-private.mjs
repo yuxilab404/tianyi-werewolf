@@ -53,12 +53,13 @@ function twelveTeam(text, role, selfSeat, expected) {
 // 只读当前协商单列的提案。历史中的夜聊、本人台词与白狼王私有回复都没有投票权。
 function wolfRound(text, { alive, board, primary, selfSeat }, teammates) {
   const proposals = [];
+  let selfProposal;
   const rounds = [...board.matchAll(/^- 当前是第(.+)轮协商。$/gm)];
   const round = rounds.length ? +rounds[0][1] : 1;
   check(rounds.length <= 1 && (!rounds.length || primary === 'WOLF_STRIKE' &&
     /^[12]$/.test(rounds[0][1])), 'WOLF_ROUND');
   if (round === 2) {
-    // 累计夜聊在队友行之前，即使引文恰好换行写成提案格式也不能计入本次协商。
+    // 引文已由 protectTwelveQuotes 合并。只读取队友行之后独立列出的本轮提案。
     const lines = text.split('\n');
     const teamEnd = lines.findIndex(line => line.startsWith('- 你的狼队友是'));
     const seen = new Set();
@@ -69,10 +70,11 @@ function wolfRound(text, { alive, board, primary, selfSeat }, teammates) {
       check((seat === selfSeat || teammates.includes(seat)) && alive.includes(seat) && alive.includes(target) &&
         !seen.has(seat), 'WOLF_PROPOSAL');
       seen.add(seat);
-      if (seat !== selfSeat) proposals.push({ seat, target });
+      if (seat === selfSeat) selfProposal = target;
+      else proposals.push({ seat, target });
     }
   }
-  return { round, proposals };
+  return { round, proposals, selfProposal };
 }
 
 function records(text, role, { day, primary, selfSeat, events }, skips) {
@@ -318,8 +320,9 @@ export function readTwelvePrivate(sections, brief, previous, context) {
       check(/^- 你此前的记录：第[1-9]\d*夜狼队/.test(history[0]) ||
         role === 'WHITE_WOLF_KING' && history[0].startsWith('- 你此前的记录：WOLF_KING_PRIVATE_REPLY:'), 'PRIVATE_ROLE');
     }
-    const { round, proposals } = wolfRound(text, context, teammates);
+    const { round, proposals, selfProposal } = wolfRound(text, context, teammates);
     if (primary === 'WOLF_STRIKE') {
+      if (selfProposal !== undefined) info.selfProposal = selfProposal;
       info.proposals = proposals;
       info.proposal = proposals.at(-1)?.target ?? null;
     }

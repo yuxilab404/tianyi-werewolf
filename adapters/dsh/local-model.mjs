@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
+import { readVerified } from './verified.mjs';
+import { loadEvidence } from './speech-evidence.mjs';
 import { isAbsolute } from 'node:path';
 import { eightSeats, isEight, isTwelve, twelveSeats } from '../../core/board.mjs';
 import { createPairWeight } from '../../core/pair-weight.mjs';
@@ -8,6 +9,7 @@ import { createEnsemble, formats } from '../../core/ensemble.mjs';
 import { createClassifier } from '../../core/cnn.mjs';
 import { createSequence } from '../../core/sequence.mjs';
 import { splitClaims } from '../../core/split-claims.mjs';
+import { createTableModel } from '../../core/table-model.mjs';
 import { createDecider, decide, versions, twelveVersions } from '../../core/engine.mjs';
 
 const eightRules = Object.freeze({ versions, decide });
@@ -23,30 +25,7 @@ function select(eight, twelve) {
 }
 
 export const rules = select(eightRules, twelveRules);
-
-// 配置来自受信任的启动环境，任务正文没有选择模型的权限。
-export function readVerified(file, expected, limit, decode, message) {
-  let fd;
-  try {
-    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size <= 0 || stat.size > limit) throw new Error();
-    const bytes = Buffer.alloc(stat.size);
-    for (let offset = 0; offset < bytes.length;) {
-      const count = readSync(fd, bytes, offset, bytes.length - offset, offset);
-      if (!count) throw new Error();
-      offset += count;
-    }
-    if (createHash('sha256').update(bytes).digest('hex') !== expected) throw new Error();
-    const data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-    return decode(data, stat.size);
-  } catch {
-    // 路径、JSON 片段和权重不写入接入日志。
-    throw new Error(message);
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
-}
+export { readVerified };
 
 // 同一段发言在后续回合还会用到。只按内容摘要保留最近的估计，不留原文，换局后自然淘汰。
 export function remember(classify, limit = 128) {
@@ -77,11 +56,23 @@ export function loadClassifier(env, size) {
   }, 'INVALID_SEMANTIC_MODEL');
 }
 
+function loadTable(env, size) {
+  const prefix = size === eightSeats.length ? 'TIANYI_EIGHT_TABLE' : 'TIANYI_TWELVE_TABLE';
+  const file = env[prefix + '_FILE'], sha = env[prefix + '_SHA256'];
+  if (file === undefined && sha === undefined) return;
+  if (typeof file !== 'string' || !isAbsolute(file) ||
+      typeof sha !== 'string' || !/^[0-9a-f]{64}$/.test(sha)) throw new Error('TABLE_CONFIG');
+  const tableModel = readVerified(file, sha, 2 * 1024 * 1024, data => createTableModel(data, size), 'INVALID_TABLE_MODEL');
+  return { tableModel, tableVersion: 'seat-table-v1:' + sha };
+}
+
 function loadEight(env) {
   const model = loadClassifier(env, eightSeats.length);
+  const evidence = loadEvidence(env, eightSeats.length);
+  const table = loadTable(env, eightSeats.length);
   const { TIANYI_PAIR_FILE: file, TIANYI_PAIR_SHA256: sha } = env;
   if (file !== undefined || sha !== undefined) {
-    if (!model || typeof file !== 'string' || !isAbsolute(file) ||
+    if (!model || evidence || table || typeof file !== 'string' || !isAbsolute(file) ||
         typeof sha !== 'string' || !/^[0-9a-f]{64}$/.test(sha)) throw new Error('PAIR_CONFIG');
     return readVerified(file, sha, 256 * 1024, data => {
       if (data?.semanticVersion !== model.semanticVersion) throw new Error();
@@ -91,27 +82,43 @@ function loadEight(env) {
       return Object.freeze({ versions: selected, decide: createPairDecider(selected, model.classify, estimate) });
     }, 'INVALID_PAIR_MODEL');
   }
-  if (!model) return eightRules;
-  const { classify, semanticVersion } = model;
-  const selected = Object.freeze({ ...versions, semanticVersion });
-  return Object.freeze({ versions: selected, decide: createDecider({ ...selected, classify }) });
+  if (!model && !evidence && !table) return eightRules;
+  const selected = Object.freeze({ ...versions, ...(model && { semanticVersion: model.semanticVersion }),
+    ...(table && { tableVersion: table.tableVersion }),
+    ...(evidence && { evidenceVersion: evidence.evidenceVersion }) });
+  return Object.freeze({ versions: selected, prepare: evidence?.prepare,
+    decide: createDecider({ ...selected, ...model, ...table, ...evidence }) });
 }
 
-function loadTwelve(env) {
+function loadTwelveSpeech(env) {
   const { TIANYI_TWELVE_CNN_FILE: cnn, TIANYI_TWELVE_CNN_SHA256: a,
     TIANYI_TWELVE_SEQUENCE_FILE: sequence, TIANYI_TWELVE_SEQUENCE_SHA256: b } = env;
-  if ([cnn, a, sequence, b].every(v => v === undefined)) return twelveRules;
+  if ([cnn, a, sequence, b].every(v => v === undefined)) return {};
   if (![cnn, sequence].every(v => typeof v === 'string' && isAbsolute(v)) ||
       ![a, b].every(v => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v))) throw new Error('TWELVE_CONFIG');
   const load = (file, sha, format, create) => readVerified(file, sha, 8 * 1024 * 1024, data => {
     if (data?.format !== format || data.boardSize !== twelveSeats.length) throw new Error();
     return create(data);
   }, 'INVALID_TWELVE_MODEL');
-  const classify = remember(splitClaims(load(cnn, a, 'seat-cnn-v2', createClassifier),
-    load(sequence, b, 'seat-bilstm-v2', createSequence)));
-  const selected = Object.freeze({ ...twelveVersions, semanticVersion: 'twelve-split-v1:' + a + ':' + b,
-    ...(classify.voteSource === 'rules' && { algorithmVersion: twelveVersions.algorithmVersion + '-rule-votes' }) });
-  return Object.freeze({ versions: selected, decide: createDecider({ ...selected, classify }) });
+  return { classify: remember(splitClaims(load(cnn, a, 'seat-cnn-v2', createClassifier),
+    load(sequence, b, 'seat-bilstm-v2', createSequence))), semanticVersion: 'twelve-split-v1:' + a + ':' + b };
+}
+
+function loadTwelve(env) {
+  const coordinationVersion = env.TIANYI_TWELVE_COORDINATION;
+  if (coordinationVersion !== undefined && coordinationVersion !== 'shared-v1') throw new Error('TWELVE_COORDINATION_CONFIG');
+  const { classify, semanticVersion } = loadTwelveSpeech(env);
+  const table = loadTable(env, twelveSeats.length);
+  const evidence = loadEvidence(env, twelveSeats.length);
+  if (!classify && !table && !evidence && !coordinationVersion) return twelveRules;
+  const selected = Object.freeze({ ...twelveVersions, ...(semanticVersion && { semanticVersion }),
+    ...(coordinationVersion && { coordinationVersion }),
+    ...(evidence?.claimVersion && { claimVersion: evidence.claimVersion }),
+    ...(classify?.voteSource === 'rules' && { algorithmVersion: twelveVersions.algorithmVersion + '-rule-votes' }),
+    ...(table && { tableVersion: table.tableVersion }),
+    ...(evidence && { evidenceVersion: evidence.evidenceVersion }) });
+  return Object.freeze({ versions: selected, prepare: evidence?.prepare,
+    decide: createDecider({ ...selected, classify, ...table, ...evidence }) });
 }
 
 export function loadPlayer(env) {
