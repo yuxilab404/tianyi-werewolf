@@ -1,4 +1,24 @@
-// 线上决策、世界枚举和离线计分使用相同的本席时间边界。
+// 原始战报和连接器都可能有无发言占位。只认整段标记，玩家对标记的引述保留原文。
+const placeholder = /^[（(]?\s*Agent\s*(?:(超时|异常)未发言|连续未响应，已熔断)\s*[)）]?。?$/u;
+
+export function missingSpeech(text) {
+  if (typeof text !== 'string') return;
+  const value = text.trim();
+  const system = /^系统(超时|熔断|异常)未发言。?$/u.exec(value);
+  if (system) return system[1];
+  const agent = placeholder.exec(value);
+  if (agent) return agent[1] ?? '熔断';
+}
+
+export function speechPlaceholder(text) {
+  return Boolean(missingSpeech(text));
+}
+
+// 只有空白、不可见字符或解码替代符时，缺少正文，不能视为系统确认的缺席。
+export function readableSpeech(text) {
+  return typeof text === 'string' && /[^\s\p{Cc}\p{Cf}\p{Co}\p{Mn}\ufffd]/u.test(text);
+}
+
 export function isPublic(event) {
   if (event.private || event.isPrivate || event.hidden === true || event.public === false ||
       event.visibility !== undefined && event.visibility !== 'public' ||

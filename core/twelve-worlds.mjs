@@ -1,5 +1,5 @@
 import { standardTwelve as counts, twelveSeats as seats, isWolf, wolfCount } from './board.mjs';
-import { twelveEvidence, twelveLikelihood } from './twelve-likelihood.mjs';
+import { twelveEvidence, twelveInferenceMethod, twelveLikelihood } from './twelve-likelihood.mjs';
 
 const roles = Object.keys(counts);
 const gods = roles.filter(r => !isWolf(r) && r !== 'VILLAGER');
@@ -152,7 +152,7 @@ function summarize({ groups, teams, allowed, live }, filter) {
 
 export function inferTwelve(view, evidence, constraints, dayAction, possibleDeaths) {
   const allowed = allowedSeats(constraints);
-  const items = twelveEvidence(view, evidence);
+  const items = twelveEvidence(view, evidence, constraints);
   const weight = twelveLikelihood(items);
   const groups = godGroups(allowed, weight, possibleDeaths);
   const teams = [];
@@ -174,5 +174,5 @@ export function inferTwelve(view, evidence, constraints, dayAction, possibleDeat
   const result = summarize(factors, filter);
   if (filter) constraints.push({ source: dayAction ? 'dayAction' : 'skillWindow', applied: Boolean(result) });
   return { ...(result ?? summarize(factors, false)), constraints, phaseConflict: !result,
-    claimEvidence: items.claims, inferenceMethod: 'twelve-factorized-v2' };
+    claimEvidence: items.claims, inferenceMethod: twelveInferenceMethod };
 }

@@ -1,5 +1,5 @@
 import { eightSeats, standardEight } from './board.mjs';
-import { inWindow } from './visibility.mjs';
+import { inWindow, readableSpeech, speechPlaceholder } from './visibility.mjs';
 
 const isSeat = n => eightSeats.includes(n);
 const isDay = n => Number.isSafeInteger(n) && n > 0;
@@ -39,7 +39,8 @@ function addRecord(record, e) {
   if (e.round !== 1 || !isSeat(e.seat)) return 'EVENT_WINDOW';
   const { seat, type } = e;
   if (type === 'speech') {
-    if (typeof e.text !== 'string' || !e.text.trim()) return 'SPEECH_MISSING';
+    if (!readableSpeech(e.text)) return 'SPEECH_MISSING';
+    if (speechPlaceholder(e.text)) return;
     const prior = record.speeches.get(seat);
     if (prior && prior.text !== e.text) return 'SPEECH_CONFLICT';
     if (!prior) record.speeches.set(seat, { type, day: e.day, round: 1, seat, text: e.text });

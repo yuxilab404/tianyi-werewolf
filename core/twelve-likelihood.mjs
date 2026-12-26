@@ -1,4 +1,5 @@
 import { standardTwelve as counts, twelveSeats as seats, isWolf } from './board.mjs';
+import { reportSources } from './evidence.mjs';
 
 // 十二人局的非个人合计。来源、样本和计数单位见 ADR-0029。
 // 列依次为未报、预、女、猎、民、守。白狼王单列，其余人按本身份计。
@@ -32,6 +33,8 @@ const temperature = 1.6;
 const choiceScale = 0.25;
 const claimMix = 0.45;
 
+export const twelveInferenceMethod = 'twelve-factorized-v3';
+
 function smooth(hit, total) {
   return (hit + 0.5) / (total + 1);
 }
@@ -51,8 +54,20 @@ const claimRates = table => {
 const liveRates = claimRates(live);
 const exileRates = claimRates(exile);
 
+// 只看当时确认的具体身份。查验只确定阵营，转述、对跳和退水都不占名额。
+// 出局不返还开局名额。同一猎人的翻牌与开枪只算一席，声明者本人也不算其他席。
+export function occupiedByOthers(allocation, constraints, { seat, claimed }) {
+  if (!allocation[claimed] || claimed === 'VILLAGER' || isWolf(claimed)) return false;
+  const fixed = new Set();
+  for (const fact of constraints) {
+    if (fact?.role === claimed && fact.seat != null && fact.seat !== seat) fixed.add(fact.seat);
+  }
+  return fixed.size >= allocation[claimed];
+}
+
 // 整理每一项输入，附原事件下标，可直接进入审计。
-export function twelveEvidence(view, { claims, signals, ballots, statements, events, eventIndices }) {
+export function twelveEvidence(view, evidence, constraints = []) {
+  const { claims, signals, ballots, statements, events, eventIndices } = evidence;
   const { selfSeat } = view;
   const spoken = new Set(events.filter(e => e.type === 'speech').map(e => e.seat));
   const exiled = new Set(events.filter(e => e.type === 'death' && e.cause === 'exile').map(e => e.seat));
@@ -62,6 +77,11 @@ export function twelveEvidence(view, { claims, signals, ballots, statements, eve
   const implied = new Set(reports.map(r => r.actor));
   const claimed = seats.filter(s => s !== selfSeat && (spoken.has(s) || claims[s])).map(seat =>
     ({ seat, claimed: claims[seat] ?? (implied.has(seat) ? 'SEER' : 'none'), exiled: exiled.has(seat) }));
+
+  // 已不可能属实的神职声明不能借真神样本获得信任。仍保留原声明和独立的报验、站边等证据。
+  for (const item of claimed) {
+    if (occupiedByOthers(counts, constraints, item)) item.scoredAs = 'none';
+  }
 
   // 语句和投票记的是去重前的下标，出局记录也换成同一套再比较先后。
   const exits = events.map((e, i) => ({ ...e, index: eventIndices[i] }))
@@ -80,9 +100,7 @@ export function twelveEvidence(view, { claims, signals, ballots, statements, eve
   const spokenBy = statements.filter(({ actor, speaker, target, mode, tentative, estimate }) =>
     actor === speaker && target && !tentative && !estimate?.conflict && !estimate?.withheld &&
     (mode === 'direct' || estimate && mode !== 'denied'));
-  const adopted = new Set(reports.map(r => r.actor + '/' + r.target));
-  const checked = new Set(spokenBy.filter(s => (s.kind === 'checkWolf' || s.kind === 'checkGood') &&
-    adopted.has(s.actor + '/' + s.target)).map(s => [s.eventIndex, s.actor, s.target].join('/')));
+  const checked = new Set(reportSources(evidence).map(s => [s.eventIndex, s.actor, s.target].join('/')));
   const said = new Set();
   const saves = new Map();
   for (const s of spokenBy) {
@@ -118,10 +136,10 @@ function countBits(mask) {
 // 神职只依赖席位和身份，狼队只依赖四狼组合，报验和救人再分别依赖真预、真女巫。
 export function twelveLikelihood({ claims, reports, choices, saves }) {
   const roleFactor = Object.fromEntries(seats.map(s => [s, Object.fromEntries(Object.keys(counts).map(r => [r, 1]))]));
-  for (const { seat, claimed, exiled } of claims) {
+  for (const { seat, claimed, exiled, scoredAs = claimed } of claims) {
     const rates = exiled ? exileRates : liveRates;
     // 表外声明（如自称狼人）按未报计分，原声明留在审计里。
-    const index = Math.max(0, kinds.indexOf(claimed));
+    const index = Math.max(0, kinds.indexOf(scoredAs));
     for (const role of Object.keys(counts)) {
       roleFactor[seat][role] = (rates[role][index] / rates.VILLAGER[index]) ** temperature;
     }

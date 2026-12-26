@@ -1,4 +1,5 @@
 import { claimEvidence, claimLikelihood } from './claim-likelihood.mjs';
+import { reportSources } from './evidence.mjs';
 import { inWindow, maySeeCheck } from './visibility.mjs';
 import { standardEight as board, eightSeats as seats, twelveSeats, isTwelve, isWolf } from './board.mjs';
 import { inferTwelve } from './twelve-worlds.mjs';
@@ -192,12 +193,13 @@ function contraryReports({ role, selfSeat }, evidence, constraints) {
 }
 
 // 同一段报验带出的怀疑、信任或票向不是第二条身份证据。保留票向供预测使用。
-function distinctSignals(signals) {
+function distinctSignals(signals, reports = []) {
   const key = s => [s.eventIndex, s.actor, s.target].join('/');
+  const covered = new Set(reports.map(key));
   const byTarget = new Map();
   for (const s of signals) {
     const k = key(s);
-    if (!byTarget.has(k) || s.kind === 'checkWolf' || s.kind === 'checkGood') byTarget.set(k, s);
+    if (s.kind === 'checkWolf' || s.kind === 'checkGood' || !covered.has(k) && !byTarget.has(k)) byTarget.set(k, s);
   }
   return [...byTarget.values()];
 }
@@ -248,7 +250,7 @@ export function infer(view, evidence, checks, dayAction, weigh = weight) {
   const contrary = weigh === weight ? contraryReports(view, evidence, constraints) : null;
   const items = contrary ? claimEvidence(view, evidence) : null;
   const context = items
-    ? { signals: distinctSignals(signals), ballots, contrary, claimScore: claimLikelihood(items) }
+    ? { signals: distinctSignals(signals, reportSources(evidence)), ballots, contrary, claimScore: claimLikelihood(items) }
     : structuredClone({ claims, signals, ballots });
   let logarithmic;
   let largest = -Infinity;

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createEncoder } from './cnn.mjs';
-import { isPublic } from './visibility.mjs';
+import { isPublic, readableSpeech, speechPlaceholder } from './visibility.mjs';
 
 // 每个投票人和候选人构成一行。只计算首轮放逐的条件分布，不把猜测记成实票。
 const PEOPLE = ['order', 'length', 'num_mentioned', 'role', 'seer', 'witch', 'villager',
@@ -156,7 +156,7 @@ export function ballotFeatures(input, encode) {
       !Array.isArray(speeches)) return null;
   const lines = speeches.filter(s => s && isPublic(s) && !s.afterVote && (s.day === undefined || s.day === day) &&
     (s.round === undefined || s.round === 1) && (s.type === undefined || s.type === 'speech') &&
-    alive.includes(s.seat) && !s.lastWord && typeof s.text === 'string' && s.text.trim());
+    alive.includes(s.seat) && !s.lastWord && readableSpeech(s.text) && !speechPlaceholder(s.text));
   if (!lines.length || new Set(lines.map(s => s.seat)).size !== lines.length) return null;
   if (typeof encode !== 'function' || encode.boardSize !== 8) throw new Error('INVALID_VOTE_ENCODING');
   const snapshot = table(alive, lines, encode);

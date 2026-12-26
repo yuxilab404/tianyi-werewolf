@@ -15,7 +15,7 @@ const events = [
   { type: 'vote', day: 1, round: 1, seat: 9, target: 10 },
 ];
 
-// 按 ADR-0029 的计数逐项重写一遍似然，不引用被测模块，防止两边一起错。
+// 按 ADR-0029 的计数和 ADR-0043 的占位规则逐项重写一遍似然，不引用被测模块，防止两边一起错。
 const T = 1.6;
 const rate = (hit, total) => (hit + 0.5) / (total + 1);
 // 只列本局面出现的五种声明：[未报, 报预, 报女, 认民, 报守]，末位为样本总数。
@@ -52,7 +52,8 @@ function bruteForce() {
     if (s > seats.length) {
       // 只对应上面五段话和一张票。独立核对声明、真预报验、站边和实投。
       let weight = 1;
-      for (const [seat, claim] of [[6, 1], [7, 3], [8, 0], [10, 2], [11, 4]]) weight *= claimWeight(layout[seat], claim);
+      // 3 号已翻牌守卫，因此 11 号的同职声明按未报计。固定真值不依赖被测模块的冲突判断。
+      for (const [seat, claim] of [[6, 1], [7, 3], [8, 0], [10, 2], [11, 0]]) weight *= claimWeight(layout[seat], claim);
       const hit = wolf(layout[11]);
       if (layout[6] === 'SEER') weight *= hit ? rate(130, 130) : 1 - rate(130, 130);
       else weight *= wolf(layout[6]) && !hit ? rate(7, 11) : 0.5;
