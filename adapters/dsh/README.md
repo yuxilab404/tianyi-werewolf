@@ -46,9 +46,9 @@ node scripts/compare.mjs "$PRIVATE/decisions.sqlite"
 
 ## 十二人本地发言模型
 
-十二人按[分项组合](../../docs/research/twelve-speech.md)读取两份 v2 权重。下列四项都未配置时走十二人规则。任何一项缺失、文件不是绝对路径、单文件超过 8 MiB、格式或摘要不匹配，均停止加载。权重保留在受信任的本地目录。
+十二人按[分项组合](../../docs/research/twelve-speech.md)读取两份 v2 权重。下列四项和语义作用域都未配置时走十二人规则。配置组合后任何一项缺失、文件不是绝对路径、单文件超过 8 MiB、格式或摘要不匹配，均停止加载。权重保留在受信任的本地目录。
 
-序列模型关闭整组票向标签时，十二人的 `algorithmVersion` 增加 `-rule-votes`，每轮 `audit.evidence.voteSource` 为 `rules`。`semanticVersion` 仍绑定两份文件的摘要。重启前须等本局结束，核验方式见[票向来源](../../docs/adr/0030-twelve-vote-source.md)。
+序列模型关闭整组票向标签时，十二人的 `algorithmVersion` 增加 `-rule-votes`，使用分项模型的轮次中 `audit.evidence.voteSource` 为 `rules`。`semanticVersion` 仍绑定两份文件的摘要。切换配置须等本局结束，核验方式见[票向来源](../../docs/adr/0030-twelve-vote-source.md)。
 
 ```bash
 export TIANYI_TWELVE_CNN_FILE="$PRIVATE/cnn12.json"
@@ -59,7 +59,17 @@ export TIANYI_TWELVE_SEQUENCE_SHA256="$SEQUENCE_SHA"
 node scripts/compare.mjs "$PRIVATE/twelve.sqlite"
 ```
 
-开局后按实际板型绑定版本。十二人选用组合时，`semanticVersion` 记录两份权重摘要。八人环境变量、双狼模型和对应权重单独核验。局间移除上述四项可恢复十二人规则。
+开局后按实际板型绑定版本。十二人选用组合时，`semanticVersion` 记录两份权重摘要。八人环境变量、双狼模型和对应权重单独核验。
+
+默认在全局所有行动上使用已配置的组合。局前可另设 [`TIANYI_TWELVE_SEMANTIC_SCOPE`](../../docs/adr/0048-semantic-scope.md)。`skills-v1` 只在狼刀、独立王爆、守、救、毒、查、猎枪时用分项模型。`strike-shot-v1` 只用于狼刀、猎枪。放弃技能也算相应窗口。可同时选择发言和王爆时用规则。选项均需上面两份权重，不接受空值。整桌票向、发言识狼等独立设置仍有效。
+
+回环显式传入同名取值，核对 `semantic_scope` 和 `semantic_active_turns`。合成守卫席不会触发狼刀或猎枪，选用第二种配置时触发数应为零。
+
+```bash
+"$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game --twelve --twelve-semantic --twelve-semantic-scope skills-v1
+```
+
+局中重启保留 `versions.semanticScope` 和两份权重。每轮 `audit.semanticActive` 表示是否使用分项路径。即使尚无人发言也按菜单记账。未触发的轮次没有 `audit.semanticVersion` 和 `audit.evidence.voteSource`。局间移除作用域即可恢复全程组合。再移除上述四项，可将分项理解恢复为规则。
 
 两种板型的权重都已配置时，用同一组文件分别核验八人和十二人。八人启用双狼模型时，在以下两条命令中都追加 `--pairs`。
 
@@ -72,9 +82,74 @@ node scripts/compare.mjs "$PRIVATE/twelve.sqlite"
 
 比较两种配置时，十二人规则和双载场景都在赛前回复后等待 14 秒再开局，行动与重连期限一致。另用 `python -B test/twelve_models_loopback.py "$prefix" dist/release.tar` 复测快速开局。连接器 0.1.8 在开局后立刻断线时可能来不及重新注册，详见[快速开局检查](../../scripts/release/README.md)。
 
+## 八人和十二人普通首投的整桌票向
+
+[整桌模型](../../docs/adr/0037-table-vote.md)默认关闭。每种板型独立指定一份 `seat-table-v1` 权重，`boardSize` 须与开局配额相符。八人只用于好人席，十二人也可用于狼席。按需运行下面对应的一组命令。
+
+```bash
+export TIANYI_EIGHT_TABLE_FILE="$PRIVATE/table8.json"
+export TIANYI_EIGHT_TABLE_SHA256="$TABLE8_SHA"
+"$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game --eight-table
+
+export TIANYI_TWELVE_TABLE_FILE="$PRIVATE/table12.json"
+export TIANYI_TWELVE_TABLE_SHA256="$TABLE12_SHA"
+"$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game --twelve --twelve-table --reconnect --prep-wait 14
+```
+
+文件上限 2 MiB。两板可各自叠加同板的发言理解和发言识狼。八人双狼权重与八人整桌票向、八人发言识狼互斥。同时复测两板加载时传入 `--eight-table --twelve-table`，加 `--twelve` 才切换到十二人场景。核对 `semantic.seats` 和 `table_turns`。如要只为另一板加载整桌模型，可在八人场景用 `--semantic --twelve-table`，或在十二人场景用 `--twelve --twelve-semantic --eight-table`，需同时配置当前板的发言理解权重。此时 `semantic.loaded_table` 为真，`semantic.table_turns` 为零。
+
+## 本机发言识狼
+
+[发言识狼](../../docs/adr/0038-speech-evidence.md)默认关闭。规则版和整桌票向均可独立运行。插件加载时同时核验两板已指定的文件并逐个试算，缺项、摘要不符或试算失败都会中止加载。保持 DSH 断网，推理子进程只用本地 CPU，关闭遥测。插件包不含模型或原生运行库。
+
+### 先用合成模型回环
+
+在上面的 Linux 隔离环境中另备一个宿主目录之外的空目录。下例从 npm 安装 Microsoft 的 `onnxruntime-node@1.31.1`（MIT）。[子进程](evidence-worker.mjs)核对原生版本，算子内和算子间线程数均设为 1。原生库占磁盘，每次启动子进程都要重新校验和载入模型，在目标机上分别记录冷启动、连续首投耗时和进程树内存峰值。
+
+```bash
+export TIANYI_ONNX_ROOT="$(mktemp -d)"
+npm install --prefix "$TIANYI_ONNX_ROOT" --no-audit --no-fund onnxruntime-node@1.31.1
+"$prefix/venv/bin/python" -B test/evidence_loopback.py "$prefix"
+```
+
+[合成回环](../../test/evidence_loopback.py)自带小型 ONNX 图、词表和两板票向样例。它先核对分数，再检查断线重投、版本和普通首投。两板都应满足 `semantic.table_turns = semantic.evidence_turns > 0`，并且 `timeouts`、`unconfirmed` 均为零。小图只能核对接口。实际权重的校准误差、耗时和峰值内存需另测。
+
+### 指定本地模型
+
+`TIANYI_ONNX_ROOT` 指向包含 `node_modules/onnxruntime-node` 的独立目录。`TIANYI_EVIDENCE_DIR` 为两板共享的模型根目录。每板分别指定清单的绝对路径和留存的 64 位小写十六进制 SHA-256。下例复用上面的运行库，在仓库根目录按板型选用。
+
+```bash
+export TIANYI_EVIDENCE_DIR="$PRIVATE/evidence"
+export TIANYI_EIGHT_EVIDENCE_FILE="$PRIVATE/manifest8.json"
+export TIANYI_EIGHT_EVIDENCE_SHA256="$MANIFEST8_SHA"
+"$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game --evidence
+
+export TIANYI_TWELVE_EVIDENCE_FILE="$PRIVATE/manifest12.json"
+export TIANYI_TWELVE_EVIDENCE_SHA256="$MANIFEST12_SHA"
+"$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game --twelve --evidence --reconnect --prep-wait 14
+```
+
+探针只传入所选板型的识狼配置。联测整桌票向时追加同板的 `--eight-table` 或 `--twelve-table`。按[加载器](speech-evidence.mjs)核对本地文件。
+
+- JSON 清单上限 64 KiB。`seats` 数组须包含对应人数，`maxlen` 为 3 至 512 的整数。`calib.a` 为正数，`calib.b` 为有限截距，`calib.prior` 介于 0 和 1 之间，均取训练时留存的值。
+- `version` 以小写字母开头，只含小写字母、数字和连字符，最长 64 字符。加载器在 `$TIANYI_EVIDENCE_DIR/<version>/` 下查找 `vocab.txt`（UTF-8，上限 2 MiB）和 `model.onnx`（上限 160 MiB），按清单 `files` 下各文件的 `sha256` 校验。模型接收 `input_ids` 和 `attention_mask` 两个形状为 `[1,n]` 的 int64 输入，`logit` 只输出一个有限值。
+- [报民校准](../../docs/adr/0041-villager-calibration.md)仅允许在十二人清单中加 `"claims": "twelve-villager-v1"` 到 `calib`，重新固定清单摘要。用 `semantic.claim_calibration` 核对版本。停用这一项时恢复省略 `claims` 的清单及摘要。
+
+### 缓存和时限
+
+每个评分器在内存中保留至多 512 组规范化词元摘要和校准分数，跨回合复用，重启后清空。同批相同词元只推理一次，数字归一和截断可能使不同原文共用分数。缓存本身不存原话或词元，决策账本另按原有约定保存本席视图。
+
+缓存未命中时，插件先释放账本事务，再用子进程一次处理本批缺失项。单批最长 12 秒，平台有更早截止时按剩余时间限时。异步入口每次等待账本锁最多 3 秒，也受取消和已知截止约束。回写前重读账本，提交后与交付时复核时限。逾期或推理失败时本轮不发动作。纠错等待期间已拒绝的旧动作仍被排除，见[拒绝记录与恢复条件](../../docs/adr/0038-speech-evidence.md)。
+
+## 十二人夜刀协调与版本回退
+
+局前设置 `TIANYI_TWELVE_COORDINATION=shared-v1` 可启用[夜刀协调](../../docs/adr/0039-wolf-coordination.md)。回环用 `--game --twelve --coordinate` 指定该版本，并核对 `semantic.coordination`。守卫场景只验证版本绑定。狼席的同分轮序、第二轮提案及引文隔离见[合成检查](../../evaluation/README.md)。
+
+整桌票向、发言识狼和夜刀协调均须显式启用。服务启动时读取配置，局间切换或回退。停用某板的整桌票向或发言识狼时，同时删除相应的 `_FILE` 和 `_SHA256`，两板都停用识狼后可一并撤下两个共享目录变量。停用协调时删除 `TIANYI_TWELVE_COORDINATION`，空值会被拒绝。重启后用新局核对 `tableVersion`、`evidenceVersion`、`claimVersion` 和 `coordinationVersion`。恢复未完成局时保留原插件、原配置、运行库和匹配的文件。
+
 ## 验证双狼权重
 
-先按上节配置对应的语义模型。在隔离环境中使用训练时固定的文件和摘要。默认使用手写权重。
+先按[八人语义模型说明](#用指定权重复测)配置对应版本。在隔离环境中使用训练时固定的文件和摘要。默认使用手写权重。
 
 ```bash
 export TIANYI_PAIR_FILE="$PRIVATE/pairs.json"
@@ -84,7 +159,7 @@ export TIANYI_PAIR_SHA256="$PAIR_TRAINING_SHA256"
 node scripts/compare.mjs "$PRIVATE/decisions.sqlite"
 ```
 
-`pair-logit-v2` 权重文件不超过 256 KiB。绝对路径、SHA-256 和配套语义版本均需匹配。各版组合文件即使用同一批基础权重，配套的双狼权重也不能互换。切换或回退时一同恢复匹配的文件和摘要。回环用平民席位核对整局版本与 `semantic.pair_turns`。移除两个 `TIANYI_PAIR_*` 变量即可在下一局恢复语义模型配手写权重。回退到纯规则版时一并移除语义模型配置。保留已开始对局的原始版本。整桌票向模型只在离线工具中加载。
+`pair-logit-v2` 权重文件不超过 256 KiB。绝对路径、SHA-256 和配套语义版本均需匹配。各版组合文件即使用同一批基础权重，配套的双狼权重也不能互换。切换或回退时一同恢复匹配的文件和摘要。回环用平民席位核对整局版本与 `semantic.pair_turns`。移除两个 `TIANYI_PAIR_*` 变量即可在下一局恢复语义模型配手写权重。回退到纯规则版时一并移除语义模型配置。保留已开始对局的原始版本。八人整桌票向和识狼实验须先撤下双狼权重。
 
 ## 构建插件
 
