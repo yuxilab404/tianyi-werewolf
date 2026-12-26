@@ -230,7 +230,9 @@ function publicFields(plan, limit, counts) {
       fields.行动计划 = [`我投${target}号。`, `投${target}`];
       if (plan.otherHit) fields.改票条件 = ['若另一名查杀更有机会出局，我会重新考虑合票。', '若另一查杀票多，我会考虑合票。'];
     } else if (plan.lean) {
-      fields.当前判断 = [`我倾向投${target}号，尚未定票。`, `我倾向投${target}号。`, `倾向${target}号`];
+      // 普通发言顺位已核实，确有后续发言席时才说明还要听。保留倾向和投票对象。
+      const hear = isTwelve(counts) && plan.lastSpeaker === false && plan.outreach?.selection?.actors.length === 1;
+      fields.当前判断 = [hear ? `我倾向投${target}号，听完再定。` : `我倾向投${target}号，尚未定票。`, `我倾向投${target}号。`, `倾向${target}号`];
       if (point.kind === 'switch') {
         fields.改票条件 = '如果有新证据能解释改票，我会重新考虑。';
       } else if (plan.rivals?.includes(target)) {

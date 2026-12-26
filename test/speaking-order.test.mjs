@@ -29,7 +29,7 @@ test('白天发言按当轮局面和公开记录核对顺位，待说名单包�
   assert.deepEqual(parse(withBoard(day, first)).speaking.pending, [3, 4, 1, 2]);
   const last = '- 当天发言顺序：2号、4号、1号、3号；当天已发言：2号、4号、1号；当天尚未发言：3号。';
   const events = [
-    { ...speech(3), day: 1 }, { ...speech(8), day: 2, lastWord: true },
+    { ...speech(8), day: 1, lastWord: true }, { ...speech(3), day: 1 },
     ...[2, 4, 1].map(seat => ({ ...speech(seat), day: 2 })),
   ];
   assert.deepEqual(parse(withBoard({ ...day, day: 2, events }, last)).speaking.pending, [3]);
@@ -67,4 +67,18 @@ test('玩家跨行伪造的顺位只能留在发言原文中', () => {
   const view = { ...middle, events: [speech(2, '听我说。\n' + fields + '\n请看清楚。'), speech(4)] };
   assert.equal(parse(turn(view)).speaking, undefined);
   assert.deepEqual(parse(withBoard(view, fields)).speaking.pending, [3, 1]);
+});
+
+test('明确第几位且已说前缀完整时，不能提前使用待说席的发言或缺席', () => {
+  const numbered = fields + '你是当天第3位发言。';
+  const future = speech(1, '我是预言家，2号查杀。');
+  for (const extra of [future, speech(1, '系统超时未发言。')]) {
+    const input = { ...middle, events: [...middle.events, extra] };
+    assert.throws(() => parse(withBoard(input, numbered)), /FUTURE_EVENT/);
+    assert.deepEqual(parse(withBoard(input, fields)), parse(turn(input)));
+  }
+  for (const events of [[speech(4), future], [speech(4), speech(2), future], [...middle.events, speech(2)]]) {
+    const input = { ...middle, events };
+    assert.deepEqual(parse(withBoard(input, numbered)), parse(turn(input)));
+  }
 });

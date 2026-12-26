@@ -110,11 +110,14 @@ function possibleDeaths(world, nights) {
   // 无公开窗口证据时兼容夜间私下开枪。唯一猎人只可能在自己出局当夜补一枪。
   // 剩下的额外死亡每人需要一瓶毒，且女巫在那夜开始前必须还活着。
   let poison = 1;
-  for (const { seats, earlier, publicShot, publicHunter, requiresAlive } of nights) {
+  for (const { day, seats, earlier, publicShot, publicHunter, requiresAlive } of nights) {
     if (requiresAlive && earlier.some(s => world[s] === requiresAlive)) return false;
-    if (seats.length < 2) continue;
+    // 十二人守卫本人确认守护。非首夜女巫不能自救，若她是唯一夜死的被守者，
+    // 公开询枪局中只剩自毒这一解释，须与其他夜晚共用一瓶毒药。
+    const selfPoison = publicHunter && day > 1 && requiresAlive === 'WITCH' && world[seats[0]] === 'WITCH';
+    if (seats.length < 2 && !selfPoison) continue;
     const canShoot = !publicHunter && !publicShot && seats.some(s => world[s] === 'HUNTER');
-    const required = seats.length - 1 - Number(canShoot);
+    const required = seats.length === 1 ? 1 : seats.length - 1 - Number(canShoot);
     if (required > poison || required > 0 && earlier.some(s => world[s] === 'WITCH')) return false;
     poison -= required;
   }

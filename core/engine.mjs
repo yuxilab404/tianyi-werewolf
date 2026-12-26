@@ -14,7 +14,7 @@ import { claimImpact } from './claim-impact.mjs';
 
 const daytime = new Set(['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN']);
 
-export const versions = Object.freeze({ algorithmVersion: 'local-rules-33-language', strategyVersion: strategy.version });
+export const versions = Object.freeze({ algorithmVersion: 'local-rules-33-window', strategyVersion: strategy.version });
 export const twelveVersions = Object.freeze({ ...versions, strategyVersion: twelveStrategyVersion });
 
 // 替换函数仅用于受控的本地对照。任务解析、合法性、可见性和提交仍由同一条路径负责。
@@ -146,13 +146,20 @@ function answerDelivery(plan, selected) {
   }));
 }
 
+// 行动和离线估计先验必须看到同一份事件、技能和轮次。
+export function readWindow(input, classify) {
+  const table = readTable(input, classify);
+  return { table, view: visibleView(input, table.events) };
+}
+
 function evaluate(input, methods) {
-  const table = readTable(input, methods.classify);
-  const view = visibleView(input, table.events);
+  const { table, view } = readWindow(input, methods.classify);
   const { options, selfSeat, alive, privateInfo: { checks } } = view;
   const types = options.map(o => o.actionType);
   const isDay = types.some(type => daytime.has(type));
-  if (isDay && !alive.includes(selfSeat)) throw new Error('本席已出局，无法进行日间常规行动');
+  if ((isDay || types.some(type => type.startsWith('WOLF_KING_'))) && !alive.includes(selfSeat)) {
+    throw new Error('本席已出局，无法进行日间常规行动');
+  }
   const voting = types.includes('DAY_VOTE') || types.includes('DAY_VOTE_ABSTAIN');
   const ballotTargets = voting ? options.flatMap(o => o.targets) :
     view.pk && types.includes('DAY_SPEAK') ? (view.pkSeats ?? []).filter(s => alive.includes(s)) : alive;

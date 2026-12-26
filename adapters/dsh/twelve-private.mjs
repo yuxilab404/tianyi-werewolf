@@ -142,8 +142,52 @@ function mergeRecords(prior, current) {
   return [...nights.values()].sort((a, b) => a.day - b.day);
 }
 
-// 每种药只有一瓶。只检查是否存在与全部记录相容的用药时间，不补写用药结果。
-function checkPotions({ skips = [], victims = [], states = {}, noSave = [] }, facts) {
+// 仅对明确的毒口核对该席的出局时间。缺公报时，药量和名单不能合成平安夜。
+// 警上和夜间行动的名单尚未扣除当夜死者。无日期的交徽只核至本人出局日。
+function checkPoisonDeath({ events, alive, day, primary, selfSeat }, poison) {
+  const death = events.find(e => e.type === 'death' && e.seat === poison.seat);
+  if (death) return check(death.cause === 'night' && death.day === poison.day, 'POTION_CONFLICT');
+  let seen = events.find(e => e.type === 'rosterExit' && e.seat === poison.seat)?.lastAlive;
+  if (alive.includes(poison.seat)) {
+    const date = day ?? events.find(e => e.type === 'death' && e.seat === selfSeat)?.day;
+    const afterDawn = primary.startsWith('DAY_') || ['LAST_WORD', 'SHERIFF_ORDER', 'SHERIFF_BADGE'].includes(primary);
+    if (date != null) seen = { day: date, afterDawn };
+  }
+  check(!seen || poison.day > seen.day || poison.day === seen.day && !seen.afterDawn, 'POTION_CONFLICT');
+}
+
+// 从已公布的夜死移除可能的毒口，剩下至多一席须能由狼刀解释。
+// 未知守护可守可不守。已守的刀口只有同守同救才会因刀死亡。
+function nightOptions(dead, knife, guard, hunter, poison, cannotSaveSelf) {
+  function byKnife(seats, saving) {
+    if (!seats.length) return true;
+    const [seat] = seats;
+    return seats.length === 1 && (!knife || knife === seat) && !(saving && seat === cannotSaveSelf) &&
+      (guard === undefined || (guard === seat) === saving);
+  }
+  return {
+    none: byKnife(dead, false),
+    save: byKnife(dead, true),
+    poison: dead.some(seat => seat !== hunter && (!poison || poison === seat) &&
+      byKnife(dead.filter(s => s !== seat), false)),
+  };
+}
+
+// 每瓶药至多使用一次。优先保留必须用药的夜次，其他位置只需两个不同日期即可错开。
+// 日期可能很大，只跳过实际排除的夜次。没有已用证据时还可以始终不用。
+function choices({ first, last }, excluded, required) {
+  const days = new Set(required.filter(d => d >= first && d <= last && !excluded.has(d)));
+  if (last === Infinity) days.add(null);
+  else {
+    for (let day = first; day <= last && days.size < 2; day++) {
+      if (!excluded.has(day)) days.add(day);
+    }
+  }
+  return [...days];
+}
+
+function checkPotions({ potionProof = {}, potions: facts = [], guards = [] }, context, publicHunter) {
+  const { skips = [], victims = [], states = {}, noSave = [] } = potionProof;
   function range(kind) {
     const used = facts.find(f => f.kind === kind);
     let available = states[kind]?.availableThrough ?? 0;
@@ -159,13 +203,39 @@ function checkPotions({ skips = [], victims = [], states = {}, noSave = [] }, fa
     check(available < spent && (!used || used.day > available && used.day <= spent), 'POTION_CONFLICT');
     return { first: used?.day ?? available + 1, last: used?.day ?? spent };
   }
-  // 明示跳毒或只能在某一夜用毒时，排除同夜用解药。毒药有多个可行夜次时总能错开。
-  const poison = range('poison');
-  const excluded = new Set([...noSave, ...skips.filter(s => s.kind === 'poison').map(s => s.day)]);
-  if (poison.first === poison.last) excluded.add(poison.first);
-  const save = range('save');
-  while (excluded.has(save.first)) save.first++;
-  check(save.first <= save.last, 'POTION_CONFLICT');
+  const save = range('save'), poison = range('poison');
+  const noRescue = new Set([...noSave, ...skips.filter(s => s.kind === 'poison').map(s => s.day)]);
+  const noPoison = new Set();
+  const required = [];
+  const { events, role, selfSeat } = context;
+  const code = role === 'GUARD' ? 'GUARD_CONFLICT' : 'POTION_CONFLICT';
+  if (publicHunter) {
+    // 仅在开局明确公开询枪时排除夜间私枪。未见公报不能当作平安夜。
+    const nights = new Map();
+    for (const event of events) {
+      if (event.type === 'peacefulNight') nights.set(event.day, []);
+      if (event.type !== 'death' || event.cause !== 'night') continue;
+      if (!nights.has(event.day)) nights.set(event.day, []);
+      nights.get(event.day).push(event.seat);
+    }
+    const poisoned = facts.find(f => f.kind === 'poison');
+    const saved = facts.find(f => f.kind === 'save');
+    const hunter = events.find(e => e.type === 'reveal' && e.role === 'HUNTER')?.seat;
+    if (poisoned) checkPoisonDeath(context, poisoned);
+    for (const [day, dead] of nights) {
+      const knife = saved?.day === day ? saved.seat : victims.find(v => v.day === day)?.seat;
+      const guard = guards.find(g => g.day === day)?.seat;
+      const noSelfSave = role === 'WITCH' && day > 1 ? selfSeat : null;
+      const options = nightOptions(dead, knife, guard, hunter, poisoned?.seat, noSelfSave);
+      if (!options.none) required.push(day);
+      if (!options.save) noRescue.add(day);
+      if (!options.poison) noPoison.add(day);
+    }
+  }
+  check(required.length <= 2, code);
+  const saves = choices(save, noRescue, required);
+  const poisons = choices(poison, noPoison, required);
+  check(saves.some(s => poisons.some(p => (s === null || s !== p) && required.every(d => d === s || d === p))), code);
 }
 
 function potions(text, current, skips, { options, day, primary, alive, selfSeat, events }, previous) {
@@ -229,7 +299,6 @@ function potions(text, current, skips, { options, day, primary, alive, selfSeat,
     info.victim = victim;
     readAttackReport(text, day, primary, info, true);
   }
-  checkPotions(proof, facts);
   if (Object.keys(proof).length) info.potionProof = proof;
   return info;
 }
@@ -290,5 +359,6 @@ export function readTwelvePrivate(sections, brief, previous, context) {
     check(!context.events.some(e => e.seat === seat && (e.type === 'death' || e.type === 'rosterExit') &&
       (e.day < day || e.day === day && e.type === 'rosterExit' && e.beforeNight === true)), 'DEATH_CONFLICT');
   }
+  if (role === 'WITCH' || role === 'GUARD' && brief.publicHunter) checkPotions(info, context, brief.publicHunter);
   return { privateInfo: info, round: 1 };
 }

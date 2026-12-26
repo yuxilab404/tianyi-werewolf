@@ -15,23 +15,31 @@ export function protectTwelveQuotes(text) {
     const row = lines[i];
     const speech = /^- 第\d+天(?:警上)? \d+号(?:公开发言|遗言)原文：“/.test(row);
     const message = /^- \d+号提议刀\d+号，并说“/.test(row);
-    if (!speech && !message) {
+    const history = /^- 你此前的记录：(?:第[1-9]\d*夜狼队|WOLF_KING_PRIVATE_REPLY:)/.test(row);
+    if (!speech && !message && !history) {
       result.push(row);
       continue;
     }
     const start = i;
-    const suffix = speech ? '”' : '”。';
     let depth = 0;
     let end = -1;
     for (; i < lines.length; i++) {
-      // 不能把本人记录或私聊并入另一栏。缺失闭合符时拒绝，保留玩家自己的半个引号。
+      // 不能把本人记录或私聊并入另一栏。只对公开发言保留玩家自己的半个引号。
       if (/^## [五六七]、(?:公开记录|本人记录)$/.test(lines[i])) break;
       if (end >= start && /^(?:### |- 第\d+天|- \d+号提议刀)/.test(lines[i])) break;
       for (const c of lines[i]) {
         if (c === '“') depth++;
         else if (c === '”' && depth) depth--;
       }
-      if (lines[i].endsWith(suffix)) {
+      // 累计狼聊和当前提案都须先配平引号。嵌套引文的句号不代表提案已结束。
+      // 历史行可以在引文后续写结算结果，当前提案须有完整的行尾。
+      if (!speech) {
+        if (depth) continue;
+        check(!message || lines[i].endsWith('”。'), 'SPEECH_QUOTE');
+        end = i;
+        break;
+      }
+      if (lines[i].endsWith('”')) {
         end = i;
         if (depth === 0) break;
       }
@@ -261,7 +269,20 @@ export function readTwelveTurn({ identity, table, board, hidden, history }, brie
   if (role === 'WHITE_WOLF_KING' && (window || primary.endsWith('_SPEAK'))) {
     const sheriff = window ? window.startsWith('警上') : primary === 'SHERIFF_SPEAK';
     restoreWindow(view, previous, sheriff, turn.queue);
-    if (window) view.windowKey = (sheriff ? 'sheriff-' : 'day-') + windowSpeeches(view, sheriff).length;
+    if (window) {
+      const spoken = windowSpeeches(view, sheriff);
+      const last = spoken.at(-1);
+      // 本人已经在末位合并窗口作过选择时，不再补问。仅看本轮已核实的完整名单和公开发言。
+      const merged = previous?.day === day && previous.round === round &&
+        previous.options.some(o => o.actionType === (sheriff ? 'SHERIFF_SPEAK' : 'DAY_SPEAK')) &&
+        previous.options.some(o => o.actionType === 'WOLF_KING_EXPLODE');
+      if (merged && last?.type === 'speech' && last.seat === selfSeat) {
+        const pool = sheriff ? (sheriffPk ? view.sheriffCandidates : view.sheriffEntrants) :
+          pk ? pkSeats : view.alive;
+        check(!sameSet(pool, spoken.map(e => e.seat)), 'STALE_TASK');
+      }
+      view.windowKey = (sheriff ? 'sheriff-' : 'day-') + spoken.length;
+    }
   }
   return view;
 }

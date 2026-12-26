@@ -8,6 +8,17 @@ import { opening, turn } from './twelve-task-fixtures.mjs';
 const person = (role, selfSeat = 11) => ({ selfSeat, role, teammates: isWolf(role) ? [4, 8, 10] : [] });
 const brief = p => parseTask(opening(p)).brief;
 const read = (p, stage, actions, extra, previous) => parseTask(turn(p, stage, actions, extra), brief(p), previous).view;
+
+test('十二人开局明确公开询枪的时机和毒杀例外，兼容两种规则标题', () => {
+  const timing = '- **开枪时机**：白天死亡时当场公开询问；夜间死亡时在次日天亮公布死讯后公开询问。';
+  const exception = '- **不能开枪的死亡方式**：被女巫毒杀（包括同一夜既被狼刀又被毒杀）。';
+  const check = (line, clock = timing) => parseTask(opening(person('GUARD')).replace('## 二、基础策略',
+    [line, clock, '## 二、基础策略'].join('\n'))).brief.publicHunter;
+  assert.equal(check(exception), true);
+  assert.equal(check(exception.replace('的死亡方式', '')), true);
+  assert.equal(check(exception, ''), undefined);
+  assert.equal(check(exception.replace('女巫毒杀', '狼人击杀')), undefined);
+});
 const say = { DAY_SPEAK: [] };
 const vote = { DAY_VOTE: [4, 10] };
 const guard = person('GUARD');
@@ -290,4 +301,29 @@ test('放逐 PK 核对当前自辩席、候选、复投者和本轮目标', () =
   assert.deepEqual(read(guard, revote, vote, extra).pkSeats, [4, 10]);
   assert.throws(() => read(guard, revote, { DAY_VOTE: [4, 12] }, extra), /PK_CANDIDATES/);
   assert.throws(() => read(person('GUARD', 10), revote, vote, extra), /PK_SPEAKER/);
+});
+
+test('普通首轮核实本席序号和已说前缀后，阻止提前带入的待说席记录', () => {
+  const list = seats => seats.map(s => s + '号').join('、') || '无';
+  function board(spoken, reset = false) {
+    const pending = [11, ...twelveSeats.filter(s => s !== 11 && !spoken.includes(s))];
+    const order = reset ? pending : [...spoken, ...pending];
+    return `- 当前发言座位：11号。你是当天第${reset ? 1 : spoken.length + 1}位发言。\n` +
+      `- 当天发言顺序：${list(order)}；当天已发言：${list(spoken)}；当天尚未发言：${list(pending)}。`;
+  }
+  const first = board([]);
+  const row = '- 第1天 12号公开发言原文：“我是预言家。第1夜我验了2号，是狼人。”';
+  const header = '### 第1天白天公开发言原文\n';
+  const day = (fields, history) => read(guard, '第1天白天发言', say, { board: fields, history });
+  assert.deepEqual(day(first, election + '\n' + campaign).speaking.spoken, []);
+  assert.throws(() => day(first, header + row), /FUTURE_EVENT/);
+  const second = board([4]);
+  const missed = header + '- 第1天 4号公开发言原文：“系统超时未发言。”';
+  const extra = missed + '\n' + row;
+  assert.deepEqual(day(second, missed).speaking.spoken, [4]);
+  assert.throws(() => day(second, extra), /FUTURE_EVENT/);
+  const remaining = board([4], true);
+  assert.deepEqual(day(remaining, missed).speaking.spoken, [4]);
+  assert.deepEqual(day(remaining, extra), day('', extra));
+  assert.deepEqual(day(second, header + row), day('', header + row));
 });

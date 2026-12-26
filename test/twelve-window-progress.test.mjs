@@ -155,3 +155,40 @@ test('警上、普通白天和各自的 PK 单独计数，前一轮尾部和白�
     [1, 'day-1'], [1, 'day-2'], [2, 'day-1'], [2, 'day-2'], [2, 'day-3'],
   ]);
 });
+
+test('白狼王本人已在末位合并窗口发言时没有最终补问，未到末位仍可继续', t => {
+  for (const last of [false, true]) {
+    const { send, rows } = session(t);
+    const before = twelveSeats.filter(s => s !== king.selfSeat && (last || s !== 12));
+    const action = send(speak(before, queue(before)));
+    assert.equal(action.actionType, 'DAY_SPEAK');
+    const following = ask([...before, king.selfSeat]).replace('请听11号的判断。', action.speech);
+    if (last) {
+      assert.throws(() => send(following), /STALE_TASK/);
+      assert.equal(rows().length, 1);
+    } else assert.equal(send(following).actionType, 'WOLF_KING_PASS');
+  }
+});
+
+test('警上、警上 PK 与放逐 PK 按各轮发言名单判断本人是否末位', t => {
+  const signup = '### 公开事件时间线\n- 第1天警长竞选报名：上警1号、11号\n';
+  const votes = twelveSeats.filter(s => s !== 1 && s !== 11)
+    .map((s, i) => '- 第1天警长竞选 ' + s + '号投票给' + (i % 2 ? 1 : 11) + '号\n').join('');
+  const runoff = '### 公开票线\n- 第1天首次投票平票：1号、11号（进入PK）\n';
+  for (const [stage, area, records, prior] of [
+    ['第1天警上发言', '警上发言', signup, []],
+    ['第1天警长竞选平票PK发言', '警上PK发言', signup + votes, [1, 11]],
+    ['第1天平票 PK 自辩', '放逐PK发言', runoff, twelveSeats],
+  ]) {
+    const { send } = session(t);
+    const sheriff = area.startsWith('警上');
+    const name = sheriff ? 'SHERIFF_SPEAK' : 'DAY_SPEAK';
+    const before = [...prior, 1];
+    const action = send(turn(king, stage, { [name]: [], WOLF_KING_EXPLODE: [1, 12] },
+      { history: records + history(before, sheriff) }));
+    assert.equal(action.actionType, name);
+    const following = ask([...before, 11], { area, records }).replace('请听11号的判断。”\n## 六', action.speech + '”\n## 六');
+    assert.ok(following.includes(action.speech));
+    assert.throws(() => send(following), /STALE_TASK/, area);
+  }
+});

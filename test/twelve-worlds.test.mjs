@@ -150,6 +150,20 @@ test('本席确认过的守救目标仍然夜死，可排除另一技能位在�
   }
 });
 
+test('公开询枪且毒药已耗尽时，非首夜被守仍死的独死者不可能是女巫', () => {
+  const events = [death(1, 1), death(2, 1), death(3, 2)];
+  const shell = { role: 'GUARD', alive: seats.slice(3), events, privateInfo: { guards: [{ day: 2, seat: 3 }] } };
+  const result = run(shell, false);
+  assert.equal(result.worlds, 201600);
+  assert.equal(result.estimates[3].certain.witch, false);
+  assert.equal(run({ ...shell, events: events.toReversed() }, false).estimates[3].certain.witch, false);
+  // 可能私枪时首夜未必耗毒。毒药还在就要保留自毒，首夜还允许同守同救。
+  assert.equal(run({ ...shell, publicHunter: false }, false).estimates[3].certain.witch, null);
+  assert.equal(run({ ...shell, events: events.slice(1) }, false).estimates[3].certain.witch, null);
+  assert.equal(run({ ...shell, events: [death(3, 1)], privateInfo: { guards: [{ day: 1, seat: 3 }] } },
+    false).estimates[3].certain.witch, null);
+});
+
 test('名单确认的离场上界约束后续守救同死，不补死因，不倒推同夜或更早', () => {
   const exit = { type: 'rosterExit', day: 1, phase: 'day', seat: 4, beforeVote: true };
   const night = { ...exit, day: 2, phase: 'night' };

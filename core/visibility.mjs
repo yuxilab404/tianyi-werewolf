@@ -28,9 +28,13 @@ export function isPublic(event) {
 
 const badge = view => view.day === null && view.options?.some(o => o.actionType === 'SHERIFF_BADGE');
 
+// 线上决策、世界枚举和离线计分使用相同的本席时间边界。
 export function inWindow(view, event) {
   const { day, phase, round, options, events, selfSeat } = view;
-  if (!isPublic(event)) return false;
+  if (!isPublic(event) || !Number.isSafeInteger(event.day) || event.day < 1) return false;
+  // 夜间只有已公布的遗言属于公开发言，回看以前各夜也一样。
+  if (event.phase === 'night' && !event.lastWord &&
+      (event.type === 'speech' || event.type === 'missedSpeech')) return false;
   // 警徽处置没有回合日期，只使用随本次任务提供的出局前后记录。
   if (badge(view)) {
     const death = events?.find(e => isPublic(e) && e.seat === selfSeat && e.type === 'death');
@@ -39,6 +43,13 @@ export function inWindow(view, event) {
   if (event.day !== day) return !(event.day > day);
   const action = options?.[0]?.actionType;
   if (phase === 'night' && /^(WOLF|WITCH|SEER|GUARD)_/.test(action)) return false;
+  const king = options?.some(o => o.actionType.startsWith('WOLF_KING_'));
+  if (event.lastWord && event.type === 'speech' && (king || options?.some(o => o.actionType.startsWith('DAY_'))) &&
+      (event.phase === 'day' || view.alive?.includes(event.seat))) return false;
+  // 警上 PK 与放逐 PK 的轮次独立，但明示投后不能被警选标记覆盖。
+  const beforeVote = king || (round === 1 || round === 2) && options?.some(o =>
+    ['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN'].includes(o.actionType));
+  if (beforeVote && event.afterVote) return false;
   const campaign = event.sheriff || /^sheriff(Join|Vote|Withdraw|Result)$/.test(event.type);
   // 竞选先于首夜死讯。警上复投和放逐复投使用两套独立轮次。
   if (options?.some(o => /^SHERIFF_(JOIN|DECLINE|SPEAK|VOTE)$/.test(o.actionType)) ||
@@ -54,11 +65,26 @@ export function inWindow(view, event) {
     d.cause === 'night' && d.seat === seat && !d.afterVote && !(d.round > 1));
   const choosing = action?.startsWith('HUNTER_');
   if (choosing && (event.type === 'hunterResult' || event.cause === 'shot')) return false;
+  // 当日放逐或自爆触发的枪，至多可见之前晨间出局者的遗言和传徽。
+  // 合成裁判的遗言不一定带 phase，按当日公开夜死记录核对。
+  if (choosing && (event.type === 'sheriffBadge' || event.lastWord)) {
+    return !dawn(selfSeat) && event.phase !== 'day' && dawn(event.seat);
+  }
   const beforeSpeeches = choosing && dawn(selfSeat) || phase === 'night' && action === 'LAST_WORD';
   if (beforeSpeeches && event.type === 'speech' && (choosing || !event.lastWord || event.phase === 'day')) return false;
-  // 放逐链、第二轮可以使用已公布的首投，晨间和普通首投看不到后续发言。
-  if (!beforeSpeeches && (round !== 1 || !options?.some(o =>
-    ['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN'].includes(o.actionType)))) return true;
+  // 警上已在上方处理。PK 已知首投和此前的自辩，普通复投还可有平台已展示
+  // 的逐席投票进度。白狼王询问在投票前，只能看到首投。
+  if (beforeVote) {
+    if (event.type === 'vote' || event.type === 'missedVote') {
+      return round === 2 && (event.round === 1 || !king && event.round === 2);
+    }
+    if (event.type === 'exileRunoff') return round === 2;
+    if (event.type === 'noExile' || event.cause === 'selfDestruct' || event.cause === 'explode') return false;
+    // 保留独立明示的身份。自爆会中止当日放逐，不能提前使用这条死亡链里的翻牌。
+    if (event.type === 'reveal' && event.role === 'WHITE_WOLF_KING' && (king ||
+        events?.some(e => isPublic(e) && e.type === 'death' && e.day === day &&
+          e.seat === event.seat && e.cause === 'selfDestruct'))) return false;
+  } else if (!beforeSpeeches) return true;
   if (event.afterVote || event.type === 'vote' || event.type === 'missedVote' || event.cause === 'exile') return false;
   if (event.type === 'hunterResult' || event.type === 'reveal' && event.role === 'HUNTER') {
     return Boolean(dawn(event.seat));

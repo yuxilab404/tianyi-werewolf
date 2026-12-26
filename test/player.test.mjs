@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { playTask } from '../adapters/dsh/player.mjs';
-import { parseTask } from '../adapters/dsh/task.mjs';
+import { parseTask, queuedDeadline } from '../adapters/dsh/task.mjs';
 import { validateAction } from '../adapters/dsh/contract.mjs';
 import { table } from '../evaluation/table.mjs';
 import { play } from '../evaluation/referee.mjs';
@@ -123,6 +123,26 @@ test('已超时和取消的决定不写入，未给平台截止时间则保留�
   assert.equal(send(speech).actionType, 'DAY_SPEAK');
   assert.equal(send(vote).actionType, 'DAY_VOTE');
   assert.throws(() => send(turn({ ...dayView, day: 2, alive: [1, 2, 4] })), /LIFE_STATE/);
+});
+
+test('排队与决策一致识别任务区的换行，损坏、重复或过期的截止时间不落账', t => {
+  const { send, read } = setup(t);
+  send(brief);
+  const identity = parseTask(brief).brief;
+  const field = '- deadlineEpochMs：1000';
+  const fixture = turn(seer, 1000);
+  for (const sep of ['\n', '\r\n', '\r', '\u2028', '\u2029']) {
+    const text = fixture.replace(field, '请及时回复。' + sep + field);
+    assert.equal(queuedDeadline(text), 1000);
+    assert.equal(parseTask(text, identity).deadlineMs, 1000);
+    assert.throws(() => send(text, { now: () => 1001 }), /EXPIRED/);
+    for (const wrong of [field + sep + field, '- deadlineEpochMs：' + sep + '1000']) {
+      const invalid = text.replace(field, wrong);
+      assert.throws(() => queuedDeadline(invalid), /DEADLINE/);
+      assert.throws(() => send(invalid), /DEADLINE/);
+    }
+  }
+  assert.equal(read().length, 1);
 });
 
 test('身份、动作契约及公开记录分开校验，玩家发言不扩充契约', t => {
