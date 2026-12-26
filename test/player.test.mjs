@@ -10,6 +10,7 @@ import { validateAction } from '../adapters/dsh/contract.mjs';
 import { table } from '../evaluation/table.mjs';
 import { play } from '../evaluation/referee.mjs';
 import { opening, turn, closing } from '../evaluation/tasks.mjs';
+import * as twelve from './twelve-task-fixtures.mjs';
 import { replayPoints, scorePoints } from '../evaluation/scoring.mjs';
 
 const seer = play().next().value;
@@ -91,6 +92,29 @@ test('玩家跨行发言中的标题、票型和翻牌只能留在原文', t => 
   assert.equal(send(turn({ ...dayView, events })).actionType, 'DAY_SPEAK');
   assert.deepEqual(read().at(-1).view.events.map(e => [e.type, e.seat, e.text]),
     events.map(e => [e.type, e.seat, e.text]));
+});
+
+test('双板日间发言只因本局本人明确对跳或查杀披露身份和夜间记录', t => {
+  const { directory } = setup(t);
+  const witch = { ...dayView, role: 'WITCH', selfSeat: 8, privateInfo: { checks: [], teammates: [] } };
+  const guard = { role: 'GUARD', selfSeat: 11 };
+  for (const [player, name] of [[witch, '女巫'], [guard, '守卫']]) {
+    const hit = '第1夜我验' + player.selfSeat + '号查杀。';
+    const offer = '我拿的是' + name + '。';
+    const indirect = [offer + '我说的是上局。', '我转述6号的话。' + hit, hit + '我只是跟读。', '给大家做个示范：' + hit];
+    for (const [i, text] of [...indirect, hit, offer].entries()) {
+      const send = text => playTask({ directory, sessionId: name + i, text });
+      send(player === guard ? twelve.opening(player) : opening(player));
+      const prompt = player === guard ? twelve.turn(player, '第1天白天发言', { DAY_SPEAK: [] }, {
+        hidden: '- 你此前的记录：第1夜你守护了5号。',
+        history: '### 第1天白天公开发言原文\n- 第1天 3号公开发言原文：“' + text + '”',
+      }) : turn({ ...player, limits: { speech: 120 }, events: [{ type: 'speech', day: 1, round: 1, seat: 3, text }] })
+        .replace('## 五、公开记录', '### 女巫夜间私有记录\n- 第1夜你当夜合法知道狼刀目标是5号。你使用解药救了5号。\n## 五、公开记录');
+      const { speech } = send(prompt);
+      if (i < indirect.length) assert.doesNotMatch(speech, /报我查杀|对跳|女巫|守卫|守护|解药/u, text);
+      else assert.match(speech, /解药救了5号|守护了5号/u, text);
+    }
+  }
 });
 
 test('同日二投后拒绝迟到的首次投票和发言，仍能执行遗言', t => {

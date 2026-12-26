@@ -65,6 +65,26 @@ for (const [counts, role, selfSeat, version] of [
     });
   }
 
+  test(role + ' 只有转述来源时连续报验仍属引文，后置的局次和跟读限制紧前主张', () => {
+    const card = '我拿的是' + (role === 'WITCH' ? '女巫' : '守卫') + '。';
+    for (const text of [card + '我说的是上局。', hit + '我刚才讲的是上一盘。', hit + '我只是跟读。',
+      hit + '我只是在试读而已。', '给大家做个示范：' + hit, '我转述6号的话。' + hit,
+      '我来转述一下别人的话。' + hit, '我来给大家做个示范：' + hit, hit + '我只是跟读了一遍。',
+      '我复述6号的发言。' + claim + '第二夜我验4号金水。' + hit,
+      '我转述6号的话。我拿的是预言家。各位，第1夜，我验' + selfSeat + '号查杀。']) {
+      assert.deepEqual(read(text).claims, {}, text);
+      assert.deepEqual(read(text).signals, [], text);
+      disclosure(text, false);
+    }
+    for (const text of [hit + '6号说的是上局。', hit + '我没有跟读。', hit + '我只是跟读吗？',
+      '我转述6号说他投2号。' + hit, '我转述6号的话。我正式重申' + hit, '请别跟读别人的话。' + hit,
+      card + '我说的是上局。说回本局，' + card, hit + '我只是跟读。本局' + hit]) disclosure(text, true);
+    const other = '第二夜我验4号金水。';
+    assert.deepEqual(read(hit + '我准备跟读。' + other).signals.map(s => s.target), [selfSeat]);
+    assert.deepEqual(read(hit + '我只是跟读。' + other).signals.map(s => s.target), [4]);
+    disclosure('我转述6号的话。' + hit + '说回本局，' + hit + cancel, false);
+  });
+
   test(role + ' 否定跟读和回指不会让本人的明确撤销失效', () => {
     for (const phrase of ['请别跟读这两句。', '请别重复这句话。', '请勿跟读这句话。', '请停止复读那句话。',
       '请跟读上一句话。', '请勿复读这句话。', '请跟读刚才那句话。']) {

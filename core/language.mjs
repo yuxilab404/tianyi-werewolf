@@ -424,7 +424,11 @@ function reportFrames(parts, roles, speaker, day) {
     if (abroad) {
       // 转折词独立于指代，先判定局次是对前文的补充还是下文的背景。
       const reference = text.replace(qualifier, '');
-      const back = /^(?:这|那|刚才|上句|前句|说的是|以上)/u.test(reference);
+      const subject = /^(.*?)(?:说|讲|指)的是$/u.exec(text.slice(0, old.index).replace(qualifier, ''))?.[1];
+      // 本人明确补充上一句的局次。开篇、别人谈起上局，或已给出上局的具体内容时仍是新话题。
+      const back = /^(?:这|那|刚才|上句|前句|说的是|以上)/u.test(reference) ||
+        i > 0 && !part.question && subject && speechActor(senderOf(subject), speaker) === 'self' &&
+        /^(?:的事(?:情)?)?$/u.test(text.slice(old.index + old[0].length));
       if (back) {
         for (let j = i - 1; j >= 0 && !parts[j].scope.parent; j--) {
           parts[j].outside = true;
@@ -683,20 +687,21 @@ function classify(body, reference, actor, field, roles, ballot, size, day) {
 
 // 引语既可能先交代来源，也可能在说完几个栏目后才给出来源。只给举证用的分句标注作用域。
 // 冒号只拆分句子。说话人可以用“我澄清：”撤销查杀，也可以用它重申本人判断。
+const readingPrefix = /^(?:我(?:本人)?|本人)?(?:刚刚|刚才)?(?:[只仅]是?)?(准备|打算|计划|要|先|想|来)?在?/u;
 const illustration = /演示|假定|假设|假使|设想|想象|试想|换位(?:想|思考)|比如|例如|[示设正反]例|例子|举(?:1?个)?例|打(?:[1一]?个)?比方|模仿|模拟|推演|^(?:我|本人)?(?:准备|打算|计划|要)?假(?:跳|扮|装)$/u;
 // 名词本身未必引出设例。核对是否在给出一份样稿或说明原话的性质，
 // 讨论某人的模板或评价样稿的质量时，保留相邻的独立本人陈述。
 function illustrationCue(text) {
   const cue = illustration.exec(text);
   if (cue) return cue;
-  const noun = /(?:样例|范例|例句|范本|模板)(?:而已)?$/u.exec(text);
+  const noun = /(?:样例|范例|例句|范本|模板|示范)(?:而已)?$/u.exec(text);
   if (!noun) return;
   const lead = text.slice(0, noun.index).replace(/[1一]?[个份段句条]$/u, '');
   if (!lead || /(?:是|属于|纯属)(?:(?:我|他|她|你|[1-9]\d*号)的)?$/u.test(lead)) return noun;
-  const predicate = clauseBody(lead).replace(/^我/u, '').replace(timePrefix, '').replace(/^(?:先|再)/u, '');
+  const predicate = clauseBody(lead).replace(readingPrefix, '').replace(timePrefix, '').replace(/^(?:先|再|来)/u, '');
   const address = /^(?:送|发)?给(?:大家|你们?|[1-9]\d*号)/u.exec(predicate);
   const action = predicate.slice(address?.[0].length ?? 0);
-  if ((address && !action) || /^(?:举|说|讲|写|拟|念|发|读|抄|提供)了?$/u.test(action)) return noun;
+  if ((address && !action) || /^(?:举|说|讲|写|拟|念|发|读|抄|提供|做|作)了?$/u.test(action)) return noun;
 }
 
 const quotation = /原话|原句|(?:说|讲)过?的(?!是)|复述|转述|引用|来自\d+号|(?:他|她|别人|某人|有人|\d+号)的(?:话|意思|说法|发言|报验)/u;
@@ -1014,6 +1019,24 @@ function disowned(text, reference) {
     /^(?:只?是)?(?:我|本人)?(?:捏造|虚构|编造|杜撰|[胡瞎]?编)的?$/u.test(predicate);
 }
 
+const staged = /^(?:跟(?:着?(?:[1-9]\d*号|他|她))?跳|假跳|跟读|试读|复读|作参考)/u;
+
+// 引导语只有动作和原话来源，正文尚未出现。“6号的话”在这里是转述的宾语，
+// 不能按条件句尾的“的话”丢掉来源，也不能把已经转述完的具体内容延伸到下一句。
+function narrationDirection(verb, part, previous, object) {
+  const source = speechSource.exec(verb);
+  const [prefix, planned] = readingPrefix.exec(verb);
+  // 动作的次数与后文指定的句数分开处理。
+  const action = verb.slice(prefix.length, source?.index).replace(/(?:了|过)?(?:[一两\d](?:下|遍|次))?(?:而已|罢了)?$/u, '');
+  const reading = staged.exec(action);
+  const cue = reading ?? relay.exec(action) ?? illustrationCue(action);
+  if (!cue || cue[0] !== action) return;
+  // 明确回指和无宾语的跟读说明修饰刚才的声明。预告、冒号或另起的转述引出下文。
+  if (!planned && !part.colon && previous && (previous.kind === 'claim' || check(previous.kind)) &&
+      (reading && !source && !object || object && retrospective.test(object[0]) || /刚才|刚刚|[只仅]/u.test(prefix))) return -1;
+  return 1;
+}
+
 function contextDirection(part, speaker, hasPrevious) {
   const { text, question, end, review } = part;
   if (part.scope.parent || review?.kind !== 'unknown' || review.mode === 'conditional') return;
@@ -1091,10 +1114,17 @@ function restrictReportUse(parts, speaker, day) {
     }
     // 明确句数约束正文，问句和非报验句也占一句。引号和明确切回本人优先。
     if (!remaining && c?.kind === 'unknown' && !part.question && !denial.test(text) &&
-        !/别|勿|停止|禁止|无需/u.test(text)) {
+        !/别(?!人)|勿|停止|禁止|无需/u.test(text)) {
       const object = utterance.exec(text);
       const verb = object ? text.slice(0, object.index) : text;
-      if (requestVerb.test(verb) && !(part.end && object && retrospective.test(object[0])) ||
+      const previous = parts[i - 1]?.review;
+      const direction = narrationDirection(verb, part, previous, object);
+      if (direction < 0) {
+        previous.unendorsed = true;
+        linked = false;
+        continue;
+      }
+      if (direction > 0 || requestVerb.test(verb) && !(part.end && object && retrospective.test(object[0])) ||
           part.framed && object && relay.test(verb)) {
         remaining = sentenceCount(object) || 0;
         linked = !remaining;
@@ -1111,6 +1141,7 @@ function restrictReportUse(parts, speaker, day) {
     // 称呼和单独夜次不切断联系。独立句、撤回和另一个人的报验均结束该范围。
     if (!c || part.question) linked = false;
     else if (c.kind === 'claim') {
+      if (linked && checkable) c.unendorsed = true;
       linked = c.role === 'SEER' && (linked || c.unendorsed || c.mode === 'conditional' || part.framed);
     } else if (linked && check(c.kind) && c.actor === speaker && c.mode !== 'reported' && c.mode !== 'denied') {
       // 独立重申无须在动词后断句。明确跟读句数未耗完时仍按上面的范围处理。
@@ -1129,9 +1160,8 @@ function restrictReportUse(parts, speaker, day) {
 function assertedCard(part, before, next, speaker, read) {
   if (part.framed) return false;
   const adjacent = p => p?.scope === part.scope && !p.question;
-  const staged = p => adjacent(p) &&
-    /^(?:我|本人)?(?:只|仅|只是)?(?:准备|打算|计划|要|在|先)?(?:跟(?:着?(?:[1-9]\d*号|他|她))?跳|假跳|跟读|试读|作参考)/u.test(p.text);
-  if (staged(before) || staged(next)) return false;
+  const reading = p => adjacent(p) && staged.test(p.text.replace(readingPrefix, ''));
+  if (reading(before) || reading(next)) return false;
   if (adjacent(before)) {
     const lead = clauseBody(before.text);
     if (before.end && (speechSource.test(lead) || instruction.test(lead) || speechDenial(lead) ||
