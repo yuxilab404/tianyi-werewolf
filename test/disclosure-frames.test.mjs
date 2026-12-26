@@ -65,6 +65,19 @@ for (const [counts, role, selfSeat, version] of [
     });
   }
 
+  test(role + ' 朗读动词带稿件、语气或来源时仍须确认身份和查验由本人认领', () => {
+    const card = '我是' + (role === 'WITCH' ? '女巫' : '守卫') + '。';
+    for (const intro of ['我照读6号的留言。', '我来试读这段台词：', '轮到我复读发言稿了。', '我给大家演一遍发言的语气。',
+      '我把这份稿子念一遍。', '以下是别人的两句话：']) {
+      for (const statement of [card, claim + hit]) disclosure(intro + statement, false);
+    }
+    for (const intro of ['不要跟读台词。', '我拒绝模仿。', '你们的发言稿很好。',
+      '他复读了别人的留言。', '我读过你的发言。', '我演过这段台词。', '我照读4号原话并反对他的发言。']) {
+      disclosure(intro + hit, true);
+    }
+    disclosure('我跟读一下他的台词。说回本局，' + hit, true);
+  });
+
   test(role + ' 只有转述来源时连续报验仍属引文，后置的局次和跟读限制紧前主张', () => {
     const card = '我拿的是' + (role === 'WITCH' ? '女巫' : '守卫') + '。';
     for (const text of [card + '我说的是上局。', hit + '我刚才讲的是上一盘。', hit + '我只是跟读。',

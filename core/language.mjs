@@ -767,7 +767,7 @@ function affirmativeCue({ text, colon }, cue, identifying = false) {
   // 所属短语把假设当成讨论对象。若后面直接引出正文，仍按引语核对。
   if (!colon && !identifying && /(?:他|她|你|我|本人|别人|某人|\d+号)的$/u.test(before) &&
       !/^(?:是|如下)$/u.test(after)) return false;
-  return !/(?:别|不|没|并非|无需|不必)(?:用|要|有|是|需要)?(?:再|在)?(?:做|作|说|举)?(?:个)?$/u.test(before) &&
+  return !/(?:别|不|没|并非|无需|不必|拒绝)(?:用|要|有|是|需要)?(?:再|在)?(?:做|作|说|举)?(?:个)?$/u.test(before) &&
     !/^(?:并)?不成立/u.test(after);
 }
 
@@ -1021,9 +1021,27 @@ function disowned(text, reference) {
 
 const staged = /^(?:跟(?:着?(?:[1-9]\d*号|他|她))?跳|假跳|跟读|试读|复读|作参考)/u;
 
+// 读稿动作与稿件必须同时成立。先辨认施事，再检查动宾关系。
+// “把”可以提前宾语。过去的经历若已独立成句，不替下一句指定来源。
+const scriptObject = /^(?:发言稿|稿(?:件|子)?|课文|脚本|范文|留言|台词|原文|对白|原话|语气|口气|口吻|发言)$/u;
+const readingAction = /(?:照着?[读念]|[跟试复朗][读念]|[读念]|过(?=[一两\d]遍)|演(?:示|练)?)(过)?(?:[一两\d](?:下|遍|次))?/u;
+function scriptReading(text) {
+  const body = clauseBody(text).replace(/^轮到(?=我)/u, '').replace(readingPrefix, '')
+    .replace(/^(?:替|帮|给)(?:大家|各位|你们?|他|她|[1-9]\d*号|新人)/u, '').replace(/了$/u, '');
+  const action = readingAction.exec(body);
+  if (!action) return;
+  const rest = body.slice(action.index + action[0].length);
+  if (action.index && (!body.startsWith('把') || rest)) return;
+  const argument = action.index ? body.slice(1, action.index) : rest;
+  const object = argument.replace(/^(?:[1-9]\d*号|你|他|她|别人|起跳|发言|说话)的?/u, '')
+    .replace(/^[这那一1][份段篇句条个]/u, '');
+  if (scriptObject.test(argument) || scriptObject.test(object)) return action[1] ? 'past' : 'lead';
+}
+
 // 引导语只有动作和原话来源，正文尚未出现。“6号的话”在这里是转述的宾语，
 // 不能按条件句尾的“的话”丢掉来源，也不能把已经转述完的具体内容延伸到下一句。
 function narrationDirection(verb, part, previous, object) {
+  if (scriptReading(verb) === 'lead') return 1;
   const source = speechSource.exec(verb);
   const [prefix, planned] = readingPrefix.exec(verb);
   // 动作的次数与后文指定的句数分开处理。
@@ -1058,6 +1076,7 @@ function contextDirection(part, speaker, hasPrevious) {
   }
   // 已确定归属的原话有自己的肯否和回指范围，不能再次解释为新引述。
   if (part.framed || denial.test(text)) return;
+  if (end && scriptReading(text) === 'past') return;
   const source = end && speechSource.exec(text);
   const context = otherGame.exec(text);
   const noun = context ?? contentNoun.exec(text) ?? (Number(source?.[1]) === speaker ? null : source);
