@@ -1,4 +1,6 @@
 import { standardEight as counts, eightSeats } from './board.mjs';
+import { reportSources } from './evidence.mjs';
+import { revokesClaim } from './vote-origin.mjs';
 
 // 公开八人局的非个人合计。样本、计数单位和留出范围见 ADR-0021。
 // 顺序为未报、预、女、猎、民、守。保留似然模型的完整平滑空间，实际身份仍由本局决定。
@@ -74,7 +76,7 @@ export function activeDeclarations(statements) {
       explicit.add(eventIndex);
     }
     if (s.scope === 'claim' || mode === 'denied') {
-      if (s.scope === 'claim' || active.get(actor)?.claimed === role) active.delete(actor);
+      if (revokesClaim(s, active.get(actor)?.claimed)) active.delete(actor);
     } else if (active.get(actor)?.claimed !== role) {
       active.set(actor, { seat: actor, claimed: role, day: s.day, eventIndex });
     }
@@ -98,16 +100,15 @@ export function claimEvidence({ selfSeat, role }, evidence) {
     item.priorToday = villagers.slice(0, prior).filter(x => x.day === item.day).length;
   }
   // 真预本席能确认其他人全是冒认者，不套用真假预对跳的先后分布。
-  if (role !== 'SEER' && seers.length > 1) for (const [i, item] of seers.entries()) {
-    item.rank = i + 1;
-    // 只读声明之前已有的公开查杀，不从私验推测补跳。
-    item.checked = seers.slice(0, i).some(first => {
-      const report = evidence.statements.findLast(s => s.actor === first.seat && s.actor === s.speaker &&
-        s.target === item.seat && (s.kind === 'checkWolf' || s.kind === 'checkGood') &&
-        first.eventIndex <= s.eventIndex && s.eventIndex < item.eventIndex &&
-        (s.mode === 'direct' || s.estimate && !s.estimate.conflict && !s.estimate.withheld));
-      return report?.kind === 'checkWolf';
-    });
+  if (role !== 'SEER' && seers.length > 1) {
+    // 信号指向最新出处。只要同一有效查杀在后跳之前已由当前首跳者公开过，就算接过查杀。
+    const reports = reportSources(evidence);
+    for (const [i, item] of seers.entries()) {
+      item.rank = i + 1;
+      item.checked = seers.slice(0, i).some(first => reports.some(s =>
+        s.actor === first.seat && s.target === item.seat && s.kind === 'checkWolf' &&
+        first.eventIndex <= s.eventIndex && s.eventIndex < item.eventIndex));
+    }
   }
   return eightSeats.filter(seat => seat !== selfSeat).map(seat => ({
     seat, claimed: 'none', exiled: exiled.has(seat), ...active.find(x => x.seat === seat),

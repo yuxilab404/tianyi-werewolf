@@ -8,7 +8,7 @@ export const strategy = Object.freeze({
   voteImpact: 0.35, support: 0.045, information: 0.035,
   consensus: 6, certainFinish: 10, poison: 0.58, shoot: 0.46,
 });
-export const twelveStrategyVersion = 'twelve-seat-v2';
+export const twelveStrategyVersion = 'twelve-seat-v3';
 const round = n => Math.round(n * 1e6) / 1e6;
 
 // 只有硬约束才能判定某个条件必然成立。保留旧的纯数值评测输入。
@@ -42,19 +42,21 @@ function scoreVote(view, predictions, estimates, target, consequences) {
     const edge = goodFinish - wolfFinish;
     return wolf ? 1 - 2 * p - 2 * edge + 0.35 * seer + 0.15 * witch : 2 * p - 1 + 2 * edge;
   }
-  const { leaders, highest, branches, withoutOwnExile } = consequences;
+  const { leaders, highest, branches, withoutOwnExile, exileChange } = consequences;
   const sum = counts => Object.entries(counts).reduce((n, [s, ways]) => n + ways * value(s), 0);
-  const impact = branches ? (sum(branches.exile) - sum(withoutOwnExile)) / branches.total : 0;
+  const impact = !branches ? 0 : exileChange ? sum(exileChange) :
+    (sum(branches.exile) - sum(withoutOwnExile)) / branches.total;
   const support = target === null ? 0 : Object.entries(predictions).reduce((total, [actor, seat]) =>
     total + (seat === target ? ballotWeight(+actor, view.sheriffSeat) : 0), 0);
   const own = target ? value(target) : 0;
-  let score = strategy.voteImpact * impact;
+  // 整桌预测已经考虑了合票，不另奖支持人数。限制试算的贡献，避免冲掉确知的阵营。
+  let score = exileChange ? 3 * Math.max(-1, Math.min(1, impact)) : strategy.voteImpact * impact;
   if (target) {
     const knownWolf = certainty(estimates[target], 'wolf');
-    score += own + 0.8 + support * strategy.support;
+    score += own + 0.8 + (exileChange ? 0 : support * strategy.support);
     if (target === view.selfSeat) score -= 12;
     else if (knownWolf === wolf) score -= 8;
-    else if (!wolf && knownWolf === true) score += 5;
+    else if (!wolf && knownWolf === true) score += exileChange ? 8 : 5;
   }
   return { score, leaders, highest, support, impact: round(impact), own: round(own) };
 }
@@ -124,7 +126,7 @@ function speechForecast(predictions, view) {
   return { highest, leaders };
 }
 
-export function evaluateCandidates(view, predictions, estimates, ballotTargets, value = scoreAction) {
+export function evaluateCandidates(view, predictions, estimates, ballotTargets, value = scoreAction, changes) {
   const candidates = enumerateCandidates(view, ballotTargets);
   const voting = candidates.some(c => c.actionType === 'DAY_VOTE' || c.actionType === 'DAY_VOTE_ABSTAIN');
   const ballot = voting ? analyzeBallot(view, predictions, ballotTargets) : null;
@@ -133,7 +135,10 @@ export function evaluateCandidates(view, predictions, estimates, ballotTargets, 
     const { actionType, target } = candidate;
     const speaking = actionType === 'DAY_SPEAK' || actionType === 'LAST_WORD';
     const consequences = speaking ? forecast : ballot?.get(target);
-    if (ballot) consequences.directWins = directWins(consequences.branches.exile, estimates);
+    if (ballot) {
+      consequences.directWins = directWins(consequences.branches.exile, estimates);
+      if (changes) consequences.exileChange = changes.get(target);
+    }
     const result = scoreAction(candidate, view, predictions, estimates, consequences);
     const stats = estimates[target];
     const ends = stats ? { goodFinish: stats.goodFinish, wolfFinish: stats.wolfFinish } : {};
@@ -147,10 +152,14 @@ export function evaluateCandidates(view, predictions, estimates, ballotTargets, 
   });
 }
 
-export function rankCandidates(candidates, { selfSeat, day, counts }) {
-  // 同分时按天数和本席轮换次序，输入顺序不影响结果。阈值相等时保留技能。
+export function rankCandidates(candidates, { selfSeat, day, counts, alive, privateInfo, coordinateStrike }) {
+  // 狼刀同分时用在场狼队都知道的同一起点，避免两狼各选一人、再互换目标。
+  // 其他行动沿用本席轮序。阈值相等时保留技能。
   const size = boardSize(counts);
-  const order = t => t == null ? -1 : (t + 2 * size - selfSeat - day % size) % size;
+  const start = coordinateStrike && isTwelve(counts) && candidates.length && candidates.every(c => c.actionType === 'WOLF_STRIKE')
+    ? privateInfo.teammates.reduce((sum, seat) => alive.includes(seat) ? sum + seat : sum, selfSeat) % size
+    : selfSeat;
+  const order = t => t == null ? -1 : (t + 2 * size - start - day % size) % size;
   return candidates.toSorted((a, b) => b.score - a.score || order(a.target) - order(b.target) ||
     (a.actionType < b.actionType ? -1 : a.actionType > b.actionType ? 1 : 0));
 }

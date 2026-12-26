@@ -1,7 +1,9 @@
-import { boardSize, isSeatKey, isSeatNumber, isTwelve, isWolf } from './board.mjs';
+import { boardSize, isEight, isSeatKey, isSeatNumber, isTwelve, isWolf } from './board.mjs';
 import { rankCandidates, scoreAction, strategy, twelveStrategyVersion } from './candidates.mjs';
 import { pastContrast } from './past-contrast.mjs';
 import { verifyClaimImpact } from './claim-impact.mjs';
+import { validConditional, voteChanges } from './table-vote.mjs';
+import { ballotWeight } from './consequences.mjs';
 
 const voteType = target => target === null ? 'DAY_VOTE_ABSTAIN' : 'DAY_VOTE';
 
@@ -31,11 +33,40 @@ const record = value => value && typeof value === 'object' && !Array.isArray(val
 const probability = (p, certain) => Number.isFinite(p) &&
   (certain === null ? p > 0 && p < 1 : typeof certain === 'boolean' && p === Number(certain));
 
+// 只从旧窗口的条件分布、投票权和原预测重算。不得用后来得知的票型或警徽补算。
+function validTable(audit, targets, selfSeat, counts, round) {
+  const { tableVote: table, alternatives, votePredictions } = audit;
+  if (!table) return alternatives.every(a => !Object.hasOwn(a.consequences ?? {}, 'exileChange'));
+  const { alive, conditional, abstain, sheriffSeat } = table;
+  if (!(isTwelve(counts) || isEight(counts) && sheriffSeat === null) ||
+      round !== 1 || typeof audit.tableVersion !== 'string' || !audit.tableVersion.trim() ||
+      !Array.isArray(alive) || alive.length < 3 || !alive.includes(selfSeat) ||
+      abstain !== targets.has(null) || alive.length + Number(abstain) !== targets.size ||
+      !alive.every(s => targets.has(s)) || !record(conditional) || Object.hasOwn(conditional, selfSeat) ||
+      Object.keys(conditional).length !== alive.length - 1 ||
+      Object.keys(votePredictions).some(s => !alive.includes(+s))) return false;
+  for (const seat of alive) {
+    if (seat === selfSeat) continue;
+    if (!validConditional(conditional[seat], alive)) return false;
+  }
+  try {
+    const changes = voteChanges(table, selfSeat, votePredictions);
+    return alternatives.every(a => {
+      const saved = a.consequences?.exileChange;
+      const actual = changes.get(a.target);
+      const support = Object.entries(votePredictions).reduce((n, [s, t]) =>
+        n + (a.target && t === a.target ? ballotWeight(+s, sheriffSeat) : 0), 0);
+      return a.support === support && record(saved) && Object.keys(saved).length === alive.length &&
+        alive.every(s => saved[s] === actual[s]);
+    });
+  } catch {
+    return false;
+  }
+}
+
 // scoreAction 使用未舍入的身份估计和出局分支。只对最终得分按原精度取整，
 // 避免拿已舍入的 own、impact 相加，把末位误差误判为改分。
-function replay(view, ballot) {
-  const row = ballotRecord(view, ballot);
-  if (!row?.audit?.selected) return;
+function replay(view, ballot, row) {
   const { audit, index: voteIndex } = row;
   const { selfSeat, counts, role } = view;
   const { target, day, round } = ballot;
@@ -67,6 +98,7 @@ function replay(view, ballot) {
   const predictions = Object.entries(votePredictions);
   if (predictions.some(([actor, seat]) => !isSeatKey(actor, size) || +actor === selfSeat ||
     !targets.has(seat) || round === 2 && targets.has(+actor))) return;
+  if (!validTable(audit, targets, selfSeat, counts, round)) return;
   // 旧账本只保留加权票数。若有半票，同一目标的预测票在评分时等价，
   // 只还原这一组的票权，不推定当时持徽人，更不能借用今天的警徽。
   const weighted = alternatives.filter(a => !Number.isInteger(a.support));
@@ -98,11 +130,31 @@ function replay(view, ballot) {
   return { voteIndex, audit, without, context };
 }
 
-// 只有两席查杀均获准公开，且去掉合票项确会改回原目标，才可用合票解释换人。
-export function checkedVoteSupport(view, plan, check) {
+// 一次发言内，对同一份已匹配的投前审计只复算一次。每个问题仍独立核对公开实投、
+// 计划和披露范围。不同决策之间不复用计算，也不向账本添加派生状态。
+export function reviewBallots(view) {
+  const records = new Map();
+  function lookup(ballot) {
+    const row = ballotRecord(view, ballot);
+    if (!row?.audit?.selected) return;
+    if (!records.has(row.index)) records.set(row.index, replay(view, ballot, row));
+    return records.get(row.index);
+  }
+  return {
+    support: (plan, check) => checkedFactor(view, plan, check, lookup) === 'support',
+    impact: (plan, check) => checkedFactor(view, plan, check, lookup) === 'impact',
+    reason: ballot => reasonFor(view, ballot, lookup(ballot)),
+  };
+}
+
+export const checkedVoteSupport = (view, plan, check) => reviewBallots(view).support(plan, check);
+export const ballotReason = (view, ballot) => reviewBallots(view).reason(ballot);
+
+// 两席查杀均获准公开后，分别试去合票和出局影响。只解释能将选择改回原目标的项。
+function checkedFactor(view, plan, check, lookup) {
   const { day, round, from, to, voteIndex } = check;
   if (view.role !== 'SEER' || plan.identity !== 'SEER' || !Array.isArray(plan.reports) || from === to) return false;
-  const result = replay(view, { actor: view.selfSeat, day, round, target: to });
+  const result = lookup({ actor: view.selfSeat, day, round, target: to });
   if (!result || result.voteIndex !== voteIndex) return false;
   const { audit, without } = result;
   const { alternatives, constraints, change } = audit;
@@ -112,13 +164,13 @@ export function checkedVoteSupport(view, plan, check) {
         constraints.some(c => c?.source === 'check' && c.seat === seat && c.wolf === true && c.day <= day &&
           plan.reports.some(r => r?.seat === seat && r.wolf === true && r.day === c.day)))) return false;
   const original = alternatives.find(a => a.target === from);
-  return !!original && alternatives[0].support > original.support && alternatives[0].score > alternatives[1].score &&
-    without('support') === from;
+  if (!original || alternatives[0].score <= alternatives[1].score) return;
+  if (alternatives[0].support > original.support && without('support') === from) return 'support';
+  if (without('impact') === from) return 'impact';
 }
 
 // 当前局势、后来发言、本席投票理由和当时公开发言的措辞都不参与归因。
-export function ballotReason(view, ballot) {
-  const result = replay(view, ballot);
+function reasonFor(view, ballot, result) {
   if (!result) return;
   const { voteIndex, audit, without } = result;
   const { alternatives, roleCertainty, wolfProbabilities } = audit;
@@ -143,7 +195,7 @@ export function ballotReason(view, ballot) {
     return explain('impact', '当时我比较了自己这一票能改变谁出局，去掉这点考虑，我会选另一人。');
   }
   if (winner.own <= runner.own) {
-    if (winner.support > runner.support && winner.impact > runner.impact) {
+    if (!audit.tableVote && winner.support > runner.support && winner.impact > runner.impact) {
       return explain('support-and-impact', '当时我预计这边更容易合票，也比较了这一票能改变谁出局。');
     }
     return;

@@ -192,7 +192,7 @@ export function assessStance(view, plan, evidence, sources = {}) {
       const group = early.targets.map(seat => seat + '号').join('、');
       return { ...stance, topicSeat: target, strength: 'lean', drivers: [...drivers, 'early-pressure'],
         earlyPressure: early, evidenceRefs: [early.eventIndex],
-        basis: [`${target}号点名怀疑${group}时，这几位本轮都还没发言。我觉得这个判断下得早。`,
+        basis: [`${target}号点名怀疑${group}时，这几位本轮都还没开口。我觉得这个判断下得早。`,
           `${target}号点名怀疑${group}时，这几位本轮还没开口。`],
         condition: [`若${target}号当时的判断有能核实的依据，我会重新考虑。`, '点名有据我再考虑。'] };
     }

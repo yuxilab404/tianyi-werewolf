@@ -22,7 +22,7 @@ test('十二人满场七种本席，组合数、阵营、神职与白狼王边�
   const totals = { wolf: 4, king: 1, seer: 1, witch: 1, hunter: 1, guard: 1, villager: 4 };
   for (const [role, count] of Object.entries(counts)) {
     const { estimates, worlds, phaseConflict, inferenceMethod } = run({ role });
-    assert.equal(inferenceMethod, 'twelve-factorized-v2');
+    assert.equal(inferenceMethod, 'twelve-factorized-v3');
     assert.equal(worlds, 3326400 * count / 12);
     assert.equal(phaseConflict, false);
     const own = role === 'WHITE_WOLF_KING' ? 'king' : role.toLowerCase();
@@ -148,6 +148,20 @@ test('本席确认过的守救目标仍然夜死，可排除另一技能位在�
     const hearsay = run({ ...shell, role: 'VILLAGER', privateInfo, events: [...events, speech(4, '昨晚我救了2号。')] });
     assert.equal(hearsay.estimates[1].certain[skill], null);
   }
+});
+
+test('公开询枪且毒药已耗尽时，非首夜被守仍死的独死者不可能是女巫', () => {
+  const events = [death(1, 1), death(2, 1), death(3, 2)];
+  const shell = { role: 'GUARD', alive: seats.slice(3), events, privateInfo: { guards: [{ day: 2, seat: 3 }] } };
+  const result = run(shell, false);
+  assert.equal(result.worlds, 201600);
+  assert.equal(result.estimates[3].certain.witch, false);
+  assert.equal(run({ ...shell, events: events.toReversed() }, false).estimates[3].certain.witch, false);
+  // 可能私枪时首夜未必耗毒。毒药还在就要保留自毒，首夜还允许同守同救。
+  assert.equal(run({ ...shell, publicHunter: false }, false).estimates[3].certain.witch, null);
+  assert.equal(run({ ...shell, events: events.slice(1) }, false).estimates[3].certain.witch, null);
+  assert.equal(run({ ...shell, events: [death(3, 1)], privateInfo: { guards: [{ day: 1, seat: 3 }] } },
+    false).estimates[3].certain.witch, null);
 });
 
 test('名单确认的离场上界约束后续守救同死，不补死因，不倒推同夜或更早', () => {

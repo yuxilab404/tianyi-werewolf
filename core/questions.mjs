@@ -616,7 +616,7 @@ function pastRequest(body, next, size, evidence, view, topic, address, request) 
 function collect(event, eventIndex, size, view, pending, evidence) {
   const actor = event.seat;
   let current, detached = false;
-  const separate = isTwelve(view.counts);
+  // 明示票种也可能不属于本局。缺少该票时保留未知，不能借用放逐实投。
   const scope = questionWindows(view);
   for (const { part, offsets, end } of sentences(event.text, size)) {
     // “3号、5号”和“3、5号”中的分隔符与子问之间的逗号不同。
@@ -625,7 +625,7 @@ function collect(event, eventIndex, size, view, pending, evidence) {
     let offset = 0;
     // “为何投某席、两人怎么定”中的顿号分开两问，普通并列席号仍是一个对象。
     const clauses = list.split(/[,:]|、(?!\d)|(?<=投(?:给|了)?\d{1,2}号?)、(?=\d+号?[和与、]\d+号?怎么)/);
-    const cues = separate ? ballotCues(clauses) : [];
+    const cues = ballotCues(clauses);
     let prefix = '', nightStart, votePremise, audience, boundThrough = -1;
     for (const [i, clause] of clauses.entries()) {
       // 插入陈述后仅保留称呼供相邻分句明确转回听众，不继承话题、日期或对象。
@@ -679,7 +679,7 @@ function collect(event, eventIndex, size, view, pending, evidence) {
         continue;
       }
       const body = causal?.claim ?? raw;
-      const topic = cues[i] ?? (separate && prefix ? ballotTopic(prefix) : undefined);
+      const topic = cues[i] ?? (prefix ? ballotTopic(prefix) : undefined);
       const qualifier = votePrefix(body) || topic && !query.test(body) && topicPrefix(body);
       const supplement = scope.add(body, qualifier);
       const priorVote = address || detached ? undefined : preceding ?? scope.calendar(current);

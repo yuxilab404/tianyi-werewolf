@@ -121,3 +121,47 @@ test('已用只能补记此前可能的夜次，可用不能补记已过夜次�
   assert.deepEqual(day(2, save.replace('第1夜', '第2夜'), second).privateInfo.potions,
     [{ day: 2, kind: 'save', seat: 2 }]);
 });
+
+test('公开询枪的十二人局双夜死至少用了一瓶毒，核对解药、毒药、目标和跨日余量', () => {
+  const confirmed = { ...brief, publicHunter: true };
+  const history = '### 公开死亡与放逐时间线\n- 第2天公布死亡：2号、3号';
+  const request = hidden => turn(witch, '第2天白天发言', { DAY_SPEAK: [] }, { hidden, history, dead: [2, 3] });
+  const report = hidden => parseTask(request(hidden), confirmed).view;
+  const second = poison.replace('第1夜', '第2夜');
+  for (const hidden of [save.replace('第1夜', '第2夜'), poison, available, spentSave,
+    second.replace('毒了3号', '毒了4号'), '- 你此前的记录：第2夜你选择不使用毒药。']) {
+    assert.throws(() => report(hidden), /POTION_CONFLICT/);
+  }
+  assert.equal(report(second).privateInfo.potions[0].seat, 3);
+  const unknown = report('');
+  assert.equal(unknown.privateInfo.potions, undefined);
+  assert.equal(unknown.privateInfo.spentPotions, undefined);
+  const later = turn(witch, '第3夜女巫行动', { WITCH_POISON: [1], WITCH_SKIP_POISON: [] }, { dead: [2, 3] });
+  assert.throws(() => parseTask(later, confirmed, unknown), /POTION_CONFLICT/);
+  // 无明确开局规则时保留旧制夜间猎枪的解释。未获明示时不能增加用药事实。
+  assert.equal(read(request(poison)).privateInfo.potions[0].day, 1);
+});
+
+test('公开询枪时区分同守同救、公开枪杀和双夜死，不能把枪口计作第二名夜死', () => {
+  const confirmed = { ...brief, publicHunter: true };
+  const history = '### 公开死亡与放逐时间线\n- 第1天公布死亡：2号';
+  const report = (extra, dead) => parseTask(turn(witch, '第1天白天发言', { DAY_SPEAK: [] }, {
+    hidden: save, history: history + extra, dead,
+  }), confirmed).view;
+  assert.equal(report('', [2]).privateInfo.potions[0].kind, 'save');
+  const shot = report('\n- 2号猎人开枪带走3号\n### 公开事件时间线\n- 第1天2号公开身份为猎人', [2, 3]);
+  assert.equal(shot.privateInfo.potions[0].kind, 'save');
+  assert.equal(shot.events.filter(e => e.type === 'death' && e.cause === 'night').length, 1);
+});
+
+test('公开询枪下双夜死须包含已知刀口，另一个死者才可能是毒口', () => {
+  const confirmed = { ...brief, publicHunter: true };
+  const previous = parseTask(askPoison, confirmed).view;
+  const report = (hidden, dead = [2, 3]) => parseTask(turn(witch, '第1天白天发言', { DAY_SPEAK: [] }, {
+    hidden, history: '### 公开死亡与放逐时间线\n- 第1天公布死亡：' + dead.map(n => n + '号').join('、'), dead,
+  }), confirmed, previous).view;
+  assert.equal(report(poison).privateInfo.potions[0].seat, 3);
+  assert.throws(() => report(poison.replace('毒了3号', '毒了2号')), /POTION_CONFLICT/);
+  assert.throws(() => report('', [3, 4]), /POTION_CONFLICT/);
+  assert.equal(report(poison.replace('毒了3号', '毒了2号'), [2]).privateInfo.potions[0].seat, 2);
+});

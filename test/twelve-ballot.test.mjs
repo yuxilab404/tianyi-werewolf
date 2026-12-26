@@ -6,6 +6,24 @@ import { analyzeBallot, resolveBallot, resolveSheriffBallot } from '../core/cons
 const alive = [2, 6, 10, 12];
 const ordinary = { counts: standardTwelve, alive, targets: alive, sheriffSeat: null };
 
+test('同样投中狼，集中票可进复投，分票却会直接放逐好人', () => {
+  // 本席只拿到其他五席的假设投向。合成底牌仅用于核对结果。
+  const voters = [1, 2, 4, 5, 7, 8];
+  const forecast = { 1: 2, 2: 7, 4: 2, 5: 7, 8: 7 };
+  const view = { counts: standardEight, alive: voters, targets: voters, selfSeat: 7, day: 2,
+    options: [{ actionType: 'DAY_VOTE', targets: voters }], events: [] };
+  const plans = analyzeBallot(view, forecast, voters);
+  const settle = choice => resolveBallot({ ...view, ballots: { ...forecast, 7: choice } });
+  const wolves = [2, 8];
+  const [concentrate, split] = wolves.map(settle);
+  assert.deepEqual(concentrate, { kind: 'pk', leaders: [2, 7], highest: 3, nextVoters: [1, 4, 5, 8] });
+  assert.deepEqual(split, { kind: 'exile', leaders: [7], highest: 3, exile: 7 });
+  assert.deepEqual(plans.get(2).leaders, concentrate.leaders);
+  assert.deepEqual(plans.get(8).leaders, split.leaders);
+  assert.equal(wolves.includes(split.exile), false);
+  assert.deepEqual(view.events, []);
+});
+
 test('警徽随轮次改变，警长首投、台下复投有加权，台上和未投票均无加权', () => {
   const ballots = { 2: 2, 6: 10, 10: 10, 12: 2 };
   const settle = sheriffSeat => resolveBallot({ ...ordinary, sheriffSeat, ballots });

@@ -41,9 +41,40 @@ export function namedWithdrawal(object) {
   for (const [scope, words] of topics) if (words.includes(object)) return subjectScope(scope, object);
 }
 
+// 明确撤回某个身份只影响对应的有效声明。泛指撤回身份或退水时没有 role。
+export function revokesClaim(act, role) {
+  return act.scope === 'claim' && act.mode === 'direct' && (!act.role || act.role === role) ||
+    act.kind === 'claim' && act.mode === 'denied' && act.role === role;
+}
+
+// “刚才的查验”只回看同一段发言中已报的结果，不能清空此前发言中的各夜记录。
+export function nearWithdrawal(act) {
+  if (act.scope !== 'check') return false;
+  const text = (act.source ?? act.body ?? '').replace(/\s/gu, '');
+  return text.includes('刚才的') ||
+    /^(?:我)?(?:撤回|收回)?(?:[这那][一1]?[条句]|我?刚[才刚](?:说|报)?的)/u.test(text);
+}
+
+// 撤回“昨天公布的查验”指向公开发言的日期，和“昨夜的查验”不同。
+// 这个限定只在重建时使用，不将公布日或发言日填入 night。
+export function publicationDay(act) {
+  const text = (act.source ?? act.body ?? '').replace(/\s/gu, '');
+  const date = /(?:撤回|取消|收回)(?:我)?([昨今])[天日](?:公布|公开|宣布|报)的/u.exec(text);
+  if (date) return act.day - Number(date[1] === '昨');
+}
+
+export const revokesReport = (act, kind, target) => act.mode === 'direct' && act.scope === 'check' &&
+  (!act.target || act.target === target) && (!act.report || act.report === kind);
+
 // 只撤回本人提到的主张。否定须修饰撤回本身，不能用前半句的否定替代。
 function cancellation(clause, previous) {
   const { body, kind, mention } = clause;
+  if (kind === 'withdraw' && clause.scope === 'check' && clause.mode === 'direct') {
+    return { topic: 'check', target: clause.target, kind: clause.report };
+  }
+  if (kind === 'withdraw' && clause.scope === 'claim' && clause.role && clause.mode === 'direct') {
+    return { topic: 'claim', role: clause.role };
+  }
   if (mention?.kind === 'withdraw' && !mention.denied) {
     if (mention.scope === 'previous') return previous;
     if (topics.has(mention.scope)) {
