@@ -10,7 +10,7 @@ import { createClassifier } from '../../core/cnn.mjs';
 import { createSequence } from '../../core/sequence.mjs';
 import { splitClaims } from '../../core/split-claims.mjs';
 import { createTableModel } from '../../core/table-model.mjs';
-import { createDecider, decide, versions, twelveVersions } from '../../core/engine.mjs';
+import { createDecider, decide, isSemanticScope, versions, twelveVersions } from '../../core/engine.mjs';
 
 const eightRules = Object.freeze({ versions, decide });
 const twelveRules = Object.freeze({ versions: twelveVersions, decide });
@@ -108,10 +108,13 @@ function loadTwelve(env) {
   const coordinationVersion = env.TIANYI_TWELVE_COORDINATION;
   if (coordinationVersion !== undefined && coordinationVersion !== 'shared-v1') throw new Error('TWELVE_COORDINATION_CONFIG');
   const { classify, semanticVersion } = loadTwelveSpeech(env);
+  const semanticScope = env.TIANYI_TWELVE_SEMANTIC_SCOPE;
+  if (semanticScope !== undefined && (!classify || !isSemanticScope(semanticScope))) throw new Error('TWELVE_SCOPE_CONFIG');
   const table = loadTable(env, twelveSeats.length);
   const evidence = loadEvidence(env, twelveSeats.length);
   if (!classify && !table && !evidence && !coordinationVersion) return twelveRules;
   const selected = Object.freeze({ ...twelveVersions, ...(semanticVersion && { semanticVersion }),
+    ...(semanticScope && { semanticScope }),
     ...(coordinationVersion && { coordinationVersion }),
     ...(evidence?.claimVersion && { claimVersion: evidence.claimVersion }),
     ...(classify?.voteSource === 'rules' && { algorithmVersion: twelveVersions.algorithmVersion + '-rule-votes' }),

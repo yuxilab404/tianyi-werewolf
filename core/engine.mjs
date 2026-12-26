@@ -16,12 +16,19 @@ import { ballotImpact } from './ballot-impact.mjs';
 import { claimImpact } from './claim-impact.mjs';
 
 const daytime = new Set(['DAY_SPEAK', 'DAY_VOTE', 'DAY_VOTE_ABSTAIN']);
+const strikeShot = new Set(['WOLF_STRIKE', 'HUNTER_SHOOT', 'HUNTER_PASS']);
+const semanticScopes = new Map([
+  ['strike-shot-v1', strikeShot],
+  ['skills-v1', new Set([...strikeShot, 'WOLF_KING_PASS', 'WOLF_KING_EXPLODE', 'GUARD_ACT', 'GUARD_PASS',
+    'WITCH_SAVE', 'WITCH_SKIP_SAVE', 'WITCH_POISON', 'WITCH_SKIP_POISON', 'SEER_CHECK', 'SEER_SKIP_CHECK'])],
+]);
+export const isSemanticScope = scope => semanticScopes.has(scope);
 
 export const versions = Object.freeze({ algorithmVersion: 'local-rules-33', strategyVersion: strategy.version });
 export const twelveVersions = Object.freeze({ ...versions, strategyVersion: twelveStrategyVersion });
 
 // 替换函数仅用于受控的本地对照。任务解析、合法性、可见性和提交仍由同一条路径负责。
-export function createDecider({ algorithmVersion, strategyVersion, semanticVersion, classify, tableVersion, tableModel,
+export function createDecider({ algorithmVersion, strategyVersion, semanticVersion, semanticScope, classify, tableVersion, tableModel,
   evidenceVersion, scoreSpeeches, claimVersion, coordinationVersion, predict = forecastVotes, weigh = weight,
   value = scoreAction, rank = rankCandidates, plan = planSpeech }) {
   if (![algorithmVersion, strategyVersion].every(id => typeof id === 'string' && id.trim())) {
@@ -33,6 +40,8 @@ export function createDecider({ algorithmVersion, strategyVersion, semanticVersi
       throw new Error('发言理解方法与版本必须同时指定');
     }
   }
+  if (semanticScope !== undefined && (!isSemanticScope(semanticScope) || !classify ||
+      strategyVersion !== twelveStrategyVersion)) throw new Error('语义作用域需要配套的十二人模型');
   if (tableModel !== undefined || tableVersion !== undefined) {
     if (typeof tableModel !== 'function' || typeof tableVersion !== 'string' || !tableVersion.trim() ||
         predict !== forecastVotes || value !== scoreAction || rank !== rankCandidates || weigh !== weight) {
@@ -49,7 +58,7 @@ export function createDecider({ algorithmVersion, strategyVersion, semanticVersi
       strategyVersion !== twelveStrategyVersion || value !== scoreAction || rank !== rankCandidates)) {
     throw new Error('夜刀协商需要受支持的版本和十二人标准评分方法');
   }
-  const methods = { algorithmVersion, strategyVersion, semanticVersion, classify, tableVersion, tableModel, coordinationVersion,
+  const methods = { algorithmVersion, strategyVersion, semanticVersion, semanticScope, classify, tableVersion, tableModel, coordinationVersion,
     evidenceVersion, scoreSpeeches, claimVersion,
     predict, weigh, value, rank, plan };
   return view => evaluate(view, methods);
@@ -177,7 +186,12 @@ export function readWindow(input, classify) {
 }
 
 function evaluate(input, methods) {
-  const { table, view } = readWindow(input, methods.classify);
+  const scope = semanticScopes.get(methods.semanticScope);
+  if (scope && !isTwelve(input.counts)) throw new Error('语义作用域只适用于十二人');
+  // 整个合法菜单都须在范围内。发言可附带王爆，不能单凭其中一项启动模型。
+  const active = !scope || (input.options.length > 0 && input.options.every(o => scope.has(o.actionType)));
+  const classify = active ? methods.classify : undefined;
+  const { table, view } = readWindow(input, classify);
   const { options, selfSeat, alive, privateInfo: { checks } } = view;
   const types = options.map(o => o.actionType);
   if (methods.coordinationVersion && isTwelve(view.counts) && isWolf(view.role) && types.includes('WOLF_STRIKE')) {
@@ -233,7 +247,7 @@ function evaluate(input, methods) {
       const rows = evaluateCandidates(view, {}, estimates, ballotTargets);
       return rankCandidates(rows, view)[0]?.target;
     },
-    supports: (eventIndex, kind, target) => !methods.classify || table.statements.some(s =>
+    supports: (eventIndex, kind, target) => !classify || table.statements.some(s =>
       s.eventIndex === eventIndex && s.actor === s.speaker && s.kind === kind && s.target === target &&
       s.estimate && !s.estimate.withheld && !s.estimate.conflict && !s.estimate.conditional && s.mode === 'uncertain'),
     tied: () => methods.rank === rankCandidates && alternatives[1]?.score === selected.score,
@@ -263,7 +277,8 @@ function evaluate(input, methods) {
   const { confirmed } = table;
   const audit = {
     version: 2, algorithmVersion: methods.algorithmVersion, strategyVersion: methods.strategyVersion,
-    ...(methods.semanticVersion && { semanticVersion: methods.semanticVersion }),
+    ...(scope && { semanticScope: methods.semanticScope, semanticActive: active }),
+    ...(classify && { semanticVersion: methods.semanticVersion }),
     ...(methods.tableVersion && { tableVersion: methods.tableVersion }),
     ...(methods.coordinationVersion && { coordinationVersion: methods.coordinationVersion }),
     ...(methods.evidenceVersion && { evidenceVersion: methods.evidenceVersion }),

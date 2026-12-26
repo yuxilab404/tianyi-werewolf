@@ -20,6 +20,7 @@ from game import ACTION_TIMEOUT, AGENT_ID, GameProbe, ProbeError, require, stop_
 
 HERE = Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[1]
+SEMANTIC_SCOPES = ('skills-v1', 'strike-shot-v1')
 CASES = [
     ('TY_TEST/SPEECH', dict(actionType='SPEECH', actionData={}, speech='天弈本地回环测试。')),
     ('TY_TEST/VOTE', dict(actionType='VOTE', actionData=dict(target=2))),
@@ -41,6 +42,8 @@ def model_environment(args):
     if args.twelve_table:
         names.append('TWELVE_TABLE')
     models = {}
+    if args.twelve_semantic_scope:
+        models['TIANYI_TWELVE_SEMANTIC_SCOPE'] = args.twelve_semantic_scope
     if args.coordinate:
         models['TIANYI_TWELVE_COORDINATION'] = 'shared-v1'
     if args.evidence:
@@ -405,7 +408,7 @@ def evidence_summary(records, digest, claims=None):
     return turns
 
 
-def speech_turns(records, version, rule_votes):
+def speech_turns(records, version, scope, rule_votes):
     allowed = {'claim', 'withdraw', 'abstain'}
     # 仅在模型生效时检查少数允许的规则补充。其他窗口全程使用规则。
     if rule_votes:
@@ -413,11 +416,21 @@ def speech_turns(records, version, rule_votes):
     active_turns = estimates = supplements = 0
     for record in records:
         pinned = record['versions']
+        require(pinned.get('semanticScope') == scope if scope else 'semanticScope' not in pinned,
+                'semantic scope mismatch')
         if record['type'] != 'turn':
             continue
         audit = record['audit']
         evidence = audit['evidence']
         active = bool(version)
+        if scope:
+            # 十二人合成桌固定守卫。首夜还没有公开发言，也应按当前菜单选定路径。
+            menu = {option['actionType'] for option in record['view']['options']}
+            active = scope == 'skills-v1' and bool(menu & {'GUARD_ACT', 'GUARD_PASS'})
+            require(audit.get('semanticScope') == scope and audit.get('semanticActive') is active,
+                    'semantic activation mismatch')
+        else:
+            require('semanticScope' not in audit and 'semanticActive' not in audit, 'unexpected semantic scope')
         require(audit.get('semanticVersion') == version if active else 'semanticVersion' not in audit,
                 'semantic replay mismatch')
         require(('confirmed' in evidence) == active, 'unexpected speech evidence')
@@ -457,12 +470,16 @@ def semantic_summary(game, env):
     algorithm = records[0]['versions']['algorithmVersion']
     require(all(r['versions']['algorithmVersion'] == algorithm for r in records) and
             all(a['algorithmVersion'] == algorithm for a in audits), 'algorithm version mismatch')
+    scope = env.get('TIANYI_TWELVE_SEMANTIC_SCOPE') if game.twelve else None
+    require(scope is None or (version and scope in SEMANTIC_SCOPES), 'invalid semantic scope')
     rule_votes = game.twelve and algorithm.endswith('-rule-votes')
-    active, estimates, supplements = speech_turns(records, version, rule_votes)
+    active, estimates, supplements = speech_turns(records, version, scope, rule_votes)
     info = dict(seats=12 if game.twelve else 8, loaded_eight='TIANYI_SEMANTIC_SHA256' in env,
                 loaded_twelve='TIANYI_TWELVE_CNN_SHA256' in env, loaded_pairs='TIANYI_PAIR_SHA256' in env,
                 pinned_records=len(rows), audited_turns=len(audits), rule_votes=rule_votes,
                 estimates=estimates, rule_supplements=supplements)
+    if scope:
+        info.update(semantic_scope=scope, semantic_active_turns=active)
     if not game.twelve and 'TIANYI_PAIR_SHA256' in env:
         expected = 'pair-logit-v2:' + env['TIANYI_PAIR_SHA256']
         require(all(r['versions'].get('pairVersion') == expected for r in records), 'pair version mismatch')
@@ -507,6 +524,8 @@ def parse_args(argv=None):
     parser.add_argument('--prep-wait', type=int, default=0, help='seconds between preparation and opening')
     parser.add_argument('--semantic', action='store_true', help='load the configured eight-seat speech model')
     parser.add_argument('--twelve-semantic', action='store_true', help='load the twelve-seat CNN and sequence models')
+    parser.add_argument('--twelve-semantic-scope', choices=SEMANTIC_SCOPES,
+                        help='restrict --twelve-semantic to selected twelve-seat skills')
     parser.add_argument('--eight-table', action='store_true', help='load the eight-seat table vote model')
     parser.add_argument('--twelve-table', action='store_true', help='load the twelve-seat table vote model')
     parser.add_argument('--coordinate', action='store_true', help='enable twelve-seat wolf coordination')
@@ -515,6 +534,8 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     if args.twelve and not args.game:
         parser.error('--twelve requires --game')
+    if args.twelve_semantic_scope and not (args.twelve and args.twelve_semantic):
+        parser.error('--twelve-semantic-scope requires --twelve and --twelve-semantic')
     if args.coordinate and not args.twelve:
         parser.error('--coordinate requires --twelve')
     if args.pairs and not args.semantic:

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { standardEight, standardTwelve, twelveSeats } from '../core/board.mjs';
-import { decide } from '../core/engine.mjs';
+import { createDecider, decide, twelveVersions, versions } from '../core/engine.mjs';
 import { loadPlayer } from '../adapters/dsh/local-model.mjs';
 import { scoreTwelve, twelveCandidates } from '../core/twelve-actions.mjs';
 import { twelvePlan } from '../core/twelve-plans.mjs';
@@ -35,6 +35,55 @@ function play(role, options, { privateInfo, ...changes } = {}, choose = decide) 
 test('八人不接入十二人专属动作，通用窗口交还原候选器', () => {
   assert.equal(twelveCandidates({ counts: standardEight, options: [option('DAY_SPEAK')] }), undefined);
   assert.throws(() => twelveCandidates({ counts: standardEight, options: [option('GUARD_PASS')] }), /配置/);
+});
+
+test('分项语义按合法菜单启用，调换顺序、只剩放弃、合并王爆都保持原路径', () => {
+  const events = [{ type: 'speech', day: 1, round: 1, seat: 2, text: '我是预言家，3号是查杀。' }];
+  const cases = [
+    ['both', 'WOLF', [option('WOLF_STRIKE', others)]],
+    ['both', king, [option('WOLF_STRIKE', others)]],
+    ['both', 'HUNTER', [option('HUNTER_SHOOT', others), option('HUNTER_PASS')]],
+    ['both', 'HUNTER', [option('HUNTER_PASS')]],
+    ['skills', 'SEER', [option('SEER_CHECK', others), option('SEER_SKIP_CHECK')]],
+    ['skills', 'GUARD', [option('GUARD_ACT', others), option('GUARD_PASS')]],
+    ['skills', 'GUARD', [option('GUARD_PASS')]],
+    ['skills', 'WITCH', [option('WITCH_SAVE', [3]), option('WITCH_SKIP_SAVE')]],
+    ['skills', 'WITCH', [option('WITCH_SKIP_SAVE')]],
+    ['skills', 'WITCH', [option('WITCH_POISON', others), option('WITCH_SKIP_POISON')]],
+    ['skills', king, [option('WOLF_KING_PASS'), option('WOLF_KING_EXPLODE', others)]],
+    ['rules', king, [option('DAY_SPEAK'), option('WOLF_KING_EXPLODE', others)]],
+    ['rules', king, [sheriffSpeech, option('WOLF_KING_EXPLODE', others)]],
+    ['rules', 'GUARD', [option('DAY_SPEAK')]],
+    ['rules', 'GUARD', [option('DAY_VOTE', others), option('DAY_VOTE_ABSTAIN')]],
+    ['rules', 'GUARD', [option('SHERIFF_VOTE', [2, 3])]],
+    ['rules', 'GUARD', [option('LAST_WORD')]],
+  ];
+  let calls = 0;
+  const model = { ...twelveVersions, semanticVersion: 'synthetic', classify() { calls++; return []; } };
+  const full = createDecider(model);
+  for (const semanticScope of ['skills-v1', 'strike-shot-v1']) {
+    const scoped = createDecider({ ...model, semanticScope });
+    for (const [mode, role, menu] of cases) {
+      const active = mode === 'both' || (mode === 'skills' && semanticScope === 'skills-v1');
+      for (const options of menu.length === 1 ? [menu] : [menu, menu.toReversed()]) {
+        const night = options.some(o => /^(WOLF_STRIKE|GUARD_|WITCH_|SEER_)/.test(o.actionType));
+        const changes = { events, day: 2, phase: night ? 'night' : 'day', sheriffSeat: null,
+          privateInfo: [king, 'WOLF'].includes(role) ? pack : role === 'WITCH' ? { victim: 3 } : {} };
+        const reference = play(role, options, changes, active ? full : decide);
+        calls = 0;
+        const { action, audit } = play(role, options, changes, scoped);
+        const { semanticActive, semanticScope: scope, ...rest } = audit;
+        assert.equal(scope, semanticScope);
+        assert.equal(semanticActive, active);
+        assert.equal(calls, Number(active));
+        assert.deepEqual({ action, audit: rest }, reference);
+      }
+    }
+  }
+  const config = { ...model, semanticScope: 'skills-v1' };
+  for (const invalid of [{ ...config, ...versions }, { ...twelveVersions, semanticScope: 'skills-v1' },
+    { ...config, semanticScope: 'any' }]) assert.throws(() => createDecider(invalid), /作用域/);
+  assert.throws(() => createDecider(config)({ counts: standardEight }), /作用域/);
 });
 
 test('估计舍入到边界时，警投理由仍区分倾向与已知身份', () => {

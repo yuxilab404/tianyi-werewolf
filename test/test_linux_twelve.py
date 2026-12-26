@@ -117,6 +117,71 @@ class SemanticProbe(unittest.TestCase):
                 with self.assertRaisesRegex(Exception, 'coordination version mismatch'):
                     semantic_summary(probe, {k: v for k, v in env.items() if k not in config})
 
+    def test_semantic_scope_requires_explicit_twelve_seat_models(self):
+        config = json.loads(self.node(FIXTURES).stdout)
+        key = 'TIANYI_TWELVE_SEMANTIC_SCOPE'
+        flags = ('--twelve', '--twelve-semantic')
+        option = ('--twelve-semantic-scope', 'skills-v1')
+        models = self.select(config | {key: 'strike-shot-v1'}, *flags)
+        self.assertNotIn(key, models)
+        self.assertEqual(self.select(config, *flags, *option), models | {key: 'skills-v1'})
+        for missing in models:
+            with self.subTest(missing=missing), self.assertRaisesRegex(ProbeError, 'missing local model'):
+                self.select(config | {missing: ''}, *flags, *option)
+        for invalid in [('--semantic', '--twelve-semantic', *option), ('--twelve', '--twelve-table', *option),
+                        (*flags, option[0], ''), (*flags, option[0], 'unknown')]:
+            with self.subTest(invalid=invalid), patch('sys.stderr', io.StringIO()), self.assertRaises(SystemExit):
+                self.select(config, *invalid)
+
+    def test_skills_model_runs_once_per_guard_night(self):
+        self.check_guard_scope('skills-v1', 4)
+
+    def test_strike_shot_model_stays_pinned_but_idle_for_guard(self):
+        self.check_guard_scope('strike-shot-v1', 0)
+
+    def check_guard_scope(self, scope, active):
+        config = json.loads(self.node(FIXTURES).stdout)
+        models = self.select(config, '--semantic', '--pairs', '--twelve', '--twelve-semantic',
+                             '--twelve-table', '--twelve-semantic-scope', scope)
+        for probe, env in self.matches(models):
+            summary = semantic_summary(probe, env)
+            self.assertEqual(summary.get('semantic_scope'), scope if probe.twelve else None)
+            self.assertEqual(summary['estimates'] > 0, not probe.twelve or bool(active))
+            if not probe.twelve:
+                self.assertNotIn('semantic_active_turns', summary)
+                continue
+            self.assertEqual(summary['semantic_active_turns'], active)
+            self.assertEqual(summary['table_turns'], 4)
+            self.assertTrue(summary['rule_votes'])
+            self.check_scope_replay(probe, env)
+
+    def check_scope_replay(self, probe, env):
+        rows, first, last = probe.local_snapshot(env)
+        records = [json.loads(row[2]) for row in rows]
+        turns = [r for r in records if r['type'] == 'turn']
+        guard = turns[0]['audit']
+        vote = next(r['audit'] for r in turns if r['action']['actionType'].startswith('DAY_VOTE'))
+
+        def reject(error):
+            altered = [(row[0], row[1], json.dumps(r)) for row, r in zip(rows, records)]
+            with patch.object(probe, 'local_snapshot', return_value=(altered, first, last)):
+                with self.assertRaisesRegex(ProbeError, error):
+                    semantic_summary(probe, env)
+
+        with patch.dict(records[-1]['versions']):
+            del records[-1]['versions']['semanticScope']
+            reject('semantic scope mismatch')
+        with patch.dict(vote, semanticScope='unknown'):
+            reject('semantic activation mismatch')
+        with patch.dict(guard, semanticActive=not guard['semanticActive']):
+            reject('semantic activation mismatch')
+        with patch.dict(vote, semanticVersion=records[0]['versions']['semanticVersion']):
+            reject('semantic replay mismatch')
+        with patch.dict(vote['evidence'], voteSource='rules'):
+            reject('unexpected vote source')
+        with patch.dict(vote['evidence'], statements=[{'estimate': {}}]):
+            reject('unexpected speech estimates')
+
     def test_only_requested_files_are_selected(self):
         config = json.loads(self.node(FIXTURES).stdout)
         self.assertEqual(self.select(config), {})
