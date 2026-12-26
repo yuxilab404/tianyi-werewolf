@@ -155,7 +155,7 @@ function respond(db, session, input, agentId, now, signal, previousText, player,
   check(rows.every(r => bound && isDeepStrictEqual(r.versions, bound.versions)), 'VERSION_MISMATCH');
   const correction = readCorrection(input);
   // 纠错重放原窗口，不能用被更正的这一轮本身来补齐核验所需的事实。
-  const previousView = rows.findLast(row => row.type === 'turn' && (!correction || row !== last))?.view;
+  const previousView = rows.findLast(row => row.view && (!correction || row !== last))?.view;
   const task = correction
     ? retryTask(correction, last, brief, previousText && digest(previousText.replaceAll('\r\n', '\n').trim()), previousView)
     : decode(input, brief, previousView);
@@ -185,6 +185,7 @@ function respond(db, session, input, agentId, now, signal, previousText, player,
       // 排他事务中已核实末条仍是本次未答记录。原动作及更早的历史均不改写。
       db.prepare('UPDATE decisions SET data = ? WHERE session = ? AND kind = ?').run(data, session, kind);
     } else db.prepare('INSERT INTO decisions(session,kind,data) VALUES(?,?,?)').run(session, kind, data);
+    return data;
   }
   function reject(reason) {
     const { at, deadlineMs, supersedes, correction } = record;
@@ -200,7 +201,7 @@ function respond(db, session, input, agentId, now, signal, previousText, player,
       const { view, deadlineMs } = task;
       check(deadlineMs === null || now() < deadlineMs, 'EXPIRED');
       const earlier = active.filter(r => r.type === 'turn');
-      const observed = rows.filter(row => row.type === 'turn' && !(replacing && row.slot === slot));
+      const observed = rows.filter(row => row.view && !(replacing && row.slot === slot));
       check(!observed.some(r => isLate(r.view, view)), 'STALE_TASK');
       check(!previousView || view.alive.every(s => previousView.alive.includes(s)), 'REVIVED_SEAT');
       if (prepare) {
@@ -252,8 +253,41 @@ function respond(db, session, input, agentId, now, signal, previousText, player,
     reject(reason);
     return { error };
   }
+  if (record.type === 'turn') {
+    // 先占住窗口，保留收到的事实和决策依据。更正依旧排除旧动作，未答本身不能触发更正。
+    const { action, ...observed } = record;
+    const pending = save({ ...observed, type: 'rejection', rejectedType: 'turn', reason: 'UNANSWERED' });
+    return { action, deadlineMs: record.deadlineMs, turn: { session, kind, pending, record } };
+  }
   save(record);
   return { action: record.action, deadlineMs: record.deadlineMs };
+}
+
+// 仅在即将交出正文时补全本次决定。锁不能跨越宿主两次拉取，也不能让其他读者见到已知逾期的动作。
+function deliverTurn(path, { session, kind, pending, record }, now, signal) {
+  function checkDelivery() {
+    check(record.deadlineMs === null || now() < record.deadlineMs, 'EXPIRED');
+    signal?.throwIfAborted();
+  }
+  checkDelivery();
+  const db = new DatabaseSync(path);
+  try {
+    db.exec('PRAGMA synchronous=FULL; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE');
+    const result = db.prepare(`UPDATE decisions SET data = ? WHERE session = ? AND kind = ? AND data = ?
+      AND id = (SELECT max(id) FROM decisions WHERE session = ?)`)
+      .run(JSON.stringify(record), session, kind, pending, session);
+    check(result.changes === 1, 'STALE_TASK');
+    db.exec('COMMIT');
+    try {
+      checkDelivery();
+    } catch (error) {
+      // EXCLUSIVE 模式在 COMMIT 后仍持锁，恢复未答后再释放。
+      db.prepare('UPDATE decisions SET data = ? WHERE session = ? AND kind = ?').run(pending, session, kind);
+      throw error;
+    }
+  } finally {
+    db.close();
+  }
 }
 
 function transaction({ directory, sessionId, text, agentId, now = Date.now, signal, previousText, player = rules }, resumed, wait = true) {
@@ -262,7 +296,8 @@ function transaction({ directory, sessionId, text, agentId, now = Date.now, sign
   check(typeof text === 'string', 'NOT_TEXT');
   if (!resumed) signal?.throwIfAborted();
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const db = new DatabaseSync(join(directory, 'decisions.sqlite'));
+  const path = join(directory, 'decisions.sqlite');
+  const db = new DatabaseSync(path);
   try {
     db.exec((wait ? 'PRAGMA busy_timeout=3000;' : 'PRAGMA busy_timeout=0;') +
       'PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS decisions (' +
@@ -274,6 +309,10 @@ function transaction({ directory, sessionId, text, agentId, now = Date.now, sign
     if (result?.action) {
       signal?.throwIfAborted();
       check(result.deadlineMs === null || now() < result.deadlineMs, 'EXPIRED');
+      if (result.turn) {
+        const { action, deadlineMs, turn } = result;
+        return { action, deadlineMs, deliver: () => deliverTurn(path, turn, now, signal) };
+      }
     }
     return result;
   } finally {
@@ -283,11 +322,14 @@ function transaction({ directory, sessionId, text, agentId, now = Date.now, sign
 
 // 离线回放保留同步接口。两个入口都先关闭账本，推理后以相同规则重新核准。
 export function playTask(options) {
-  const result = transaction(options);
-  if (!result?.start) return result?.action ?? null;
-  const resumed = { pending: result.pending };
-  try { result.start(false); } catch (error) { resumed.error = error; }
-  return transaction(options, resumed)?.action ?? null;
+  let result = transaction(options);
+  if (result?.start) {
+    const resumed = { pending: result.pending };
+    try { result.start(false); } catch (error) { resumed.error = error; }
+    result = transaction(options, resumed);
+  }
+  result?.deliver?.();
+  return result?.action ?? null;
 }
 
 async function acquire(options, resumed) {
@@ -307,12 +349,16 @@ async function acquire(options, resumed) {
   }
 }
 
-export async function playTaskForStream(options) {
-  const result = await acquire(options);
-  if (!result?.start) return result;
-  const resumed = { pending: result.pending, deadlineMs: result.deadlineMs };
-  try { await result.start(true); } catch (error) { resumed.error = error; }
-  return acquire(options, resumed);
+export async function playTaskForStream(options, { deferDelivery = false } = {}) {
+  let result = await acquire(options);
+  if (result?.start) {
+    const resumed = { pending: result.pending, deadlineMs: result.deadlineMs };
+    try { await result.start(true); } catch (error) { resumed.error = error; }
+    result = await acquire(options, resumed);
+  }
+  if (!result?.deliver || deferDelivery) return result;
+  result.deliver();
+  return { action: result.action, deadlineMs: result.deadlineMs };
 }
 
 export async function playTaskAsync(options) {

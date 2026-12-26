@@ -21,6 +21,7 @@ class LocalPlayer extends LlmAdapter {
     if (purpose || !['player', 'probe'].includes(model)) throw new Error('Unsupported TianYi request');
     let text;
     let deadlineMs;
+    let deliver;
     if (model === 'probe') text = probeReply(messages);
     else {
       try {
@@ -30,9 +31,11 @@ class LocalPlayer extends LlmAdapter {
           if (!/^\d+$/.test(process.env.TIANYI_AGENT_ID ?? '')) throw new Error('AGENT_REQUIRED');
           const result = await playTaskForStream({ player: this.#player, directory: process.env.TIANYI_STATE_DIR, sessionId, signal,
             text: input, agentId: process.env.TIANYI_AGENT_ID,
-            previousText: input.startsWith('上次输出未通过校验') ? previousUserText(messages) : undefined });
+            previousText: input.startsWith('上次输出未通过校验') ? previousUserText(messages) : undefined,
+          }, { deferDelivery: true });
           if (result) {
             deadlineMs = result.deadlineMs;
+            deliver = result.deliver;
             text = JSON.stringify(result.action);
           }
         }
@@ -52,6 +55,7 @@ class LocalPlayer extends LlmAdapter {
     if (text) {
       yield { type: 'block-start', index: 0, blockType: 'text' };
       checkDelivery();
+      deliver?.();
       yield { type: 'text-delta', index: 0, text };
       checkDelivery();
       yield { type: 'block-end', index: 0, block: { type: 'text', text } };
