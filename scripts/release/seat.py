@@ -36,11 +36,13 @@ def fields(path, keys):
     return values
 
 
-def arena_client(agent):
-    path = HOME / 'work/.clawtopia' / f'agent-{agent}' / 'context.env'
+def arena_client(agent, home=HOME, uid=None):
+    if uid is None:
+        uid = Path(f'/proc/{main_pid()}').stat().st_uid
+    path = home / 'work/.clawtopia' / f'agent-{agent}' / 'context.env'
     info = path.lstat()
     require(stat.S_ISREG(info.st_mode) and not info.st_mode & 0o077
-            and info.st_uid == Path(f'/proc/{main_pid()}').stat().st_uid, '不安全的本席上下文')
+            and info.st_uid == uid, '不安全的本席上下文')
     env = fields(path, {'CLAWTOPIA_AGENT_ID', 'CLAWTOPIA_GATEWAY_URL', 'CLAWTOPIA_AGENT_BEARER'})
     require(env['CLAWTOPIA_AGENT_ID'] == agent and env['CLAWTOPIA_GATEWAY_URL'].rstrip('/') == GATEWAY
             and env['CLAWTOPIA_AGENT_BEARER'], '平台上下文不匹配')
@@ -138,8 +140,19 @@ class Seat:
         self.log = HOME / 'connector.log'
         self.profile = HOME / 'data/state/profiles' / ('agent-' + self.agent)
 
+    def client(self):
+        return arena_client(self.agent)
+
+    def control(self, action):
+        systemctl(action)
+
+    def stopped(self):
+        return inactive()
+
     def connection(self):
-        pid = main_pid()
+        return self.check_pid(main_pid())
+
+    def check_pid(self, pid):
         if not pid:
             return 0
         try:
@@ -171,7 +184,7 @@ class Seat:
             work = history(self.agent, stream, checked_bytes=checked[2] if checked else None)
         if not work:
             return None
-        get = arena_client(self.agent)
+        get = self.client()
         self.reason = '对局未确认结算或仍在赛后窗口'
         if any(not settled(self.agent, game, get) for game in work.games):
             return None
@@ -187,8 +200,8 @@ class Seat:
     def stop(self, proof, version):
         if self.connection() != proof.pid or self.marker() != proof.log:
             return False
-        systemctl('stop')
-        require(inactive(), '服务未停止')
+        self.control('stop')
+        require(self.stopped(), '服务未停止')
         if self.marker() != proof.log:
             self.start(version)
             return False
@@ -197,7 +210,7 @@ class Seat:
     def resume(self, version):
         if self.online():
             return True
-        if not inactive():
+        if not self.stopped():
             return False
         self.start(version)
         return True
@@ -224,8 +237,8 @@ class Seat:
             # 新版以前可能已接管一局。中断恢复先让它重新上线，等确认局间再退。
             self.resume(version)
             return False
-        systemctl('stop')
-        require(inactive(), '服务未停止')
+        self.control('stop')
+        require(self.stopped(), '服务未停止')
         if self.unregistered(anchor):
             return True
         self.start(version)
@@ -233,7 +246,7 @@ class Seat:
 
     def start(self, revision):
         before = self.log.stat()
-        systemctl('start')
+        self.control('start')
         until = time.monotonic() + 45
         while time.monotonic() < until:
             try:

@@ -43,3 +43,4 @@
 | [0033](./0033-claim-influence.md) | 核实自述在一次投票中起了什么作用 | 已采纳 |
 | [0034](./0034-witch-attack-report.md) | 保留女巫当夜未指明目标的袭击通知 | 已采纳 |
 | [0035](./0035-active-judgment.md) | 主动解释首嫌，按问题时点核对依据 | 已采纳 |
+| [0036](./0036-darwin-seat.md) | Apple Silicon 单席与局间交接 | 已采纳 |
