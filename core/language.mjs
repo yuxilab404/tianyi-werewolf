@@ -192,6 +192,11 @@ const utterance = /(?:以下|下面|接下来)?(?:这|那)?([一二两三四五�
 const speaking = /(?:说|讲|问|念|提到|自述|声明|声称|表示|表述|重复|申辩|自辩|辩解)(?:了|过)?(?:的(?:是)?)?$/u;
 const requestVerb = /^(?:[1-9]\d*号)?(?:请|麻烦|劳烦|你|大家|跟着?我|照着?|按着?).*(?:重复|复读|跟读|朗读|念|读)(?:下|[一两\d](?:下|遍|次))?$/u;
 
+function sentenceCount(object) {
+  const n = object?.[1];
+  return object?.[2] === '句' && n && (Number(n) || '〇一二三四五六七八九十'.indexOf(n.replace('两', '二')));
+}
+
 function speakerLead(text, speaker) {
   const object = utterance.exec(text);
   const phrase = object ? text.slice(0, object.index) : text;
@@ -207,9 +212,7 @@ function speakerLead(text, speaker) {
     return;
   }
   if (who === 'self') return verb[0].startsWith('问') ? { actor: null } : { self: true };
-  const n = object?.[1];
-  const sentences = object?.[2] === '句' && n && (Number(n) || '〇一二三四五六七八九十'.indexOf(n.replace('两', '二')));
-  return { actor: Number.parseInt(subject, 10) || null, sentences };
+  return { actor: Number.parseInt(subject, 10) || null, sentences: sentenceCount(object) };
 }
 
 function quotedSource(text, part, next, speaker) {
@@ -1073,6 +1076,54 @@ function reviewContexts(parts, speaker) {
   }
 }
 
+// 只有核对完旧的归属、回指和撤销后，才给连续报验附加引用限制。这里不修改
+// personal、mode 或撤销宾语，不能让跟读提示妨碍本人收回旧查杀。
+function restrictReportUse(parts, speaker, day) {
+  let remaining = 0;
+  let linked = false;
+  for (const [i, part] of parts.entries()) {
+    const c = part.review;
+    const text = part.text;
+    if (part.scope.parent || ownTopic.test(clauseBody(text)) || here.test(text)) {
+      remaining = 0;
+      linked = false;
+      continue;
+    }
+    // 明确句数约束正文，问句和非报验句也占一句。引号和明确切回本人优先。
+    if (!remaining && c?.kind === 'unknown' && !part.question && !denial.test(text) &&
+        !/别|勿|停止|禁止|无需/u.test(text)) {
+      const object = utterance.exec(text);
+      const verb = object ? text.slice(0, object.index) : text;
+      if (requestVerb.test(verb) && !(part.end && object && retrospective.test(object[0])) ||
+          part.framed && object && relay.test(verb)) {
+        remaining = sentenceCount(object) || 0;
+        linked = !remaining;
+        continue;
+      }
+    }
+    const checkable = c?.personal && c.mode === 'direct';
+    if (remaining > 0) {
+      if (checkable && (check(c.kind) || c.kind === 'claim')) c.unendorsed = true;
+      if (part.end) remaining--;
+      continue;
+    }
+    // 未说句数时，条件身份和带来源的身份只延伸到相邻查验。未完的插入语、
+    // 称呼和单独夜次不切断联系。独立句、撤回和另一个人的报验均结束该范围。
+    if (!c || part.question) linked = false;
+    else if (c.kind === 'claim') {
+      linked = c.role === 'SEER' && (linked || c.unendorsed || c.mode === 'conditional' || part.framed);
+    } else if (linked && check(c.kind) && c.actor === speaker && c.mode !== 'reported' && c.mode !== 'denied') {
+      // 独立重申无须在动词后断句。明确跟读句数未耗完时仍按上面的范围处理。
+      const previous = parts[i - 1];
+      if (checkable && previous?.end && previous.scope === part.scope && reaffirm.test(text)) linked = false;
+      else if (checkable) c.unendorsed = true;
+    } else if (linked) {
+      linked = c.kind === 'unknown' && !part.end && !c.mention && !c.comment &&
+        (address.test(text) || !!precedingNight(text, day) || !c.target && !text.includes('我'));
+    }
+  }
+}
+
 // 新自述沿用原有引述与条件范围。相邻的引语标题或试读说明也可能独立成句。
 // 同句未解的前件和后件可能修饰自述，只接受已知称呼、当局时间和可独立解析的动作。
 function assertedCard(part, before, next, speaker, read) {
@@ -1378,7 +1429,10 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff, after
     if (amend) part.amend = statement;
     statements.push(statement);
   }
-  if (inspect) reviewContexts(parts, speaker);
+  if (inspect) {
+    reviewContexts(parts, speaker);
+    restrictReportUse(parts, speaker, day);
+  }
   return statements;
 }
 

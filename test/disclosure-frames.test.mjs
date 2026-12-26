@@ -1,0 +1,143 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { seatsFor, standardEight, standardTwelve } from '../core/board.mjs';
+import { citationTable } from '../core/citations.mjs';
+import { createDecider, decide, versions, twelveVersions } from '../core/engine.mjs';
+import { readTable } from '../core/evidence.mjs';
+
+// 故意给每处命中高分，检验模型不能替跟读和假设补上公开许可。
+const classify = ({ text }) => [...text.matchAll(/([1-9]\d*)号(查杀|金水)/gu)].map(m => ({
+  kind: m[2] === '查杀' ? 'wolf' : 'good', target: +m[1], score: .99, anchor: [m.index, m.index + m[1].length],
+}));
+
+for (const [counts, role, selfSeat, version] of [
+  [standardEight, 'WITCH', 8, versions], [standardTwelve, 'GUARD', 11, twelveVersions],
+]) {
+  const view = text => ({
+    counts, role, selfSeat, alive: seatsFor(counts), phase: 'day', day: 3, round: 1, sheriffSeat: null,
+    events: [{ type: 'speech', day: 3, round: 1, seat: 3, text }],
+    options: [{ actionType: 'DAY_SPEAK', targets: [] }], limits: { speech: 300 },
+    privateInfo: role === 'WITCH' ? { potions: [{ day: 1, seat: 5, kind: 'save' }] } : { guards: [{ day: 1, seat: 5 }] },
+  });
+  const model = createDecider({ ...version, classify, semanticVersion: 'synthetic-framing' });
+  const hit = '第1夜我验' + selfSeat + '号查杀。';
+  const claim = '我是预言家。';
+  const cancel = '我撤销对' + selfSeat + '号的查杀。';
+  const read = text => citationTable(readTable(view(text)));
+  function disclosure(text, expected) {
+    for (const run of [decide, model]) {
+      const { action, audit } = run(view(text));
+      assert.equal(audit.plan.identity, expected ? role : undefined, text);
+      if (expected) assert.match(action.speech, /解药救了5号|守护了5号/u, text);
+      else {
+        assert.equal(audit.plan.potions, undefined, text);
+        assert.equal(audit.plan.guards, undefined, text);
+        assert.doesNotMatch(action.speech, /报我查杀|守卫|女巫|守护|解药|用药记录/u, text);
+      }
+    }
+  }
+
+  for (const lead of ['请跟我念：', '如果2号不改票，']) {
+    test(role + ' 不因“' + lead + '”中的连续报验公开身份和技能', () => {
+      const text = lead + claim + hit + '这几位本轮都还没开口。';
+      disclosure(text, false);
+      const table = readTable(view(text));
+      const copy = structuredClone(table);
+      assert.deepEqual(citationTable(table).signals, []);
+      assert.deepEqual(table, copy);
+      assert.ok(table.signals.some(s => s.kind === 'checkWolf' && s.target === selfSeat));
+      for (const line of ['我拿的是预言家。', claim + '第二夜我验4号金水。', claim + '各位，',
+        '我是预言家，第二夜我验4号金水。', claim + '第二夜，我验4号金水。']) {
+        const example = lead + line + hit;
+        assert.deepEqual(read(example).signals, [], example);
+        disclosure(example, false);
+      }
+    });
+
+    test(role + ' 保留本人重报、改票和撤回，未获准的重复不能恢复已撤查杀', () => {
+      const example = lead + claim + hit;
+      for (const text of [example + '说回我本人，' + hit, lead + claim + '本局' + hit,
+        lead + claim + '说回本局，我正式重申' + hit, example + '我投6号。' + hit]) disclosure(text, true);
+      assert.deepEqual(read(example + '我投6号。').announced, { 3: 6 });
+      disclosure(hit + cancel + example, false);
+      disclosure(example + '说回我本人，' + hit + cancel, false);
+      disclosure(hit + lead + claim + '第二夜我验4号金水。我撤回首夜的查验。', false);
+    });
+  }
+
+  test(role + ' 否定跟读和回指不会让本人的明确撤销失效', () => {
+    for (const phrase of ['请别跟读这两句。', '请别重复这句话。', '请勿跟读这句话。', '请停止复读那句话。',
+      '请跟读上一句话。', '请勿复读这句话。', '请跟读刚才那句话。']) {
+      const line = hit + phrase + cancel;
+      disclosure(line, false);
+      assert.deepEqual(read(line).signals, [], line);
+      disclosure(phrase + claim + hit, true);
+    }
+  });
+
+  test(role + ' 回指上一句没有给随后的独立查验指定来源', () => {
+    for (const intro of ['请重复上一句话。', '请勿重复我刚才的话。', '请跟读那句话。']) {
+      disclosure(intro + claim + hit, true);
+    }
+  });
+
+  test(role + ' 明示两句时疑问和非身份句也算一句，超出部分另行判断', () => {
+    const request = '请你跟读两句：';
+    for (const sentence of ['第二夜我验6号金水。', '我是预言家？', '我投5号。', '你为什么改票？']) {
+      disclosure(request + sentence + hit, false);
+      disclosure(request + sentence + '我投4号。' + hit, true);
+      disclosure(request + sentence + '说回我本人，' + hit, true);
+    }
+  });
+
+  test(role + ' 明确重申可省略逗号，仍尊重已指定的跟读句数', () => {
+    for (const verb of ['我本人现在正式确认', '我正式重申', '我正式追认']) {
+      for (const pause of ['', '，']) {
+        const report = verb + pause + '首夜验' + selfSeat + '号查杀。';
+        for (const lead of ['请跟我念：', '如果2号不改票，']) disclosure(lead + claim + report, true);
+        disclosure('请跟我念两句：' + claim + report, false);
+      }
+    }
+  });
+
+  test(role + ' 未出现查验用语也要检查身份自述的跟读范围', () => {
+    const claims = text => read(text).statements.filter(s => s.kind === 'claim');
+    assert.equal(claims('请跟读两句：我投3号。我是女巫。').length, 0);
+    assert.equal(claims('请跟读一句：我投3号。我是女巫。').length, 1);
+  });
+
+  test(role + ' 称呼和附加语不解除指令或条件，明确重开本人话题则结束', () => {
+    for (const intro of ['请跟我念：', '如果2号不改票，']) {
+      for (const body of ['首先，' + claim, claim + '首先，', '各位，先听完，' + claim, claim + '第二夜我验4号金水。然后，']) {
+        disclosure(intro + body + hit, false);
+        disclosure(intro + body + '说回我本人，' + hit, true);
+      }
+      disclosure(intro + claim + '我正式重申，' + hit, true);
+    }
+  });
+
+  test(role + ' 限定句数只覆盖指定的正文，连续引述内的多夜查验共用来源', () => {
+    for (const intro of ['请跟我念两句：', '请跟我念这段话：', '麻烦你跟读以下两句：']) {
+      disclosure(intro + claim + hit, false);
+    }
+    for (const intro of ['请跟我念一句：' + claim, '请跟我念两句：' + claim + '第二夜我验4号金水。',
+      '请你复述两句：' + claim + '第二夜我验4号金水。',
+      '6号说了两句：我投2号。' + claim, '6号说了两句：' + claim + '第二夜我验4号金水。']) {
+      disclosure(intro + hit, true);
+    }
+    for (const intro of ['请跟我念：', '6号说：', '我举个例：', '请你复述：']) {
+      disclosure(intro + claim + '第二夜我验4号金水。' + hit, false);
+    }
+  });
+
+  test(role + ' 明确结束的转述和无关条件不限制本人另起的查杀', () => {
+    for (const intro of ['6号说他是预言家。', '6号说：“我是预言家。”', '请跟我念：“我是预言家。”',
+      '如果2号不改票，我投6号。', '如果2号不改票，我是预言家？', '请不要跟读。',
+      '请别跟读，我是预言家。', '你先别重复，我是预言家。', '我对6号说：我是预言家。']) {
+      disclosure(intro + hit, true);
+    }
+    for (const cue of ['请你跟着我重复一遍：', '照着念，', '麻烦跟读：', '2号不改票的话，', '假如']) {
+      disclosure(cue + claim + hit, false);
+    }
+  });
+}
