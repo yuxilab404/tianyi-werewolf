@@ -56,7 +56,8 @@ def write_wrapper(wrapper, command, models):
 
 
 def prepare(root, deps, game, models, bundle=None):
-    require(platform.system() == 'Linux' and platform.machine() == 'x86_64', 'Linux x86_64 required')
+    require((platform.system(), platform.machine()) in {('Linux', 'x86_64'), ('Darwin', 'arm64')},
+            'Linux x86_64 or Darwin arm64 required')
     import resource
 
     build_env = {k: v for k, v in os.environ.items() if not k.startswith('TIANYI_')}
@@ -104,11 +105,16 @@ def prepare(root, deps, game, models, bundle=None):
                TIANYI_STATE_DIR=str(root / 'state'), TIANYI_AGENT_ID=AGENT_ID, LANG='C.UTF-8')
     # Disable core dumps for the two intentional SIGSYS controls.
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    guard = [sys.executable, str(guard_file)]
-    for family in ['AF_INET', 'AF_INET6']:
-        result = subprocess.run([*guard, sys.executable, '-c',
-                                 f'import socket; socket.socket(socket.{family})'], cwd=root, env=env, timeout=10)
-        require(result.returncode == -signal.SIGSYS, 'socket kill control failed')
+    if platform.system() == 'Darwin':
+        from darwin_guard import GUARD, verify
+        verify()
+        guard = GUARD
+    else:
+        guard = [sys.executable, str(guard_file)]
+        for family in ['AF_INET', 'AF_INET6']:
+            result = subprocess.run([*guard, sys.executable, '-c',
+                                     f'import socket; socket.socket(socket.{family})'], cwd=root, env=env, timeout=10)
+            require(result.returncode == -signal.SIGSYS, 'socket kill control failed')
     write_wrapper(root / 'dsh', [*guard, str(deps / '.bin/dsh')], models)
     return env
 
@@ -237,7 +243,8 @@ async def run(root, deps, env, cycles, burst, game=None, pairs=False):
                           ownerUserId='987', runtime='deepseek', token='synthetic',
                           gatewayUrl=f'ws://127.0.0.1:{port}', workDir=str(root / 'work'))))
         config.chmod(0o600)
-        cli = deps / '@clawtopia/clawtopia-connector/bin/binaries/linux-amd64/clawtopia'
+        arch = 'darwin-arm64' if platform.system() == 'Darwin' else 'linux-amd64'
+        cli = deps / '@clawtopia/clawtopia-connector/bin/binaries' / arch / 'clawtopia'
         with (root / 'connector.log').open('w') as log:
             if game is not None:
                 sample_system(game.system_samples)
