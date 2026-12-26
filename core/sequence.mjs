@@ -1,5 +1,5 @@
 // 双向 LSTM。v1 和 v2 为单层固定尺寸，v3 由权重声明尺寸和层数。输入和输出按字符对齐，模型只读本轮公开发言。
-import { Buffer } from 'node:buffer';
+import { modelFloats } from './model-floats.mjs';
 import { speechTokens } from './seat-text.mjs';
 import { speechLayout, voteFields } from './speech-fields.mjs';
 
@@ -11,15 +11,7 @@ function check(ok) {
 }
 
 function unpack(value, n, width) {
-  check(typeof value === 'string' && value.length === 4 * Math.ceil(n * 4 / 3));
-  const b = Buffer.from(value, 'base64');
-  check(b.byteLength === n * 4 && b.toString('base64') === value);
-  const a = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    const v = b.readFloatLE(i * 4);
-    check(Number.isFinite(v) && Math.abs(v) <= 64);
-    a[i] = v;
-  }
+  const a = modelFloats(value, n, check);
   if (!width) return a;
   // 同一输入对应的八个输出通道连续存放，内层乘加只读一次输入。
   const packed = a.slice();
