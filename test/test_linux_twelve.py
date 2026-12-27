@@ -230,6 +230,49 @@ class SemanticProbe(unittest.TestCase):
             self.assertNotIn('loaded_table', summary)
             self.assertNotIn('table_turns', summary)
 
+    def test_statement_requires_matching_speech_and_local_runtime(self):
+        config = json.loads(self.node(FIXTURES).stdout)
+        for flags in [(), ('--semantic', '--pairs'), ('--twelve-semantic',),
+                      ('--twelve', '--semantic'), ('--twelve', '--twelve-table')]:
+            with self.subTest(flags=flags), self.assertRaises(SystemExit), patch('sys.stderr', io.StringIO()):
+                self.select(config, '--statement', *flags)
+        for board, flags in [('EIGHT', ['--semantic']), ('TWELVE', ['--twelve', '--twelve-semantic'])]:
+            statement = {f'TIANYI_{board}_STATEMENT_FILE': str(self.root / 'statement.json'),
+                         f'TIANYI_{board}_STATEMENT_SHA256': 'a' * 64, 'TIANYI_ONNX_ROOT': str(self.root)}
+            base = self.select(config, *flags)
+            self.assertEqual(self.select(config | statement, *flags), base)
+            self.assertEqual(self.select(config | statement, *flags, '--statement'), base | statement)
+            for key in statement:
+                for value in ('', 'malformed'):
+                    with self.subTest(key=key, value=value), self.assertRaises(ProbeError):
+                        self.select(config | statement | {key: value}, *flags, '--statement')
+
+    def test_statement_digest_and_activation_are_bound_to_selected_board(self):
+        config = json.loads(self.node(FIXTURES).stdout)
+        synthetic = self.node("""
+import { evidenceFixture, statementFixture } from './test/evidence-fixtures.mjs';
+const dir = process.env.HOME;
+console.log(JSON.stringify({ ...evidenceFixture(dir, [8, 12]), ...statementFixture(dir, [8, 12]) }));
+""")
+        self.assertEqual(synthetic.returncode, 0, synthetic.stderr)
+        config.update(json.loads(synthetic.stdout))
+        eight = self.select(config, '--semantic', '--statement', '--evidence', '--eight-table')
+        twelve = self.select(config, '--twelve', '--twelve-semantic', '--statement', '--evidence',
+                             '--twelve-table', '--coordinate', '--twelve-semantic-scope', 'skills-v1')
+        self.assertEqual(eight.keys() & twelve.keys(), {'TIANYI_EVIDENCE_DIR', 'TIANYI_ONNX_ROOT'})
+        for probe, env in self.matches(eight | twelve):
+            summary = semantic_summary(probe, env)
+            self.assertTrue(summary['loaded_statement'])
+            self.assertEqual(summary['statement_active_turns'], 4 if probe.twelve else summary['audited_turns'])
+            self.assertEqual(summary['evidence_turns'], summary['table_turns'])
+            self.assertGreater(summary['table_turns'], 0)
+            key = 'TIANYI_TWELVE_STATEMENT_SHA256' if probe.twelve else 'TIANYI_EIGHT_STATEMENT_SHA256'
+            self.assertNotIn(env[key], json.dumps(summary))
+            with self.assertRaisesRegex(ProbeError, 'semantic model'):
+                semantic_summary(probe, env | {key: '0' * 64})
+            with self.assertRaisesRegex(ProbeError, 'semantic model'):
+                semantic_summary(probe, {k: v for k, v in env.items() if k != key})
+
     def test_same_process_pins_each_game_and_rejects_cross_board_hashes(self):
         config = json.loads(self.node(FIXTURES).stdout)
         both = self.select(config, '--semantic', '--pairs', '--twelve-semantic', '--twelve-table')

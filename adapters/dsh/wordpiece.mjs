@@ -2,7 +2,7 @@
 const special = /(\[(?:PAD|UNK|CLS|SEP|MASK)\])/gu;
 const separate = /[\p{P}!-/:-@[-\x60{-~\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u{20000}-\u{2a6df}\u{2a700}-\u{2b73f}\u{2b740}-\u{2b81f}\u{2b920}-\u{2ceaf}\u{2f800}-\u{2fa1f}]/gu;
 
-export function wordPiece(vocabulary, limit) {
+export function wordPieces(vocabulary, limit) {
   const tokens = vocabulary.replace(/\n$/, '').split('\n');
   const ids = new Map(tokens.map((word, id) => [word, id]));
   if (!['[CLS]', '[SEP]', '[UNK]', '[PAD]', '[MASK]'].every(s => ids.has(s)) ||
@@ -28,15 +28,23 @@ export function wordPiece(vocabulary, limit) {
     return found;
   }
 
+  return { ids, pieces, tokens };
+}
+
+export function basicWords(part) {
+  const plain = part.replace(/[\p{Cc}\p{Cf}\p{Co}\ufffd]/gu, '').normalize('NFD').replace(/\p{Mn}/gu, '');
+  return Array.from(plain, c => c.toLowerCase()).join('').replace(separate, ' $& ').split(/\s+/u);
+}
+
+export function wordPiece(vocabulary, limit) {
+  const { ids, pieces } = wordPieces(vocabulary, limit);
   return text => {
     const inputs = [ids.get('[CLS]')];
     const parts = text.replace(/\s+/gu, '').replace(/\d+/gu, 'N').split(special);
     for (const [i, part] of parts.entries()) {
       if (i % 2) inputs.push(ids.get(part));
       else {
-        const plain = part.replace(/[\p{Cc}\p{Cf}\p{Co}\ufffd]/gu, '').normalize('NFD').replace(/\p{Mn}/gu, '');
-        const words = Array.from(plain, c => c.toLowerCase()).join('').replace(separate, ' $& ').split(/\s+/u);
-        for (const word of words) {
+        for (const word of basicWords(part)) {
           if (word) inputs.push(...pieces(word));
           if (inputs.length >= limit - 1) break;
         }

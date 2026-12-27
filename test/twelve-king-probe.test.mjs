@@ -8,7 +8,7 @@ test('单副合成牌在三桌分别配对，保持同一开关，分开核对�
   assert.deepEqual(Object.keys(byPool), ['pressure', 'anchor', 'shift']);
   assert.equal(all.deals, 1);
   assert.equal(all.pairs, 3);
-  for (const key of ['A', 'R', 'E', 'P']) {
+  for (const key of ['A', 'R', 'E', 'P', 'C']) {
     assert.equal(all[key].gaps, 0);
     for (const field of ['wins', 'attempts', 'effective', 'swallowed', 'exiles', 'poisons']) {
       assert.equal(all[key][field], Object.values(byPool).reduce((sum, table) => sum + table[key][field], 0));
@@ -28,6 +28,8 @@ test('单副合成牌在三桌分别配对，保持同一开关，分开核对�
   assert.equal(all.R.immediate.trial.wolfPoisons, 2);
   assert.equal(all.P.campaignAttempts, 2);
   assert.equal(all.P.swallowed, 2);
+  assert.equal(all.C.campaignAttempts, 2);
+  assert.equal(all.C.swallowed, 2);
 });
 
 test('未决计最坏和最好界，平局不计狼胜。合并发牌和重复桌型不能冒充独立对子', () => {
@@ -44,6 +46,7 @@ test('未决计最坏和最好界，平局不计狼胜。合并发牌和重复�
   assert.deepEqual(R.netByDeal, [0, 0, -1, 1]);
   assert.deepEqual(R.boundsPP, [0, 50]);
   assert.throws(() => kingSummary([rows]));
+  assert.throws(() => kingSummary([[rows[0]], [{ ...rows[1], C: result('GOOD') }]]), /相同的策略组/);
   assert.throws(() => kingSummary([[rows[0]], [rows[0]]]));
   assert.throws(() => kingSummary([[rows[0], rows[0]]]));
 });

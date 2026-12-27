@@ -194,7 +194,7 @@ function inquiryFor(view, plan, evidence, round, focus) {
   }
 }
 
-export function appealFor(view, plan, evidence, sources = {}) {
+export function appealFor(view, plan, evidence, sources = {}, allowTie = false) {
   const window = windowFor(view, plan);
   if (!window || !evidence.ballots || !evidence.statements) return {};
   const { round, targets, voters } = window;
@@ -229,7 +229,7 @@ export function appealFor(view, plan, evidence, sources = {}) {
   const scenario = assumptions(view, plan, listeners, window, sources, missed);
   result.scenario = scenario;
   if (review) {
-    const defense = defenseAppeal(view, plan, evidence, window, scenario, listeners, sources);
+    const defense = defenseAppeal(view, plan, evidence, window, scenario, listeners, sources, allowTie);
     if (defense) {
       const { selection, ...pressure } = defense;
       const audience = selection.actors[0];

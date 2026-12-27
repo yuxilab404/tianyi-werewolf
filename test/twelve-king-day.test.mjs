@@ -3,7 +3,7 @@ import test from 'node:test';
 import { validateAction } from '../adapters/dsh/contract.mjs';
 import { parseTask } from '../adapters/dsh/task.mjs';
 import { twelveSeats } from '../core/board.mjs';
-import { decide } from '../core/engine.mjs';
+import { baselineDecide as decide, decide as runtime, createDecider, twelveVersions } from '../core/engine.mjs';
 import { deliver } from '../core/speech.mjs';
 import { runTwelveArena } from '../evaluation/twelve-arena.mjs';
 import { createDayKing } from '../evaluation/twelve-king-day.mjs';
@@ -225,4 +225,52 @@ test('白天仅有一条查验时，否认发过查杀后不能凭它带走报�
   assert.equal(run('').action.actionType, skill);
   assert.equal(run('我没给1号发过查杀。').action.actionType, hold);
   assert.equal(run('我第2夜没给1号发过查杀。').action.actionType, skill);
+});
+
+test('技能模型未确认本人报验时保留自爆目标，交付文本和批准计划都只说行动目的', () => {
+  const v = windowOf({ lines: { 9: '我是预言家。第1夜我验了1号，是狼人。' + vote } });
+  const run = (classify, input = v) => createDecider({ ...twelveVersions, semanticVersion: 'synthetic',
+    semanticScope: 'skills-v1', classify })(input);
+  const missed = run(() => []);
+  const agreed = run(({ text, seat }) => {
+    if (seat !== 9) return [];
+    const start = text.indexOf('1号');
+    return [{ kind: 'wolf', target: 1, score: 0.99, anchor: [start, start + 2] }];
+  });
+  for (const { action, audit } of [missed, agreed]) {
+    validateAction(v, action);
+    assert.equal(audit.semanticActive, true);
+    assert.equal(action.actionType, skill);
+    assert.deepEqual(action.actionData, { targetSeat: 9 });
+    assert.equal(audit.option.reports.length, 1);
+    assert.deepEqual(deliver(audit.plan, v.limits.speech), { text: action.speech, delivery: audit.delivery.speech });
+  }
+  assert.deepEqual(missed.audit.evidence.confirmed.signals.filter(s => s.kind === 'checkWolf'), []);
+  assert.doesNotMatch(missed.action.speech, /自称|预言家|查验|报验|查杀/);
+  assert.doesNotMatch(JSON.stringify(missed.audit.plan), /自称|预言家|查验|报验|查杀/);
+  assert.match(missed.action.speech, /自爆带走9号.*中断本轮放逐/);
+  assert.match(agreed.action.speech, /对方自称预言家并报过查验/);
+  const short = { ...v, limits: { speech: [...agreed.action.speech].length - 1 } };
+  assert.equal(run(() => [], short).action.actionType, hold);
+});
+
+test('运行默认在白天末段独立判断票压，复核技能窗口和上次自爆记录', () => {
+  for (const args of [{}, { merged: true, sheriff: 12, spoken: [1, 9, 10, 11] }]) {
+    const v = windowOf(args);
+    const { action, audit } = runtime(v);
+    validateAction(v, action);
+    assert.equal(action.actionType, skill);
+    assert.equal(audit.option.majority, true);
+    assert.equal(audit.change, null);
+    assert.deepEqual(action, play(v).action);
+    const old = decide(v);
+    assert.deepEqual(createDecider({ ...twelveVersions, research: false })(v).action, old.action);
+    const prior = [{ day: 2, round: 1, action }];
+    assert.deepEqual(runtime({ ...v, prior }).action, decide({ ...v, prior }).action);
+    const later = [{ ...prior[0], day: v.day, round: v.round + 1 }];
+    assert.deepEqual(runtime({ ...v, prior: later }).action, action);
+    const mismatch = structuredClone(v);
+    mismatch.options[1].actionDataSchema.properties.targetSeat.enum = [1];
+    assert.deepEqual(runtime(mismatch).action, old.action);
+  }
 });

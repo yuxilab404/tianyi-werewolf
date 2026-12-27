@@ -48,10 +48,15 @@ def model_environment(args):
         models['TIANYI_TWELVE_COORDINATION'] = 'shared-v1'
     if args.evidence:
         names.append('TWELVE_EVIDENCE' if args.twelve else 'EIGHT_EVIDENCE')
-        for key in ('TIANYI_EVIDENCE_DIR', 'TIANYI_ONNX_ROOT'):
-            value = os.environ.get(key)
-            require(value and Path(value).is_absolute(), 'missing local evidence directory')
-            models[key] = value
+        directory = os.environ.get('TIANYI_EVIDENCE_DIR')
+        require(directory and Path(directory).is_absolute(), 'missing local evidence directory')
+        models['TIANYI_EVIDENCE_DIR'] = directory
+    if args.statement:
+        names.append('TWELVE_STATEMENT' if args.twelve else 'EIGHT_STATEMENT')
+    if args.evidence or args.statement:
+        runtime = os.environ.get('TIANYI_ONNX_ROOT')
+        require(runtime and Path(runtime).is_absolute(), 'missing local ONNX directory')
+        models['TIANYI_ONNX_ROOT'] = runtime
     for name in names:
         file, digest = f'TIANYI_{name}_FILE', f'TIANYI_{name}_SHA256'
         path, sha = os.environ.get(file), os.environ.get(digest)
@@ -454,13 +459,16 @@ def semantic_summary(game, env):
     require(all(r['versions'].get('coordinationVersion') == coordination for r in records),
             'coordination version mismatch')
     version = records[0]['versions'].get('semanticVersion') if records else None
+    statement = env.get('TIANYI_TWELVE_STATEMENT_SHA256' if game.twelve else 'TIANYI_EIGHT_STATEMENT_SHA256')
+    suffix = '+statement-v2:' + statement if statement else ''
     if ('TIANYI_TWELVE_CNN_SHA256' if game.twelve else 'TIANYI_SEMANTIC_SHA256') not in env:
+        require(statement is None, 'statement model requires speech model')
         require(all('semanticVersion' not in r['versions'] for r in records), 'unexpected speech model')
     elif game.twelve:
         expected = 'twelve-split-v1:' + env['TIANYI_TWELVE_CNN_SHA256'] + ':' + env['TIANYI_TWELVE_SEQUENCE_SHA256']
-        require(version == expected, 'unexpected twelve-seat semantic model')
+        require(version == expected + suffix, 'unexpected twelve-seat semantic model')
     else:
-        require(version in {f"{kind}:{env['TIANYI_SEMANTIC_SHA256']}"
+        require(version in {f"{kind}:{env['TIANYI_SEMANTIC_SHA256']}" + suffix
                             for kind in ('seat-cnn-v1', 'seat-ensemble-v1', 'seat-ensemble-v2', 'seat-ensemble-v3')},
                 'unexpected semantic model')
     require(len(records) == game.accepted and all(
@@ -480,6 +488,9 @@ def semantic_summary(game, env):
                 estimates=estimates, rule_supplements=supplements)
     if scope:
         info.update(semantic_scope=scope, semantic_active_turns=active)
+    if statement:
+        # 这里只数选中整段语义的窗口。无可见发言或缓存命中时不会启动子进程。
+        info.update(loaded_statement=True, statement_active_turns=active)
     if not game.twelve and 'TIANYI_PAIR_SHA256' in env:
         expected = 'pair-logit-v2:' + env['TIANYI_PAIR_SHA256']
         require(all(r['versions'].get('pairVersion') == expected for r in records), 'pair version mismatch')
@@ -530,6 +541,7 @@ def parse_args(argv=None):
     parser.add_argument('--twelve-table', action='store_true', help='load the twelve-seat table vote model')
     parser.add_argument('--coordinate', action='store_true', help='enable twelve-seat wolf coordination')
     parser.add_argument('--evidence', action='store_true', help='check the selected board’s speech evidence model')
+    parser.add_argument('--statement', action='store_true', help='check the selected board’s statement model')
     parser.add_argument('--pairs', action='store_true', help='load eight-seat pair weights and check eight-seat votes')
     args = parser.parse_args(argv)
     if args.twelve and not args.game:
@@ -544,6 +556,10 @@ def parse_args(argv=None):
         parser.error('--pairs and --eight-table are mutually exclusive')
     if args.evidence and args.pairs and not args.twelve:
         parser.error('eight-seat evidence and pair weights are mutually exclusive')
+    if args.statement and not (args.twelve_semantic if args.twelve else args.semantic):
+        parser.error('--statement requires the selected board’s speech model')
+    if args.statement and args.pairs and not args.twelve:
+        parser.error('eight-seat statement and pair weights are mutually exclusive')
     if args.semantic or args.twelve_semantic or args.eight_table or args.twelve_table or args.evidence:
         if not args.game:
             parser.error('local models require --game')

@@ -3,7 +3,8 @@ import test from 'node:test';
 import { validateAction } from '../adapters/dsh/contract.mjs';
 import { parseTask } from '../adapters/dsh/task.mjs';
 import { twelveSeats } from '../core/board.mjs';
-import { decide } from '../core/engine.mjs';
+import { baselineDecide as decide, decide as runtime, createDecider, twelveVersions } from '../core/engine.mjs';
+import { wrapKing } from '../core/twelve-king-election.mjs';
 import { deliver } from '../core/speech.mjs';
 import { createElectionKing } from '../evaluation/twelve-king-election.mjs';
 import { opening, turn } from './twelve-task-fixtures.mjs';
@@ -228,4 +229,25 @@ test('要求跟读和开头的示例不能借连续预言家自报和金水触�
       assert.equal(run(lead + '说回我本人，' + report), skill, lead);
     }
   }
+});
+
+test('运行默认在警选末窗允许同伴被查杀。回退保留旧选择，私有技能理由不得暴露同伴', () => {
+  const accusation = '我是预言家。第1夜我验了7号，是查杀。';
+  const v = windowOf({ rows: [[10, accusation], [11, blank]] });
+  const before = decide(v);
+  const current = checked(v, runtime);
+  assert.equal(before.action.actionType, hold);
+  assert.equal(current.action.actionType, skill);
+  assert.equal(current.audit.election.allyAccused, true);
+  assert.equal(current.audit.strategyVersion, twelveVersions.strategyVersion);
+  assert.equal(current.audit.algorithmVersion, twelveVersions.algorithmVersion);
+  assert.deepEqual(current.action, probe(v).action);
+  assert.deepEqual(createDecider({ ...twelveVersions, research: false })(v).action, before.action);
+  assert.equal(wrapKing(decide, 'off'), decide);
+  assert.throws(() => wrapKing(decide, 'unexpected'));
+  const hidden = { ...v, roles: { 10: 'HUNTER' }, winner: 'GOOD',
+    events: [...v.events, { type: 'death', day: 1, seat: 10, cause: 'night' }] };
+  assert.deepEqual(runtime(hidden), current);
+  assert.equal(runtime(windowOf({ rows: [[10, accusation]] })).action.actionType, hold);
+  assert.equal(runtime(windowOf({ withdraw: [10] })).action.actionType, hold);
 });

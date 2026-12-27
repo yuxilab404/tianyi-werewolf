@@ -3,6 +3,7 @@ import { confirmedSpeaking } from './speaking.mjs';
 import { boardSize, isSeatKey, isTwelve, isWolf } from './board.mjs';
 import { isTwelveAction, twelveData } from './twelve-actions.mjs';
 import { readTable } from './evidence.mjs';
+import { citationTable } from './citations.mjs';
 import { permitsForecast } from './language.mjs';
 import { forecastVotes } from './forecast.mjs';
 import { estimateVoteTable, voteChanges } from './table-vote.mjs';
@@ -10,7 +11,9 @@ import { speechEvidence } from './speech-evidence.mjs';
 import { villagerCalibration } from './twelve-likelihood.mjs';
 import { infer, weight } from './worlds.mjs';
 import { evaluateCandidates, rankCandidates, scoreAction, strategy, twelveStrategyVersion } from './candidates.mjs';
-import { reviewPlan, planSpeech } from './plans.mjs';
+import { reviewPlan, planSpeech, nextPlanSpeech } from './plans.mjs';
+import { wrapKing } from './twelve-king-election.mjs';
+import { wolfMajority, avoidSecondNightGuard } from './wolf-majority.mjs';
 import { deliver } from './speech.mjs';
 import { ballotImpact } from './ballot-impact.mjs';
 import { claimImpact } from './claim-impact.mjs';
@@ -24,13 +27,14 @@ const semanticScopes = new Map([
 ]);
 export const isSemanticScope = scope => semanticScopes.has(scope);
 
-export const versions = Object.freeze({ algorithmVersion: 'local-rules-33', strategyVersion: strategy.version });
+export const versions = Object.freeze({ algorithmVersion: 'local-rules-34', strategyVersion: strategy.version });
 export const twelveVersions = Object.freeze({ ...versions, strategyVersion: twelveStrategyVersion });
 
 // 替换函数仅用于受控的本地对照。任务解析、合法性、可见性和提交仍由同一条路径负责。
 export function createDecider({ algorithmVersion, strategyVersion, semanticVersion, semanticScope, classify, tableVersion, tableModel,
   evidenceVersion, scoreSpeeches, claimVersion, coordinationVersion, predict = forecastVotes, weigh = weight,
-  value = scoreAction, rank = rankCandidates, plan = planSpeech }) {
+  value = scoreAction, rank = rankCandidates, research = true, plan = research ? nextPlanSpeech : planSpeech }) {
+  if (typeof research !== 'boolean') throw new Error('策略配置无效');
   if (![algorithmVersion, strategyVersion].every(id => typeof id === 'string' && id.trim())) {
     throw new Error('需要算法和参数版本');
   }
@@ -60,13 +64,18 @@ export function createDecider({ algorithmVersion, strategyVersion, semanticVersi
   }
   const methods = { algorithmVersion, strategyVersion, semanticVersion, semanticScope, classify, tableVersion, tableModel, coordinationVersion,
     evidenceVersion, scoreSpeeches, claimVersion,
-    predict, weigh, value, rank, plan };
-  return view => evaluate(view, methods);
+    predict, weigh, value, rank, plan, research };
+  return wrapKing(view => evaluate(view, methods), research ? 'combined' : 'off');
 }
 
 const eight = createDecider(versions);
 const twelve = createDecider(twelveVersions);
 export const decide = view => isTwelve(view.counts) ? twelve(view) : eight(view);
+
+// 旧研究工厂保留原规则对照，线上回退使用配套发行及权重。
+const priorEight = createDecider({ ...versions, algorithmVersion: 'local-rules-33', research: false });
+const priorTwelve = createDecider({ ...twelveVersions, algorithmVersion: 'local-rules-33', research: false });
+export const baselineDecide = view => isTwelve(view.counts) ? priorTwelve(view) : priorEight(view);
 
 // 只传当前窗口需要的字段。原始任务、平台标识和赛后标签均留在核心以外。
 function visibleView(input, events) {
@@ -184,11 +193,16 @@ export function readWindow(input, classify) {
   return { table, view: visibleView(input, table.events) };
 }
 
-function evaluate(input, methods) {
-  const scope = semanticScopes.get(methods.semanticScope);
+export function semanticActive(input, semanticScope) {
+  const scope = semanticScopes.get(semanticScope);
   if (scope && !isTwelve(input.counts)) throw new Error('语义作用域只适用于十二人');
   // 整个合法菜单都须在范围内。发言可附带王爆，不能单凭其中一项启动模型。
-  const active = !scope || (input.options.length > 0 && input.options.every(o => scope.has(o.actionType)));
+  return !scope || (input.options.length > 0 && input.options.every(o => scope.has(o.actionType)));
+}
+
+function evaluate(input, methods) {
+  const scope = semanticScopes.get(methods.semanticScope);
+  const active = semanticActive(input, methods.semanticScope);
   const classify = active ? methods.classify : undefined;
   const { table, view } = readWindow(input, classify);
   const { options, selfSeat, alive, privateInfo: { checks } } = view;
@@ -215,12 +229,17 @@ function evaluate(input, methods) {
   const tableVote = voting && !phaseConflict && methods.tableModel ? estimateVoteTable(view, methods.tableModel) : undefined;
   const changes = tableVote && voteChanges(tableVote, selfSeat, votePredictions);
   const candidates = evaluateCandidates(view, votePredictions, estimates, ballotTargets, methods.value, changes);
-  const alternatives = ordered(candidates, view, methods.rank);
+  const standardScores = methods.rank === rankCandidates && methods.value === scoreAction;
+  const coordinated = methods.research && standardScores && !phaseConflict;
+  const ranked = ordered(candidates, view, methods.rank);
+  const majority = coordinated && voting && wolfMajority(ranked, view);
+  const avoidance = coordinated && view.coordinateStrike && view.day === 2 &&
+    avoidSecondNightGuard(ranked, view, citationTable(table.confirmed ?? table, view.counts));
+  const alternatives = majority?.alternatives ?? avoidance?.alternatives ?? ranked;
   const selected = alternatives[0];
   const { actionType, target } = selected;
   const change = daytime.has(actionType) ? reviewPlan(view, target, ballotTargets, estimates) : null;
-  const customPlan = methods.plan !== planSpeech;
-  const standardScores = methods.rank === rankCandidates && methods.value === scoreAction;
+  const customPlan = methods.plan !== planSpeech && methods.plan !== nextPlanSpeech;
   const snapshot = value => customPlan ? structuredClone(value) : value;
   const queries = {
     ballotImpact: actionType === 'DAY_SPEAK' && !phaseConflict && standardScores && methods.weigh === weight
@@ -249,7 +268,7 @@ function evaluate(input, methods) {
     supports: (eventIndex, kind, target) => !classify || table.statements.some(s =>
       s.eventIndex === eventIndex && s.actor === s.speaker && s.kind === kind && s.target === target &&
       s.estimate && !s.estimate.withheld && !s.estimate.conflict && !s.estimate.conditional && s.mode === 'uncertain'),
-    tied: () => methods.rank === rankCandidates && alternatives[1]?.score === selected.score,
+    tied: () => !majority && methods.rank === rankCandidates && alternatives[1]?.score === selected.score,
   };
   // 推测可参与加权和预测。公开举证只用规则与模型都认可的说法，不能仅据模型命中指称某人跳身份或改票。
   const publicTable = table.confirmed ?? table;
@@ -298,7 +317,9 @@ function evaluate(input, methods) {
         announced: confirmed.announced, tentative: confirmed.tentative } }) },
     alternatives, selected: { actionType, target, ...(isTwelve(view.counts) && { actionData: { ...actionData } }) },
     plan, delivery, change,
-    ...(voting && { ballotMethod: standardScores ? 'scoreVote' : 'custom' }),
+    ...(majority && { wolfMajority: majority.reason }),
+    ...(avoidance && { strikeAvoidance: avoidance.reason }),
+    ...(voting && { ballotMethod: majority ? 'wolfMajority' : standardScores ? 'scoreVote' : 'custom' }),
     wolfProbabilities: Object.fromEntries(Object.entries(estimates).map(([s, v]) => [s, v.wolf])),
     roleCertainty: Object.fromEntries(Object.entries(estimates).map(([s, v]) => [s, v.certain])),
   };

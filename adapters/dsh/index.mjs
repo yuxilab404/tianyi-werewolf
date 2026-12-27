@@ -1,5 +1,6 @@
 import { LlmAdapter } from '@deepseek-ai/dsh-llm';
 import { loadPlayer } from './local-model.mjs';
+import { checkLoadout } from './loadout.mjs';
 import { previousUserText } from './input.mjs';
 import { probeReply } from './probe.mjs';
 import { currentInput, isReadyProbe, playTaskForStream } from './player.mjs';
@@ -8,7 +9,7 @@ export const name = 'tianyi';
 export const inject = ['llm'];
 
 class LocalPlayer extends LlmAdapter {
-  #player = loadPlayer(process.env);
+  #player = checkLoadout(loadPlayer(process.env), process.env.TIANYI_LOADOUT_SHA256);
 
   providerInfo(id) { return { id, name: 'TianYi' }; }
 

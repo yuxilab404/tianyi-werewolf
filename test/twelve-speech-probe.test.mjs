@@ -88,9 +88,9 @@ test('同文按审批键取回听众，无主听众不继承旧人选', () => {
       },
     });
     assert.equal(row.window.choices.original, row.window.choices.myExtra);
-    assert.equal(row.window.listener, 10);
+    assert.equal(row.window.listener, 2);
     assert.equal(row.selectedKey, 'myExtra');
-    assert.deepEqual(row.audiences, { original: 10, policy: actor });
+    assert.deepEqual(row.audiences, { original: 2, policy: actor });
     const score = scoreTwelveSpeech(row, 'original', 'policy');
     assert.equal(score.listener, actor);
     assert.equal(score.voting, actor != null);
@@ -101,16 +101,16 @@ test('同文按审批键取回听众，无主听众不继承旧人选', () => {
 test('单句争票保留同一票向、获准依据、整句边界和等码点阴性对照', () => {
   const row = compareTwelveSpeech(mixed);
   const { games, window: { choices, listener, target, eventIndex } } = row;
-  assert.equal(listener, 10);
+  assert.equal(listener, 2);
   assert.equal(target, 8);
   assert.equal(choices.pass, '过。');
   assert.match(choices.generic, /我倾向投8号/);
   assert(!choices.generic.includes('【判断依据】'));
   assert(choices.basis.startsWith(choices.generic));
   assert(choices.directed.startsWith(choices.basis));
-  assert.match(choices.directed, /【争票】10号，.*考虑投8号/);
+  assert.match(choices.directed, /【争票】2号，请对照8号的表态和实投，若改票理由不充分，请考虑投8号/);
   assert.equal([...choices.control].length, [...choices.directed].length);
-  assert(!choices.control.includes('10号'));
+  assert(!choices.control.includes('2号'));
   for (const [key, game] of Object.entries(games)) {
     assert.equal(game.events[eventIndex].text, choices[key]);
     assert.deepEqual(game.events.slice(0, eventIndex), games.original.events.slice(0, eventIndex));
@@ -121,8 +121,12 @@ test('单句争票保留同一票向、获准依据、整句边界和等码点�
   assert.equal(scoreTwelveSpeech(row, 'original', 'generic').listener, null);
   assert.equal(scoreTwelveSpeech(row, 'original', 'basis').listener, null);
   assert(score.voting);
-  assert(!score.listenerChanged);
-  assert(!score.won && !score.lost);
+  assert(score.listenerChanged && score.toward);
+  assert(score.won && !score.lost);
+  // 保持相同的证据再加入对 2 号的请求，本例中听众已经同向，不能把翻胜单归因于点名。
+  const request = scoreTwelveSpeech(row, 'basis', 'directed');
+  assert(request.alreadyAligned && !request.listenerChanged);
+  assert(!request.laterBallotsChanged && !request.won && !request.lost);
 });
 
 // 手工计分夹具只验证计数器，不用来估计听众改票率。
