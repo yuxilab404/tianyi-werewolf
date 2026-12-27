@@ -1,6 +1,6 @@
 # 离线训练与评测
 
-`npm run ci` 只需要 Node。训练工具单独在本地 CPU 上运行，插件和复算命令都不加载 Python。先阅读 [ADR-0005](../docs/adr/0005-local-understanding.md)。
+`npm run ci` 使用 Node 和 Python 3 标准库。训练工具与插件分离。按各自脚本支持的设备选择 CPU、CUDA 或 Apple Silicon 的 MPS。插件的决策过程不加载 Python。先阅读 [ADR-0005](../docs/adr/0005-local-understanding.md)。
 
 ## 用合成样例复现
 
@@ -16,6 +16,8 @@ python3 -m venv .venv
 训练用 PyTorch 计算梯度，用 NumPy 导出小端浮点权重。CPU 包只在准备环境时下载，训练和验证本身离线运行。实测包元数据列出 PyTorch 及所含组件的 Apache-2.0、LLVM 例外、BSD、BSL-1.0、ISC、MIT、Zlib，以及 NumPy 及所含组件的 BSD、0BSD、MIT、Zlib、CC0-1.0。发行时按对应包中的许可文件处理。
 
 合成检查按八人和十二人各训练一次，核对组间时间、重复文本、缺少标注、最低正例数和各席分数。训练和运行共用 [席号分词](../core/seat-text.mjs)。测试权重保存在临时目录，退出时清理。
+
+[本人主张语料](../evaluation/act-language/README.md)另用 Python 标准库生成守卫自称和查杀两类正反样例。按语境族分组，审阅样例来自训练和验证集。若要用于逐段发言标注，须另核实席号、声明覆盖和各目标标注，再用未见整局验收。
 
 ## 准备训练和验证输入
 
@@ -163,6 +165,88 @@ sha256sum "$PRIVATE/pairs.json" "$PRIVATE/weights.json" "$PRIVATE/forecast.json"
 ```
 
 `train_pairs.py` 按狼对拟合带二次正则项的对数权重，训练先验计入本人为存活平民和双方仍能继续游戏的条件。`train_forecast.py` 按每名投票人的合法候选训练树模型，在校准集选树数、温度和明确首选的阈值。缺少发言、最高分并列或分数不足时只保留条件分布。模型文件留在仓库外的私有目录。按[评测说明](../evaluation/README.md)核对留出局，再跑[双狼权重回环](../adapters/dsh/README.md)。
+
+## 十二人整桌票向
+
+使用本页的 Node、NumPy 和 PyTorch 环境。仅离线训练需要 Python。脚本支持 CPU、MPS 与 CUDA，设备通过 `--device` 显式指定。以下示例用不同种子和时间段造三份数据，检查训练、导出、Node 预测和计票。
+
+```bash
+work=$(mktemp -d)
+py=.venv/bin/python
+"$py" -B training/synthetic_table.py --count 64 --seed 5292 --offset 500 --output "$work/validation.json"
+"$py" -B training/synthetic_table.py --count 64 --seed 5293 --offset 600 --output "$work/test.json"
+"$py" -B training/train_table_vote.py --synthetic 256 --synthetic-seed 5291 \
+  --validation "$work/validation.json" --epochs 3 --seeds 641 642 --output "$work/model.json"
+"$py" -B training/score_table_vote.py --earlier "$work/validation.json" \
+  --games "$work/test.json" --model "$work/model.json"
+"$py" -B training/check_table_vote.py --device cpu
+"$py" -B training/check_table_outcomes.py --device cpu
+```
+
+私有整局使用 JSON 数组。每局只含跨文件稳定的匿名整局键 `group`、含时区的开始时间 `at`、整数 `boardSize` 和按日递增的 `days`。可跳过没有普通首投的日子。每个投前窗口只含以下字段。
+
+- `day` 和 `alive` 记录当日和首投时仍在场的席号。
+- `speeches` 按普通发言顺序每人恰好一次，元素只含 `seat` 和 `text`。确认未发言用 `null`。不明顺位、警选、复投、遗言与私聊不能混入。
+- `actual` 按投票人席号给出实投目标，确认主动弃票用 `null`。`missed` 列出系统确认的未投席，与 `actual` 互斥。两边都缺的票视为未知。三种情况均不监督条件分布。
+
+按开始时间分割整局。将示例的合成参数换为 `--pretrain "$PRIVATE/eight.json" --train "$PRIVATE/twelve.json"`，用更晚的十二人局验证。每轮依次学习八人和十二人发言。有同批历史输入时，复核[票向实验](../docs/research/table-vote.md)用 14 轮和 `--seeds 641 642 643 644 645`，另保存训练输出摘要。评分时用同一 `--pretrain`，按顺序在 `--earlier` 列出十二人训练、验证文件。训练内部生成的合成数据要用独立种子，评分器只核验显式传入的文件。完整计票核对可在 CUDA 设备运行 `training/check_table_outcomes.py --device cuda --full`。
+
+## 八人最高票名单与数字消歧
+
+沿用上节的整桌输入。八人合成和训练命令均传 `--board-size 8`。用[最高票名单对照](../docs/research/leader-sets.md#离线复现)生成三份虚构整局和一份配套票向权重，分别比较逐席计票、共同目标与直接预测。每个窗口按完整名单评分，含平票和全体弃票。未知票使整窗退出名单评分。特征只读投前公开信息，跨日关系中的历史实票限于此前已公开的普通首投。
+
+```sh
+node --test training/test_numeral_shadow.mjs
+.venv/bin/python -B training/test_leader_sets.py
+.venv/bin/python -B training/check_ballot_availability.py
+.venv/bin/python -B training/test_pairwise_leaders.py
+.venv/bin/python -B training/test_compare_numerals.py
+```
+
+依次核对重编号、名单与标签隔离、未投与弃票、两席联动和[数字消歧](../docs/research/numeral-shadow.md)同窗重训。消歧只改离线发言副本。历史名单报告另用了私有样本、校正器与改投重加权，本节命令仅核对合成输入和评分部件。保留未见整局评估关键投法。
+
+## 发言识狼的合成训练和导出
+
+[合法狼队上的训练](../docs/adr/0040-team-training.md)只在离线阶段收集本席可行组合。[报民校准](../docs/adr/0041-villager-calibration.md)另随十二人清单配置。
+
+在上面的 Python 3.11 环境中使用 NumPy、PyTorch 和 Transformers。运行 [ONNX 导出检查](check_speech_export.py)还需从 PyPI 准备 [ONNX](https://pypi.org/project/onnx/)（Apache-2.0）和 [ONNX Runtime](https://pypi.org/project/onnxruntime/)（MIT）。前者检查图，后者量化权重并在 CPU 上复算。两者只用于离线转换和验证。导出阶段需为原图和量化图同时预留空间，大模型应指定私有的临时目录。
+
+在仓库根目录运行。以下用例只用合成数据和临时随机初始化的小模型。
+
+```bash
+.venv/bin/python -B -m unittest discover -s training -p 'test_team_data.py'
+.venv/bin/python -B training/check_team_loss.py --device cpu
+.venv/bin/python -B training/check_speech_export.py
+```
+
+第一项核对整局去重、时间隔离、本席视角和狼队候选。第二项核对梯度和三种训练目标。第三项训练随机初始化的编码器，核对导出、量化和验证集一致性。按[本机发言识狼](../adapters/dsh/README.md#本机发言识狼)配置独立的 Node 运行库并导出 `TIANYI_ONNX_ROOT` 后，再运行第三项。此时输出中的 Node 合成清单对照应有 3 次，未配置时为 0 次。整局标签、词元、权重和导出清单仅保存在私有目录。
+
+### 整局训练与本地清单
+
+[整局转换器](team_rows.mjs)的 `teamGame({ group, startedAt, views, roles }, tokenize, classify)` 接收跨文件稳定的匿名整局键、开局毫秒时间、各本席投前视图和按席号索引的结算角色。只把行动当时可见的前缀交给引擎，未知的查验留空。转换器先计算各视角的可行狼队与公开发言，再用结算表附加监督标签。用本地词表的 [wordPiece](../adapters/dsh/wordpiece.mjs) 分词，长度上限 256。传入的发言理解器与拟复测的版本一致。
+
+每份输入为非空 JSON 数组，可以用 gzip 压缩并以 `.gz` 结尾。跳过没有可评窗口的整局。按局去重，训练局全都早于验证局，另留更晚的对局作复测。先准备本地 BERT 编码器、配置和词表。以下例子假设已设置 `PRIVATE`、`ENCODER` 和 `DEVICE`，且输出位置尚不存在。
+
+```bash
+py=.venv/bin/python
+"$py" -B training/train_speech_evidence.py \
+  --train "$PRIVATE/train8.json.gz" "$PRIVATE/train12.json.gz" \
+  --validation "$PRIVATE/valid8.json.gz" "$PRIVATE/valid12.json.gz" \
+  --encoder "$ENCODER" --device "$DEVICE" --seed 4711 --epochs 3 \
+  --repeat-twelve 3 --select 12 --method bce --output "$PRIVATE/speech.pt"
+"$py" -B training/export_speech_evidence.py \
+  --encoder "$ENCODER" --checkpoint "$PRIVATE/speech.pt" \
+  --validation "$PRIVATE/valid8.json.gz" "$PRIVATE/valid12.json.gz" \
+  --output "$PRIVATE/portable" --version speech-v1
+```
+
+训练目标有逐段分类 `bce`、狼队后验 `team` 和同局排序 `pair`。每更换目标或种子都单独保存检查点。按板分批验证，在每个板型内汇总在场他席的 Brier 分数。训练时以单精度相除并保留七位小数，平局保留较早的尺度和轮次。这里按十二人验证选择轮次。先线性预热总步数的十分之一，向上取整，再线性衰减。只有一步时用完整学习率。
+
+导出时按原顺序传回验证样本。程序核对样本摘要、编码器配置和词表。量化后逐段重新打分，按板校准。查看 `validation.json` 和版本子目录。若增益未超过单精度舍入范围，保留零权重，不为该板写出 `evidence-8.json` 或 `evidence-12.json`。只使用本次实际写出、经独立样本检查的清单。实测时另记推理库、平台、分词一致性、耗时与资源峰值。详见[实验与回退](../docs/research/speech-evidence.md)。
+
+## 整段发言与多席报验
+
+[多席合成自检](../docs/research/statement-pooling.md)同时核对报守卫、报民与亲报验狼名单。限单席标注只对已知项计损失，未定位的阳性仍计漏判。脚本可选用已有本地编码器，默认仅用小型模型做等步数对照。该试验不导出插件权重。
 
 ## 十二人身份声明对照
 

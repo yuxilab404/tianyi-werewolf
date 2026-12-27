@@ -1,8 +1,10 @@
 // 同一段白天发言可能回顾竞选，再给出放逐票向。票种只约束投票相关的主张。
 const election = /警徽|警选|选警长?|(?:警长)?竞选(?:警长)?|警上|警下|上警|退选|警长(?:票|投票|选举|首投|复投|重投)/u;
 const exile = /放逐|公投|出局票|白天票|(?:白天|日间)(?:的)?(?:投票|我投)/u;
+const award = /(?:投|评选?|选)MVP|MVP(?:的?票|投票|评选)|^MVP$/iu;
 
 export function ballotTopic(text) {
+  if (award.test(text)) return 'unknown';
   if (election.test(text)) return exile.test(text) ? 'unknown' : 'sheriff';
   if (exile.test(text)) return 'exile';
 }
@@ -82,4 +84,36 @@ export function historyTopic(view, evidence, ref) {
     if (dayVotes.some(matches) !== elections.some(matches)) return dayVotes.some(matches) ? 'exile' : 'sheriff';
   }
   return 'unknown';
+}
+
+// 缺省轮次的旧版普通发言属于首投。警上与遗言不推进放逐轮次。
+// 实投和系统未投都关闭该席本轮窗口，只有前者能写入公开票线。
+export function exileWindow() {
+  let day, round, numbered;
+  const closed = new Set();
+  return {
+    closed,
+    advance(e) {
+      const ordinary = isExile(e) && !e.lastWord;
+      const ballot = ordinary && (e.type === 'vote' || e.type === 'missedVote');
+      const next = !ordinary ? null : e.type === 'exileRunoff' ? 2 :
+        ballot || e.type === 'speech' || e.type === 'missedSpeech' ? e.round ?? 1 : null;
+      const changed = day !== e.day || next != null && round != null && round !== next;
+      if (changed) {
+        closed.clear();
+        round = null;
+      }
+      if (day !== e.day) numbered = false;
+      numbered ||= next != null && (e.round != null || e.type === 'exileRunoff');
+      day = e.day;
+      round = next ?? round;
+      if (ballot) closed.add(e.seat);
+      return changed;
+    },
+    current(view) {
+      // 未标轮次的旧视图只提供本窗口发言；任一方明示轮次后再按首投、复投隔离。
+      const expected = view.round ?? (view.pk && numbered ? 2 : null);
+      return day === view.day && (expected == null || round == null || expected === round);
+    },
+  };
 }

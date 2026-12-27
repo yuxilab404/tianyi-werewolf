@@ -7,6 +7,24 @@ export function check(condition, code) {
   if (!condition) throw new Error(code);
 }
 
+// 仅在原文所属章节封装引文。合法引文内部的标题不参与章节切换。
+export function quoteSection(heading) {
+  if (/^## [四五]、本局私有信息$/.test(heading)) return 'private';
+  if (/^## [五六]、公开记录$/.test(heading)) return 'public';
+}
+
+// 私有区的普通说明须在行内配平引号。夜聊可以跨行，最外层引号必须在句末闭合。
+export function quoteDepth(line, depth = 0, message = false) {
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === '“') depth++;
+    if (line[i] !== '”') continue;
+    check(depth > 0, 'SPEECH_QUOTE');
+    depth--;
+    if (message && !depth) check(line.slice(i) === '”。', 'SPEECH_QUOTE');
+  }
+  return depth;
+}
+
 export function one(text, pattern, code) {
   const matches = [...text.matchAll(pattern)];
   check(matches.length === 1, code);

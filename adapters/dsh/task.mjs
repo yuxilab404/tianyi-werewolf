@@ -1,8 +1,9 @@
 import { eightSeats as seats, standardEight as standard, isWolf, isTwelve, twelveSeats, standardTwelve } from '../../core/board.mjs';
 import { resolveBallot } from '../../core/consequences.mjs';
 import { confirmedSpeaking } from '../../core/speaking.mjs';
+import { visibleEvents } from '../../core/evidence.mjs';
 import { readAttackReport, readPotions, witchNightHeading } from './potions.mjs';
-import { check, one, readContract, sameSet } from './contract.mjs';
+import { check, one, quoteDepth, quoteSection, readContract, sameSet } from './contract.mjs';
 import { readTwelveOpening } from './twelve-private.mjs';
 import { readTwelveTurn, protectTwelveQuotes } from './twelve-task.mjs';
 
@@ -46,24 +47,37 @@ function speakingQueue(board, { selfSeat, counts, alive }, speakers) {
   if (remaining) {
     order = [...spoken, ...pending];
   }
+  const current = `- 当前发言座位：${selfSeat}号。`;
+  const numbered = speakers[0]?.[0] === current + `你是当天第${spoken.length + 1}位发言。`;
   if (speakers.length) {
-    const current = `- 当前发言座位：${selfSeat}号。`;
     // 仅列剩余队列时，当前席位也可能按该队列重新编号为第一位。
     if (pending[0] !== selfSeat) return;
-    if (speakers[0][0] !== current && speakers[0][0] !== current + `你是当天第${spoken.length + 1}位发言。` &&
+    if (speakers[0][0] !== current && !numbered &&
         !(remaining && speakers[0][0] === current + '你是当天第1位发言。')) return;
   }
   const partition = [...spoken, ...pending];
   if (!sameSet(order, alive) || partition.length !== order.length ||
       partition.some((seat, i) => order[i] !== seat)) return;
-  return { order, spoken, pending };
+  return { order, spoken, pending, numbered };
 }
 
 function speakingOrder(view, queue) {
   if (!queue) return;
-  return confirmedSpeaking({ ...view, speaking: {
-    day: view.day, round: view.round, channel: 'day', ...queue, source: 'board', complete: true,
-  } });
+  const { numbered, ...lists } = queue;
+  const speaking = { day: view.day, round: view.round, channel: 'day', ...lists, source: 'board', complete: true };
+  const order = confirmedSpeaking({ ...view, speaking });
+  if (order || !numbered || !view.options.some(o => o.actionType === 'DAY_SPEAK')) return order;
+
+  // 当天序号明确且已说前缀完整，尾段却全是待说者时，不能判断哪份记录有误。
+  // 先核对整个前缀，不能靠删除其中的待说席来证明顺位。
+  const { visible } = visibleEvents(view);
+  const pending = e => e.day === view.day && e.round === view.round && !e.sheriff && !e.lastWord &&
+    (e.type === 'speech' || e.type === 'missedSpeech') && lists.pending.includes(e.seat);
+  const next = visible.findIndex(pending);
+  if (next >= 0 && visible.slice(next).every(pending)) {
+    const prefix = confirmedSpeaking({ ...view, speaking, events: visible.slice(0, next) });
+    check(!prefix, 'FUTURE_EVENT');
+  }
 }
 
 function teammate(text, role, selfSeat) {
@@ -123,8 +137,12 @@ function readBrief(text, restored = false) {
   const teammates = twelve ? readTwelveOpening({ identity, hidden }, role, selfSeat) : teammate(hidden, role, selfSeat);
   const brief = { selfSeat, role, counts, roster, teammates, ...(twelve && { ruleCode }) };
   // 相同人数和角色配额有过不同开枪时机。只认规则区明确给出的窗口。
-  if (/^- \*\*开枪时机\*\*：白天死亡时当场公开询问；夜间死亡时在次日天亮公布死讯后公开询问。/m.test(rules) &&
-    /^- \*\*不能开枪\*\*：被女巫毒杀/m.test(rules)) brief.publicHunter = true;
+  const poisonException = /^- \*\*不能开枪\*\*：被女巫毒杀/m.test(rules) ||
+    twelve && /^- \*\*不能开枪的死亡方式\*\*：被女巫毒杀（包括同一夜既被狼刀又被毒杀）。$/m.test(rules);
+  if (poisonException &&
+      /^- \*\*开枪时机\*\*：白天死亡时当场公开询问；夜间死亡时在次日天亮公布死讯后公开询问。/m.test(rules)) {
+    brief.publicHunter = true;
+  }
   if (restored && confirm === undefined) return { brief };
   const action = JSON.parse(one(confirm, /^(\{[^\n]+\})$/gm, 'CONFIRM_FORMAT')[1]);
   check(action.actionType === 'CONFIRM_GAME_BRIEF' && action.actionData?.selfSeat === selfSeat &&
@@ -208,15 +226,46 @@ function readPotionState(text, day, selfSeat, options, previous) {
   return info;
 }
 
-function readPrivate(text, day, brief, options, previous) {
+const wolfProposal = /^- 第([1-9]\d*)夜(?:队友提案\/狼队夜聊（[^）“”\r\n\u2028\u2029]+）|狼队夜聊)：([1-8])号提议刀([1-8])号/;
+
+// 八人首刀之后最多两次协商。只按当夜通知中的连续编号推进，重投不能多开一个窗口。
+function wolfNegotiation(text, day, selfSeat, teammates, alive) {
+  let round = 1;
+  let proposal = null;
+  let proposedAt;
+  for (const line of text.split(/[\r\n\u2028\u2029]/)) {
+    if (/^- 第\d+夜狼刀目标未达成一致/.test(line)) {
+      const notice = /^- 第([1-9]\d*)夜狼刀目标未达成一致，进入第([12])次协商。$/.exec(line);
+      check(notice && +notice[1] <= day, 'WOLF_ROUND');
+      if (+notice[1] < day) continue;
+      check(+notice[2] === round, 'WOLF_ROUND');
+      round++;
+      continue;
+    }
+    // 夜聊原文已经收起。残留的右引号可能是提前截断的消息，不能相信其间的通知。
+    check(!quoteDepth(line), 'SPEECH_QUOTE');
+    if (!/^- 第\d+夜(?:队友提案\/)?狼队夜聊/.test(line)) continue;
+    const entry = wolfProposal.exec(line);
+    check(entry && +entry[1] <= day && line === entry[0] + '。', 'WOLF_PROPOSAL');
+    const seat = +entry[2], target = +entry[3];
+    if (+entry[1] < day || seat === selfSeat) continue;
+    check(teammates.includes(seat) && alive.includes(seat) && alive.includes(target) &&
+      (proposedAt !== round || proposal === target), 'WOLF_PROPOSAL');
+    proposedAt = round;
+    proposal = target;
+  }
+  return { round, proposal };
+}
+
+function readPrivate(text, day, brief, options, previous, alive) {
   const { role, selfSeat } = brief;
   const teammates = teammate(text, role, selfSeat);
   check(sameSet(teammates, brief.teammates), 'TEAM_CHANGED');
   const checks = readChecks(text, day, brief, previous);
   const state = role === 'WITCH' ? readPotionState(text, day, selfSeat, options, previous) : {};
-  const suggestions = [...text.matchAll(/^- 第(\d+)夜(?:队友提案\/狼队夜聊（[^）\n]+）|狼队夜聊)：([1-8])号提议刀([1-8])号/gm)];
-  const last = suggestions.findLast(m => +m[1] === day && teammates.includes(+m[2]));
-  return { teammates, checks, victim: null, ...state, proposal: last ? +last[3] : null };
+  const { round, proposal } = options[0].actionType === 'WOLF_KILL'
+    ? wolfNegotiation(text, day, selfSeat, teammates, alive) : { round: 1, proposal: null };
+  return { round, privateInfo: { teammates, checks, victim: null, ...state, proposal } };
 }
 
 const speechPrefix = /^- 第(\d+)(夜|天)(平票PK自辩)? ([1-8])号(公开发言|遗言|发言)原文：“/;
@@ -225,8 +274,19 @@ const speechPrefix = /^- 第(\d+)(夜|天)(平票PK自辩)? ([1-8])号(公开发
 function isolateSpeeches(text) {
   const lines = text.split('\n');
   const records = [];
+  let section;
   for (let i = 0; i < lines.length; i++) {
-    const prefix = speechPrefix.exec(lines[i])?.[0];
+    if (lines[i].startsWith('## ')) section = quoteSection(lines[i]);
+    const proposal = section === 'private' && wolfProposal.exec(lines[i])?.[0];
+    if (proposal && lines[i].startsWith('，并说“', proposal.length)) {
+      // 只留下外层提案。引文中的任务标题、提案和通知都不作为平台字段。
+      let depth = quoteDepth(lines[i], 0, true);
+      while (depth && ++i < lines.length) depth = quoteDepth(lines[i], depth, true);
+      check(!depth, 'SPEECH_QUOTE');
+      records.push(proposal + '。');
+      continue;
+    }
+    const prefix = section === 'public' && speechPrefix.exec(lines[i])?.[0];
     if (!prefix) {
       records.push(lines[i]);
       continue;
@@ -315,14 +375,15 @@ function publicEvents(text, window) {
       if (!m) continue;
       const [, date, period, pk, actor, type] = m;
       const speech = JSON.parse(line.slice(m[0].length, -1));
-      check(section.startsWith('第' + date + period) && Boolean(pk) === section.includes('PK') &&
+      check((period !== '夜' || type === '遗言') && section.startsWith('第' + date + period) && Boolean(pk) === section.includes('PK') &&
         (type === '遗言') === section.includes('遗言'), 'SPEECH_GROUP');
       const lastWord = type === '遗言';
       if (+date === day && +actor === selfSeat) {
         check(!(lastWord && primary === 'LAST_WORD') &&
           !(!lastWord && primary === 'DAY_SPEAK' && Boolean(pk) === window.pk), 'FUTURE_EVENT');
       }
-      add({ type: 'speech', day: +date, seat: +actor, text: speech, lastWord, round: pk ? 2 : 1 },
+      add({ type: 'speech', day: +date, seat: +actor, text: speech, lastWord, round: pk ? 2 : 1,
+        ...(lastWord && { phase: period === '夜' ? 'night' : 'day' }) },
         period === '夜' ? order.nightWords : lastWord ? order.dayWords : pk ? order.defense : order.speech);
     } else if (section === '公开票线') {
       const tie = line.match(/^- 第(\d+)天首次投票平票：([1-8号、]+)（进入PK）。?$/);
@@ -441,21 +502,25 @@ function tiedSeats(events, missed, alive, day) {
 
 // 只看「本回合任务」。逐行核对字段，避免空白吞掉下一行或格式损坏后误判为无截止。
 function readDeadline(request) {
-  const rows = request.split('\n').map(line => line.trim()).filter(line => /^-\s*deadlineEpochMs\b/.test(line));
+  const rows = request.split(/[\r\n\u2028\u2029]/u).map(line => line.trim()).filter(line => /^-\s*deadlineEpochMs\b/.test(line));
   if (!rows.length) return null;
   const field = /^-\s*deadlineEpochMs\s*[:：]\s*(\d+)$/.exec(rows[0]);
   check(rows.length === 1 && field && Number.isSafeInteger(+field[1]), 'DEADLINE');
   return +field[1];
 }
 
+function sectionsOf(text, title, twelve) {
+  const protectedText = twelve ? protectTwelveQuotes(text) : isolateSpeeches(text);
+  return turnSections(protectedText, title[2], title[3], twelve);
+}
+
 function readTurn(text, title, brief, previous, twelve = false) {
   check(brief, 'BRIEF_REQUIRED');
-  const [, date, phaseName, full] = title;
+  const [, date, phaseName] = title;
   const day = date === null ? null : +date;
   const all = twelve ? twelveSeats : seats;
   check(twelve === isTwelve(brief.counts) && (!twelve || brief.ruleCode === twelveRule), 'UNSUPPORTED_BOARD');
-  const protectedText = twelve ? protectTwelveQuotes(text) : isolateSpeeches(text);
-  const sections = turnSections(protectedText, phaseName, full, twelve);
+  const sections = sectionsOf(text, title, twelve);
   const { request, board, identity, table, hidden, history, boundary, output } = sections;
   const { selfSeat, role, counts } = brief;
   check(!previous || previous.selfSeat === selfSeat && previous.role === role &&
@@ -502,12 +567,22 @@ function readTurn(text, title, brief, previous, twelve = false) {
   }
   check(['DAY', 'LAST'].includes(skill) || skill === role, 'SKILL_ROLE');
   check(dead.includes(selfSeat) === (primary === 'LAST_WORD' || skill === 'HUNTER'), 'LIFE_STATE');
-  const privateInfo = readPrivate(hidden, day, brief, options, previous);
+  const { round: nightRound, privateInfo } = readPrivate(hidden, day, brief, options, previous, alive);
   check(privateInfo.victim === null || alive.includes(privateInfo.victim), 'VICTIM');
   if (skill === 'SEER') check(!privateInfo.checks.some(c => c.day === day), 'FUTURE_EVENT');
   const pk = phaseName.includes('PK');
   const { events, tie, missed } = publicEvents(history, { day, primary, phase, pk, selfSeat });
   const deaths = events.filter(e => e.type === 'death');
+  for (const words of events.filter(e => e.type === 'speech' && e.lastWord)) {
+    check(dead.includes(words.seat) && (words.phase !== 'night' || words.day === 1), 'LAST_WORD_WINDOW');
+    const death = deaths.find(e => e.seat === words.seat);
+    if (!death) continue;
+    // 枪杀本身记在白天。遗言所属时段随猎人的出局时机。
+    const origin = death.cause === 'shot'
+      ? deaths.find(d => d.seat === events.find(e => e.type === 'hunterResult' && e.target === words.seat)?.seat)
+      : death;
+    check(origin && death.day === words.day && origin.phase === words.phase, 'LAST_WORD_WINDOW');
+  }
   check(!privateInfo.checks.some(c => deaths.some(d => d.seat === c.seat && d.day < c.day)), 'CHECK_CONFLICT');
   if (primary === 'LAST_WORD' || skill === 'HUNTER') {
     const selfDeath = deaths.find(e => e.seat === selfSeat);
@@ -541,12 +616,10 @@ function readTurn(text, title, brief, previous, twelve = false) {
       check(!pkSeats.includes(selfSeat) && sameSet(targets, pkSeats), 'PK_TARGETS');
     }
   }
-  const negotiations = [...hidden.matchAll(/^- 第(\d+)夜狼刀目标未达成一致，进入第(\d+)次协商。$/gm)]
-    .filter(m => +m[1] === day);
   // PK 放逐后的技能或遗言标题不再含 PK，但二投和自辩已经公开。
   const afterRunoff = (primary === 'LAST_WORD' || skill === 'HUNTER') &&
     events.some(e => e.day === day && e.round === 2);
-  const round = pk || afterRunoff ? 2 : primary === 'WOLF_KILL' ? 1 + negotiations.length : 1;
+  const round = pk || afterRunoff ? 2 : nightRound;
   check(events.every(e => e.type !== 'death' || dead.includes(e.seat)), 'DEATH_CONFLICT');
   const view = {
     selfSeat, role, counts, day, phase, round, pk, pkSeats, lastWordNight: phaseName === '夜出局遗言',
@@ -558,14 +631,26 @@ function readTurn(text, title, brief, previous, twelve = false) {
   return { type: 'turn', deadlineMs, view };
 }
 
+function turnTitle(header) {
+  const badge = header.match(/^# 狼人杀 12P · 警徽处置(（自包含）)?$/);
+  return badge ? [header, null, '警徽处置', badge[1]] :
+    header.match(/^# 狼人杀 (?:8|12)P · 第([1-9]\d*)((?:天|夜).+?)(（自包含）)?$/);
+}
+
+// 账本被占用时只用任务区的截止时间限制等待，取锁后仍须核验整个任务。
+export function queuedDeadline(input) {
+  const text = input.replaceAll('\r\n', '\n').trim();
+  const title = turnTitle(text.split('\n', 1)[0]);
+  if (!title) return null;
+  return readDeadline(sectionsOf(text, title, text.startsWith('# 狼人杀 12P · ')).request);
+}
+
 export function parseTask(input, brief, previous) {
   check(typeof input === 'string', 'NOT_TEXT');
   const text = input.replaceAll('\r\n', '\n').trim();
   const header = text.split('\n', 1)[0];
   if (/^# 狼人杀 (?:8|12)P · 本局规则、基础策略与身份确认$/.test(header)) return readBrief(text);
-  const badge = header.match(/^# 狼人杀 12P · 警徽处置(（自包含）)?$/);
-  const title = badge ? [header, null, '警徽处置', badge[1]] :
-    header.match(/^# 狼人杀 (?:8|12)P · 第([1-9]\d*)((?:天|夜).+?)(（自包含）)?$/);
+  const title = turnTitle(header);
   check(title, 'UNSUPPORTED_TASK');
   return readTurn(text, title, brief, previous, header.startsWith('# 狼人杀 12P · '));
 }

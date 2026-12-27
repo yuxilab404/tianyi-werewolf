@@ -131,3 +131,19 @@ test('非公开渠道和明示为首投之后的发言不参与本轮预测或�
   assert.deepEqual(run({ ...view, events }), run(view));
   assert.deepEqual(calls, []);
 });
+
+test('未标明有效日期的公开记录与标为首投之后的警上发言不得提前进入先验', () => {
+  const events = [
+    { ...talk(3, '我是预言家。'), day: undefined },
+    { ...talk(4, '我是猎人。'), day: 0 },
+    { ...talk(5, '我是平民。'), day: '1' },
+    { type: 'reveal', day: null, seat: 6, role: 'WOLF' },
+    { ...talk(7, '我是平民。'), sheriff: true, afterVote: true },
+  ];
+  const calls = [];
+  const run = createDecider({ ...versions, semanticVersion: 'fixture', classify: e => { calls.push(e); return []; } });
+  const primary = { ...view, phase: 'day', pk: false, options: [{ actionType: 'DAY_VOTE', targets: view.alive }] };
+  const result = run({ ...primary, events });
+  assert.equal(calls.length, 0);
+  assert.deepEqual(result, run(primary));
+});

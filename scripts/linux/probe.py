@@ -2,6 +2,7 @@
 import argparse
 import asyncio
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -19,6 +20,7 @@ from game import ACTION_TIMEOUT, AGENT_ID, GameProbe, ProbeError, require, stop_
 
 HERE = Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[1]
+SEMANTIC_SCOPES = ('skills-v1', 'strike-shot-v1')
 CASES = [
     ('TY_TEST/SPEECH', dict(actionType='SPEECH', actionData={}, speech='天弈本地回环测试。')),
     ('TY_TEST/VOTE', dict(actionType='VOTE', actionData=dict(target=2))),
@@ -33,9 +35,23 @@ def model_environment(args):
         names.append('SEMANTIC')
     if args.pairs:
         names.append('PAIR')
+    if args.eight_table:
+        names.append('EIGHT_TABLE')
     if args.twelve_semantic:
         names.extend(('TWELVE_CNN', 'TWELVE_SEQUENCE'))
+    if args.twelve_table:
+        names.append('TWELVE_TABLE')
     models = {}
+    if args.twelve_semantic_scope:
+        models['TIANYI_TWELVE_SEMANTIC_SCOPE'] = args.twelve_semantic_scope
+    if args.coordinate:
+        models['TIANYI_TWELVE_COORDINATION'] = 'shared-v1'
+    if args.evidence:
+        names.append('TWELVE_EVIDENCE' if args.twelve else 'EIGHT_EVIDENCE')
+        for key in ('TIANYI_EVIDENCE_DIR', 'TIANYI_ONNX_ROOT'):
+            value = os.environ.get(key)
+            require(value and Path(value).is_absolute(), 'missing local evidence directory')
+            models[key] = value
     for name in names:
         file, digest = f'TIANYI_{name}_FILE', f'TIANYI_{name}_SHA256'
         path, sha = os.environ.get(file), os.environ.get(digest)
@@ -190,7 +206,7 @@ async def sample(proc, samples, system_samples=None):
         await asyncio.sleep(0.02)
 
 
-async def run(root, deps, env, cycles, burst, game=None, pairs=False):
+async def run(root, deps, env, cycles, burst, game=None, villager=False):
     from websockets.asyncio.server import serve
 
     timings, samples, checkpoints = [], [], []
@@ -226,7 +242,7 @@ async def run(root, deps, env, cycles, burst, game=None, pairs=False):
                     return
                 connected.set()
                 # 裁判只检查键是否存在，用以选择八人平民场景。
-                table_env = dict(env, TIANYI_PAIR_FILE='enabled') if pairs and not game.twelve else env
+                table_env = dict(env, TIANYI_TEST_VILLAGER='1') if villager and not game.twelve else env
                 await game.exchange(ws, REPOSITORY, table_env, reconnect if game.replay is not None else None)
             if not done.done():
                 done.set_result(True)
@@ -317,11 +333,130 @@ async def run(root, deps, env, cycles, burst, game=None, pairs=False):
                 require(drained is not None and drained.games == (CHAT_ID,), 'connector tasks not drained')
 
 
+def table_summary(records, digest, twelve):
+    version = 'seat-table-v1:' + digest if digest else None
+    require(all(r['versions'].get('tableVersion') == version for r in records), 'table version mismatch')
+    turns = 0
+    for r in records:
+        if r['type'] != 'turn':
+            continue
+        audit, view = r['audit'], r['view']
+        require(audit.get('tableVersion') == version, 'table replay mismatch')
+        if version and not twelve:
+            require(view['role'] == 'VILLAGER', 'expected eight-seat villager')
+        candidates = audit['alternatives']
+        # 两张合成桌每天都有完整普通发言。警选、发言、夜间和复投都不能带入整桌预测。
+        if not (version and view['round'] == 1 and not view['pk'] and
+                r['action']['actionType'] in ('DAY_VOTE', 'DAY_VOTE_ABSTAIN')):
+            require('tableVote' not in audit and
+                    all('exileChange' not in a.get('consequences', {}) for a in candidates), 'unexpected table vote')
+            continue
+        turns += 1
+        table = audit.get('tableVote')
+        alive = view['alive']
+        seats = set(map(str, alive))
+        sheriff = view['sheriffSeat'] if twelve else None
+        require(table and table['alive'] == alive and table['sheriffSeat'] == sheriff and
+                table['abstain'] is True and set(table['conditional']) == seats - {str(view['selfSeat'])},
+                'missing or inconsistent table vote')
+        for row in table['conditional'].values():
+            require(set(row) == seats and all(0 <= p <= 1 for p in row.values()) and
+                    math.isclose(sum(row.values()), 1, abs_tol=1e-10), 'invalid table distribution')
+        require(len(candidates) == len(alive) + 1 and {a['target'] for a in candidates} == {*alive, None},
+                'missing table candidate')
+        for candidate in candidates:
+            change = candidate['consequences'].get('exileChange')
+            target = candidate['target']
+            require(change and set(change) == seats and all(-1 <= p <= 1 for p in change.values()) and
+                    (change[str(target)] > 0 if target is not None else not any(change.values())),
+                    'invalid table exile change')
+    require(not version or turns, 'table model not used')
+    return turns
+
+
+def evidence_summary(records, digest, claims=None):
+    version = 'seat-evidence-v1:' + digest if digest else None
+    turns = 0
+    for record in records:
+        require(record['versions'].get('evidenceVersion') == version, 'evidence version mismatch')
+        require(record['versions'].get('claimVersion') == claims, 'claim version mismatch')
+        if record['type'] != 'turn':
+            continue
+        audit, view = record['audit'], record['view']
+        require(audit.get('evidenceVersion') == version, 'evidence replay mismatch')
+        require(audit.get('claimVersion') == claims, 'claim replay mismatch')
+        expected = (version and view['round'] == 1 and not view['pk'] and
+                    record['action']['actionType'] in ('DAY_VOTE', 'DAY_VOTE_ABSTAIN'))
+        if expected and claims:
+            require(audit['calibratedClaims'] == [c['seat'] for c in audit['claimEvidence']
+                                                   if c['claimed'] == 'VILLAGER' and c['seat'] != view['selfSeat']],
+                    'calibrated claims mismatch')
+        else:
+            require('calibratedClaims' not in audit, 'unexpected calibrated claims')
+        if not expected:
+            require('speechEvidence' not in audit, 'unexpected speech evidence')
+            continue
+        values = audit.get('speechEvidence')
+        require(values and str(view['selfSeat']) not in values, 'missing or self evidence')
+        for seat, item in values.items():
+            require(math.isfinite(item['logRatio']) and item['events'] and
+                    all(0 <= i < len(view['events']) and view['events'][i]['type'] == 'speech'
+                        and str(view['events'][i]['seat']) == seat for i in item['events']),
+                    'invalid speech evidence')
+        turns += 1
+    require(not version or turns, 'evidence not used')
+    return turns
+
+
+def speech_turns(records, version, scope, rule_votes):
+    allowed = {'claim', 'withdraw', 'abstain'}
+    # 仅在模型生效时检查少数允许的规则补充。其他窗口全程使用规则。
+    if rule_votes:
+        allowed.update({'vote', 'pastVote'})
+    active_turns = estimates = supplements = 0
+    for record in records:
+        pinned = record['versions']
+        require(pinned.get('semanticScope') == scope if scope else 'semanticScope' not in pinned,
+                'semantic scope mismatch')
+        if record['type'] != 'turn':
+            continue
+        audit = record['audit']
+        evidence = audit['evidence']
+        active = bool(version)
+        if scope:
+            # 十二人合成桌固定守卫。首夜还没有公开发言，也应按当前菜单选定路径。
+            menu = {option['actionType'] for option in record['view']['options']}
+            active = scope == 'skills-v1' and bool(menu & {'GUARD_ACT', 'GUARD_PASS'})
+            require(audit.get('semanticScope') == scope and audit.get('semanticActive') is active,
+                    'semantic activation mismatch')
+        else:
+            require('semanticScope' not in audit and 'semanticActive' not in audit, 'unexpected semantic scope')
+        require(audit.get('semanticVersion') == version if active else 'semanticVersion' not in audit,
+                'semantic replay mismatch')
+        require(('confirmed' in evidence) == active, 'unexpected speech evidence')
+        require(evidence.get('voteSource') == 'rules' if active and rule_votes else 'voteSource' not in evidence,
+                'unexpected vote source')
+        active_turns += active
+        for statement in evidence['statements']:
+            if 'estimate' in statement:
+                require(active, 'unexpected speech estimates')
+                estimates += 1
+            else:
+                require(not active or statement['kind'] in allowed, 'unexpected statement source')
+                supplements += 1
+    return active_turns, estimates, supplements
+
+
 def semantic_summary(game, env):
     rows, _, _ = game.local_snapshot(env)
     records = [json.loads(row[2]) for row in rows]
+    coordination = env.get('TIANYI_TWELVE_COORDINATION') if game.twelve else None
+    require(all(r['versions'].get('coordinationVersion') == coordination for r in records),
+            'coordination version mismatch')
     version = records[0]['versions'].get('semanticVersion') if records else None
-    if game.twelve:
+    if ('TIANYI_TWELVE_CNN_SHA256' if game.twelve else 'TIANYI_SEMANTIC_SHA256') not in env:
+        require(all('semanticVersion' not in r['versions'] for r in records), 'unexpected speech model')
+    elif game.twelve:
         expected = 'twelve-split-v1:' + env['TIANYI_TWELVE_CNN_SHA256'] + ':' + env['TIANYI_TWELVE_SEQUENCE_SHA256']
         require(version == expected, 'unexpected twelve-seat semantic model')
     else:
@@ -331,24 +466,20 @@ def semantic_summary(game, env):
     require(len(records) == game.accepted and all(
         r['versions'].get('semanticVersion') == version for r in records), 'semantic version mismatch')
     audits = [r['audit'] for r in records if r['type'] == 'turn']
-    require(audits and all(a.get('semanticVersion') == version for a in audits), 'semantic replay mismatch')
-    statements = [s for a in audits for s in a['evidence']['statements']]
+    require(audits, 'missing semantic turns')
     algorithm = records[0]['versions']['algorithmVersion']
     require(all(r['versions']['algorithmVersion'] == algorithm for r in records) and
             all(a['algorithmVersion'] == algorithm for a in audits), 'algorithm version mismatch')
-    # 十二人序列模型停用整组票向时，已绑定的算法与每轮审计都必须标明规则来源。
+    scope = env.get('TIANYI_TWELVE_SEMANTIC_SCOPE') if game.twelve else None
+    require(scope is None or (version and scope in SEMANTIC_SCOPES), 'invalid semantic scope')
     rule_votes = game.twelve and algorithm.endswith('-rule-votes')
-    require(all(a['evidence'].get('voteSource') == ('rules' if rule_votes else None) for a in audits),
-            'unexpected vote source')
-    allowed = {'claim', 'withdraw', 'abstain'}
-    if rule_votes:
-        allowed.update({'vote', 'pastVote'})
-    supplements = [s for s in statements if 'estimate' not in s]
-    require(all(s['kind'] in allowed for s in supplements), 'unexpected statement source')
+    active, estimates, supplements = speech_turns(records, version, scope, rule_votes)
     info = dict(seats=12 if game.twelve else 8, loaded_eight='TIANYI_SEMANTIC_SHA256' in env,
                 loaded_twelve='TIANYI_TWELVE_CNN_SHA256' in env, loaded_pairs='TIANYI_PAIR_SHA256' in env,
                 pinned_records=len(rows), audited_turns=len(audits), rule_votes=rule_votes,
-                estimates=len(statements) - len(supplements), rule_supplements=len(supplements))
+                estimates=estimates, rule_supplements=supplements)
+    if scope:
+        info.update(semantic_scope=scope, semantic_active_turns=active)
     if not game.twelve and 'TIANYI_PAIR_SHA256' in env:
         expected = 'pair-logit-v2:' + env['TIANYI_PAIR_SHA256']
         require(all(r['versions'].get('pairVersion') == expected for r in records), 'pair version mismatch')
@@ -360,6 +491,23 @@ def semantic_summary(game, env):
     else:
         require(all('pairVersion' not in r['versions'] for r in records) and
                 all('pair' not in a for a in audits), 'unexpected pair model')
+    digest = env.get('TIANYI_TWELVE_TABLE_SHA256' if game.twelve else 'TIANYI_EIGHT_TABLE_SHA256')
+    turns = table_summary(records, digest, game.twelve)
+    if 'TIANYI_EIGHT_TABLE_SHA256' in env or 'TIANYI_TWELVE_TABLE_SHA256' in env:
+        info.update(loaded_table=True, table_turns=turns)
+    digest = env.get('TIANYI_TWELVE_EVIDENCE_SHA256' if game.twelve else 'TIANYI_EIGHT_EVIDENCE_SHA256')
+    claims = None
+    if digest and game.twelve:
+        manifest = json.loads(Path(env['TIANYI_TWELVE_EVIDENCE_FILE']).read_bytes())
+        claims = manifest['calib'].get('claims')
+    turns = evidence_summary(records, digest, claims)
+    if digest:
+        info.update(loaded_evidence=True, evidence_turns=turns)
+    if claims:
+        info.update(claim_calibration=claims)
+    if coordination:
+        require(all(a.get('coordinationVersion') == coordination for a in audits), 'coordination replay mismatch')
+        info.update(coordination=coordination)
     return info
 
 
@@ -376,19 +524,33 @@ def parse_args(argv=None):
     parser.add_argument('--prep-wait', type=int, default=0, help='seconds between preparation and opening')
     parser.add_argument('--semantic', action='store_true', help='load the configured eight-seat speech model')
     parser.add_argument('--twelve-semantic', action='store_true', help='load the twelve-seat CNN and sequence models')
+    parser.add_argument('--twelve-semantic-scope', choices=SEMANTIC_SCOPES,
+                        help='restrict --twelve-semantic to selected twelve-seat skills')
+    parser.add_argument('--eight-table', action='store_true', help='load the eight-seat table vote model')
+    parser.add_argument('--twelve-table', action='store_true', help='load the twelve-seat table vote model')
+    parser.add_argument('--coordinate', action='store_true', help='enable twelve-seat wolf coordination')
+    parser.add_argument('--evidence', action='store_true', help='check the selected board’s speech evidence model')
     parser.add_argument('--pairs', action='store_true', help='load eight-seat pair weights and check eight-seat votes')
     args = parser.parse_args(argv)
     if args.twelve and not args.game:
         parser.error('--twelve requires --game')
+    if args.twelve_semantic_scope and not (args.twelve and args.twelve_semantic):
+        parser.error('--twelve-semantic-scope requires --twelve and --twelve-semantic')
+    if args.coordinate and not args.twelve:
+        parser.error('--coordinate requires --twelve')
     if args.pairs and not args.semantic:
         parser.error('--pairs requires --semantic')
-    if args.semantic or args.twelve_semantic:
+    if args.pairs and args.eight_table:
+        parser.error('--pairs and --eight-table are mutually exclusive')
+    if args.evidence and args.pairs and not args.twelve:
+        parser.error('eight-seat evidence and pair weights are mutually exclusive')
+    if args.semantic or args.twelve_semantic or args.eight_table or args.twelve_table or args.evidence:
         if not args.game:
-            parser.error('speech models require --game')
-        if args.twelve and not args.twelve_semantic:
-            parser.error('twelve-seat model check requires --twelve-semantic')
-        if not args.twelve and not args.semantic:
-            parser.error('eight-seat model check requires --semantic')
+            parser.error('local models require --game')
+        if args.twelve and not (args.twelve_semantic or args.twelve_table or args.evidence):
+            parser.error('twelve-seat model check requires --twelve-semantic, --twelve-table or --evidence')
+        if not args.twelve and not (args.semantic or args.eight_table or args.evidence):
+            parser.error('eight-seat model check requires --semantic, --eight-table or --evidence')
     if args.reconnect and not args.game:
         parser.error('--reconnect requires --game')
     if not 0 <= args.prep_wait <= 60 or (args.prep_wait and not args.reconnect):
@@ -406,7 +568,8 @@ if __name__ == '__main__':
         try:
             models = model_environment(args)
             env = prepare(root, deps, args.game, models, args.bundle)
-            asyncio.run(run(root, deps, env, args.cycles, args.burst, game, args.pairs))
+            villager = args.pairs or args.eight_table or args.evidence
+            asyncio.run(run(root, deps, env, args.cycles, args.burst, game, villager))
             if models:
                 semantic = semantic_summary(game, env | models)
         except Exception as error:

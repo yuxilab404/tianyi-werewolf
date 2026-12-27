@@ -1,4 +1,5 @@
 import { claimEvidence, claimLikelihood } from './claim-likelihood.mjs';
+import { reportSources } from './evidence.mjs';
 import { inWindow, maySeeCheck } from './visibility.mjs';
 import { standardEight as board, eightSeats as seats, twelveSeats, isTwelve, isWolf } from './board.mjs';
 import { inferTwelve } from './twelve-worlds.mjs';
@@ -109,11 +110,14 @@ function possibleDeaths(world, nights) {
   // 无公开窗口证据时兼容夜间私下开枪。唯一猎人只可能在自己出局当夜补一枪。
   // 剩下的额外死亡每人需要一瓶毒，且女巫在那夜开始前必须还活着。
   let poison = 1;
-  for (const { seats, earlier, publicShot, publicHunter, requiresAlive } of nights) {
+  for (const { day, seats, earlier, publicShot, publicHunter, requiresAlive } of nights) {
     if (requiresAlive && earlier.some(s => world[s] === requiresAlive)) return false;
-    if (seats.length < 2) continue;
+    // 十二人守卫本人确认守护。非首夜女巫不能自救，若她是唯一夜死的被守者，
+    // 公开询枪局中只剩自毒这一解释，须与其他夜晚共用一瓶毒药。
+    const selfPoison = publicHunter && day > 1 && requiresAlive === 'WITCH' && world[seats[0]] === 'WITCH';
+    if (seats.length < 2 && !selfPoison) continue;
     const canShoot = !publicHunter && !publicShot && seats.some(s => world[s] === 'HUNTER');
-    const required = seats.length - 1 - Number(canShoot);
+    const required = seats.length === 1 ? 1 : seats.length - 1 - Number(canShoot);
     if (required > poison || required > 0 && earlier.some(s => world[s] === 'WITCH')) return false;
     poison -= required;
   }
@@ -192,12 +196,13 @@ function contraryReports({ role, selfSeat }, evidence, constraints) {
 }
 
 // 同一段报验带出的怀疑、信任或票向不是第二条身份证据。保留票向供预测使用。
-function distinctSignals(signals) {
+function distinctSignals(signals, reports = []) {
   const key = s => [s.eventIndex, s.actor, s.target].join('/');
+  const covered = new Set(reports.map(key));
   const byTarget = new Map();
   for (const s of signals) {
     const k = key(s);
-    if (!byTarget.has(k) || s.kind === 'checkWolf' || s.kind === 'checkGood') byTarget.set(k, s);
+    if (s.kind === 'checkWolf' || s.kind === 'checkGood' || !covered.has(k) && !byTarget.has(k)) byTarget.set(k, s);
   }
   return [...byTarget.values()];
 }
@@ -234,13 +239,14 @@ function totals() {
   return { wolf: 0, seer: 0, witch: 0, hunter: 0, villager: 0, goodFinish: 0, wolfFinish: 0 };
 }
 
-export function infer(view, evidence, checks, dayAction, weigh = weight) {
+// 仅离线训练按需取出各狼队的相对权重。与逐席边际共用同一遍枚举与阶段过滤。
+export function infer(view, evidence, checks, dayAction, weigh = weight, speech, { collectTeams, claimVersion } = {}) {
   if (isTwelve(view.counts)) {
     if (weigh !== weight) throw new Error('十二人分组推理不接受逐组合权重');
     const constraints = constraintsFor(view, view.events, checks, true);
     const nights = constraints.filter(c => c.source === 'nightDeaths');
     return inferTwelve(view, { ...evidence, signals: distinctSignals(evidence.signals) }, constraints,
-      dayAction, layout => possibleDeaths(layout, nights));
+      dayAction, layout => possibleDeaths(layout, nights), speech, { collectTeams, claimVersion });
   }
   // 硬约束回指原始视图。语义层去重后，events 中的位置可能与输入不同。
   const { worlds, constraints, excludedByPhase, phaseConflict } = enumerateWorlds(view, view.events, checks, dayAction);
@@ -248,7 +254,7 @@ export function infer(view, evidence, checks, dayAction, weigh = weight) {
   const contrary = weigh === weight ? contraryReports(view, evidence, constraints) : null;
   const items = contrary ? claimEvidence(view, evidence) : null;
   const context = items
-    ? { signals: distinctSignals(signals), ballots, contrary, claimScore: claimLikelihood(items) }
+    ? { signals: distinctSignals(signals, reportSources(evidence)), ballots, contrary, claimScore: claimLikelihood(items) }
     : structuredClone({ claims, signals, ballots });
   let logarithmic;
   let largest = -Infinity;
@@ -256,8 +262,14 @@ export function infer(view, evidence, checks, dayAction, weigh = weight) {
     const value = weigh(Object.freeze(world), context, view.selfSeat);
     const log = value != null && typeof value === 'object' && Object.hasOwn(value, 'logWeight');
     logarithmic ??= log;
-    const w = log ? value.logWeight : value;
+    let w = log ? value.logWeight : value;
     if (logarithmic !== log || !Number.isFinite(w) || !log && w <= 0) throw new Error('身份组合权重无效');
+    if (speech) {
+      if (weigh !== weight) throw new Error('发言得分只配合标准权重');
+      let extra = 0;
+      for (const s of seats) if (world[s] === 'WOLF') extra += speech[s]?.logRatio ?? 0;
+      w *= Math.exp(extra);
+    }
     largest = Math.max(largest, w);
     return w;
   });
@@ -270,9 +282,15 @@ export function infer(view, evidence, checks, dayAction, weigh = weight) {
   const initial = () => afterKnife ? { ...totals(), poisonEffective: 0, poisonWolf: 0 } : totals();
   const support = [null, ...seats.map(initial)];
   const estimates = Object.fromEntries(seats.map(s => [s, initial()]));
+  const teamWeights = collectTeams ? new Map() : undefined;
   let mass = 0;
   for (const [i, world] of worlds.entries()) {
     const w = logarithmic ? Math.exp(weights[i] - largest) : weights[i] / largest;
+    if (teamWeights) {
+      let team = 0;
+      for (const seat of seats) if (world[seat] === 'WOLF') team |= 1 << (seat - 1);
+      teamWeights.set(team, (teamWeights.get(team) ?? 0) + w);
+    }
     mass += w;
     const live = afterKnife ?? view.alive;
     const { wolves, villagers, gods, ongoing } = sides(world, live);
@@ -311,6 +329,7 @@ export function infer(view, evidence, checks, dayAction, weigh = weight) {
     stats.certain = certain;
   }
   return { estimates, worlds: worlds.length, constraints, excludedByPhase, phaseConflict,
+    ...(teamWeights && { teamWeights }),
     ...(items && { claimEvidence: items }),
     ...(contrary?.size && { reportConflicts: [...contrary.values()] }) };
 }

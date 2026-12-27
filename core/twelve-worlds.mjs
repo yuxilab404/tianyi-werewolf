@@ -1,5 +1,5 @@
 import { standardTwelve as counts, twelveSeats as seats, isWolf, wolfCount } from './board.mjs';
-import { twelveEvidence, twelveLikelihood } from './twelve-likelihood.mjs';
+import { twelveEvidence, twelveInferenceMethod, twelveLikelihood } from './twelve-likelihood.mjs';
 
 const roles = Object.keys(counts);
 const gods = roles.filter(r => !isWolf(r) && r !== 'VILLAGER');
@@ -74,9 +74,10 @@ function totals() {
   return Object.fromEntries(seats.map(s => [s, Object.fromEntries(keys.map(key => [key, 0]))]));
 }
 
-function summarize({ groups, teams, allowed, live }, filter) {
+function summarize({ groups, teams, allowed, live, collectTeams }, filter) {
   const support = totals();
   const estimates = totals();
+  const teamWeights = collectTeams ? new Map() : undefined;
   let worlds = 0;
   let mass = 0;
   let excluded = 0;
@@ -112,6 +113,7 @@ function summarize({ groups, teams, allowed, live }, filter) {
         perKing += group.mass * factor;
       }
       const w = team.kingMass * perKing;
+      if (teamWeights) teamWeights.set(team.mask, (teamWeights.get(team.mask) ?? 0) + w);
       worlds += n;
       mass += w;
       add(team.mask, 'wolf', n, w);
@@ -147,20 +149,24 @@ function summarize({ groups, teams, allowed, live }, filter) {
         Math.max(Number.MIN_VALUE, Math.min(1 - Number.EPSILON / 2, stats[key] / mass)) : Number(certain);
     }
   }
-  return { worlds, estimates, excludedByPhase: excluded };
+  return { worlds, estimates, excludedByPhase: excluded, ...(teamWeights && { teamWeights }) };
 }
 
-export function inferTwelve(view, evidence, constraints, dayAction, possibleDeaths) {
+export function inferTwelve(view, evidence, constraints, dayAction, possibleDeaths, speech,
+  { collectTeams, claimVersion } = {}) {
   const allowed = allowedSeats(constraints);
-  const items = twelveEvidence(view, evidence);
-  const weight = twelveLikelihood(items);
+  const items = twelveEvidence(view, evidence, constraints);
+  const weight = twelveLikelihood(items, speech && claimVersion);
   const groups = godGroups(allowed, weight, possibleDeaths);
   const teams = [];
   for (const { mask, members } of packs) {
     const kings = members.filter(s => (allowed.WHITE_WOLF_KING & bit(s)) && !((mask ^ bit(s)) & ~allowed.WOLF))
       .map(s => ({ mask: bit(s), weight: weight.king(s) }));
     if (!kings.length) continue;
-    teams.push({ mask, kings, kingMass: kings.reduce((sum, k) => sum + k.weight, 0), ...weight.pack(mask) });
+    const team = { mask, kings, kingMass: kings.reduce((sum, k) => sum + k.weight, 0), ...weight.pack(mask) };
+    // 白狼王属于狼队。语言信号只加在队上一次，不随白狼王的可能人选重复。
+    if (speech) for (const seat of members) team.log += speech[seat]?.logRatio ?? 0;
+    teams.push(team);
   }
   // 先减去最大的对数权重，长局累积的选择项不会溢出。
   const largest = Math.max(...teams.map(team => team.log));
@@ -170,9 +176,9 @@ export function inferTwelve(view, evidence, constraints, dayAction, possibleDeat
     view.phase === 'night' && /^(WOLF|WITCH|SEER|GUARD|HUNTER)_|^LAST_WORD$/.test(action) ||
     view.phase === 'day' && /^(HUNTER_|LAST_WORD$|WOLF_KING_|SHERIFF_)/.test(action);
   const filter = Boolean(dayAction || skillWindow);
-  const factors = { groups, teams, allowed, live: maskOf(view.alive) };
+  const factors = { groups, teams, allowed, live: maskOf(view.alive), collectTeams };
   const result = summarize(factors, filter);
   if (filter) constraints.push({ source: dayAction ? 'dayAction' : 'skillWindow', applied: Boolean(result) });
   return { ...(result ?? summarize(factors, false)), constraints, phaseConflict: !result,
-    claimEvidence: items.claims, inferenceMethod: 'twelve-factorized-v2' };
+    claimEvidence: items.claims, inferenceMethod: twelveInferenceMethod };
 }

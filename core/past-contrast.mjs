@@ -2,6 +2,7 @@ import { isEight, isTwelve } from './board.mjs';
 import { isExile } from './ballot-scope.mjs';
 import { citationTable } from './citations.mjs';
 import { readTable } from './evidence.mjs';
+import { occupiedByOthers, twelveInferenceMethod } from './twelve-likelihood.mjs';
 import { inWindow } from './visibility.mjs';
 import { claimSource, publicSource, pairDigest } from './claim-source.mjs';
 
@@ -32,7 +33,7 @@ export function pastContrast(view, ballot, audit) {
   const phase = constraints.filter(c => c?.source === 'dayAction' || c?.source === 'skillWindow');
   if (!Array.isArray(evidence?.statements) || !Array.isArray(claimEvidence) ||
       phase.length !== 1 || phase[0].source !== 'dayAction' || phase[0].applied !== true ||
-      (twelve ? audit.inferenceMethod !== 'twelve-factorized-v2' : !isEight(view.counts))) return;
+      (twelve ? audit.inferenceMethod !== twelveInferenceMethod : !isEight(view.counts))) return;
   const pair = audit.alternatives.slice(0, 2).map(a => a.target);
   const table = publicPrefix(view, ballot, pair);
   if (!table || table.claims[pair[0]] === table.claims[pair[1]]) return;
@@ -48,6 +49,8 @@ export function pastContrast(view, ballot, audit) {
     const entries = claimEvidence.filter(c => c?.seat === actor);
     const [item] = entries;
     if (entries.length !== 1 || item.exiled !== false || item.claimed !== role) return;
+    // 按未报计分的声明不能解释原票。只重查原审计，不能借后来翻牌改写旧窗口。
+    if (item.scoredAs !== undefined || twelve && occupiedByOthers(view.counts, constraints, item)) return;
     const source = claimSource(evidence, actor);
     const visible = publicSource(table, actor);
     if (!source || !visible) return;

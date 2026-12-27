@@ -14,6 +14,8 @@
 
 用 `createDecider({ algorithmVersion, strategyVersion, predict, weigh, value, rank, plan })` 创建同一输入格式的决策函数。版本标识必填，其他方法可单独传入。接口按各模块导出的默认函数调用。新实现应为确定性的本地函数，测试用相同视图比对。
 
+[整桌票向](table-model.mjs)用 `tableModel` 和 `tableVersion` 成对传入，沿用内置预测、身份权重、评分和排序。发言识狼用 `scoreSpeeches` 配 `evidenceVersion`，也要求内置身份权重。两者可同用。调用方按开局配额选择板型及相符的模型。
+
 | 方法 | 服务的决定 | 输出限制 |
 | --- | --- | --- |
 | `predict` | 其他玩家接下来可能投谁 | 合法目标及证据。已经投票的席位不再预测 |
@@ -34,12 +36,30 @@
 
 [组合模型](ensemble.mjs)把[序列判断](sequence.mjs)和[来源关系](relations.mjs)合在同一个分类器中。`estimate.source` 指明主判断来自哪一路，`relationScore` 记录同目标、同类别的另一份分数。引文和关系模型识别的否认会留下 `estimate.withheld`。这些候选只用于审计，不与后续有效票意争占位置。支持不足的唯一定票降为倾向，标 `estimate.demoted`。附条件的票意只作倾向，标 `estimate.conditional`，不能用来公开举证，见 [ADR-0014](../docs/adr/0014-conditional-lean.md)。融合方式详见 [ADR-0006](../docs/adr/0006-ensemble.md)。
 
+## 八人和十二人普通首投
+
+[整桌票向](../docs/adr/0037-table-vote.md)用 `createTableModel(data, size)` 校验权重，八人显式传 `8`，省略人数时按十二人校验。八人限无警徽的好人席。十二人两阵营均可用，警长须明确为空或在场。出现阶段冲突时沿用原计票方法。
+
+[输入](table-input.mjs)要求本席在场，至少三人在场，普通首投能投每个在场者，可另有弃票。当天普通发言每席恰有一条记录，至少有一条来自他席的发言。显式未发言可以占位，缺记录时跳过模型。特征使用相对席位、提及次数和定长上下文。模型看到当日整轮公开发言，包括本席。审计 `tableVote.conditional` 只保留其他在场者不弃票时的投向。
+
+[投票推演](table-vote.mjs)把已知表态和条件分布等权混合，按允许的动作平滑。[计票](table-outcomes.mjs)按其他人相互独立的假设，合并得票相同的分支，分别计算本席各投法增加的直接出局概率。平票没有直接放逐。候选的 `exileChange` 用于评分和复核。复盘重算时复用原窗口的分布，不能把这些数当成公开承诺、已投票或确知身份。 允许弃票时假定弃票率为 1%，对投给某席的分布混入 1% 均匀分布。相关跟票和真实弃票率可能偏离这些假设。
+
+## 好人席用发言估计狼队
+
+[识狼输入](speech-evidence.mjs)同样要求普通首投和发言顺位完整。只给评分函数传入其他席的公开文本，可包含此前各日投前的首轮发言、竞选发言和晨间遗言。排除未发言占位、复投、放逐投票后的内容和本席原话。逐段返回校准后的对数似然比，要求数量匹配、有限且绝对值不超过 32。每席取均值，在合法狼队的对数权重上只加一次。审计 `speechEvidence` 保留原事件下标和各席 `logRatio`。本次用了发言分时，省略单条声明的 `claimImpact` 归因。
+
+十二人可随评分器传入 `claimVersion: 'twelve-villager-v1'`。只在有发言分时对本席以外仍有效的自称平民者[校准](twelve-likelihood.mjs)。逐席在身份组合的对数权重上给普狼和白狼王加 2，给神职加 0.5。审计 `calibratedClaims` 为空数组表示本次没有适用席位，字段缺失表示未做校准。排除或确定身份仍凭硬约束。
+
+## 十二人夜刀协调
+
+可选的 `coordinationVersion: 'shared-v1'` 要求十二人标准评分和排序。[夜刀](twelve-actions.mjs)同分时按在场狼队的共同顺序轮换。第二轮有队友提案时，平台明列的本席 `privateInfo.selfProposal` 命中目标可加一次协调分，队友支持数 `support` 只计同伴。[提案来源](../docs/adr/0039-wolf-coordination.md)限本轮私有窗口。
+
 ## 八人普通首投
 
 [公开日视图](public-ballot.mjs)按窗口分别提供 `vote` 和 `world`。前者保留当天发言，后者屏蔽本席发言和本人的历史选票，并核对各日的存活名单。未知记录用固定原因码表示。首投前的死亡和猎人行动按猎人自己的死因定位。当前首投、后续放逐和日间开枪不能进入当轮决定。
 
 [双狼决策](pair-decision.mjs)只在身份、角色配置、投票契约和证据满足要求时替换 `weigh`。模型按 28 个狼对给出 `audit.pair.logits`，每组合法身份按所属狼对取一次分数。世界枚举器以合法组合的最高分为基准换算相对权重。`audit.pair.applied` 和 `reason` 分别记录是否使用和未使用的原因。
 
-[整桌票向](ballot-forecast.mjs)与[计票推演](ballot-distribution.mjs)供离线评测使用。`createVoteEstimator(model, encoderBytes)` 校验 CNN 文件后返回预测函数。每行对应一个存活席，含本席，分布以未弃票为条件。调用 `createBallotProjector()(view, forecast)` 时自动排除本席。只在条件推演中显式传入第三个参数 `{ assumed: { 2: 3 } }`，表示假设 2 号投 3 号。推演不从时间线提取当轮实投。若单独比较候选评分，先从支持票里移除本席和已指定投法的席位。
+旧版 [CNN 票向](ballot-forecast.mjs)与[计票推演](ballot-distribution.mjs)供离线评测使用。`createVoteEstimator(model, encoderBytes)` 校验 CNN 文件后返回预测函数。每行对应一个存活席，含本席，分布以未弃票为条件。调用 `createBallotProjector()(view, forecast)` 时自动排除本席。只在条件推演中显式传入第三个参数 `{ assumed: { 2: 3 } }`，表示假设 2 号投 3 号。推演不从时间线提取当轮实投。若单独比较候选评分，先从支持票里移除本席和已指定投法的席位。
 
 [设计说明](../docs/adr/0007-first-ballot.md)与[评测记录](../docs/research/first-ballot.md)给出适用范围、误差和复测条件。

@@ -22,6 +22,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { claimRoles, targets } from './core/speech-fields.mjs';
 import { pairFeatures } from './core/pair-weight.mjs';
+import { tableFixture } from './test/table-fixtures.mjs';
 const env = {};
 function save(key, model) {
   const file = join(process.env.HOME, key + '.json');
@@ -32,6 +33,7 @@ function save(key, model) {
 }
 const zeros = n => Buffer.alloc(n * 4).toString('base64');
 for (const boardSize of [8, 12]) {
+  save(boardSize === 8 ? 'EIGHT_TABLE' : 'TWELVE_TABLE', tableFixture(boardSize));
   const fields = [...claimRoles(boardSize), ...targets];
   save(boardSize === 8 ? 'SEMANTIC' : 'TWELVE_CNN', {
     format: boardSize === 8 ? 'seat-cnn-v1' : 'seat-cnn-v2', boardSize, fields,
@@ -90,40 +92,156 @@ class SemanticProbe(unittest.TestCase):
         with patch.dict(os.environ, config, clear=True):
             return model_environment(parse_args(['.', '--game', *flags]))
 
+    def matches(self, models):
+        run = self.node(MATCH, models)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        (self.root / 'stderr').touch()
+        games = []
+        for i, count in enumerate(json.loads(run.stdout)):
+            probe = GameProbe(twelve=bool(i))
+            probe.accepted = count
+            env = dict(self.env, TIANYI_STATE_DIR=str(self.root / f'state-{i}'), **models)
+            games.append((probe, env))
+        return games
+
+    def test_coordination_is_explicit_and_only_pinned_at_twelve_seats(self):
+        config = {'TIANYI_TWELVE_COORDINATION': 'shared-v1'}
+        self.assertEqual(self.select(config, '--twelve'), {})
+        self.assertEqual(self.select({}, '--twelve', '--coordinate'), config)
+        with self.assertRaises(SystemExit), patch('sys.stderr', io.StringIO()):
+            self.select(config, '--coordinate')
+        for probe, env in self.matches(config):
+            result = semantic_summary(probe, env)
+            self.assertEqual(result.get('coordination'), 'shared-v1' if probe.twelve else None)
+            if probe.twelve:
+                with self.assertRaisesRegex(Exception, 'coordination version mismatch'):
+                    semantic_summary(probe, {k: v for k, v in env.items() if k not in config})
+
+    def test_semantic_scope_requires_explicit_twelve_seat_models(self):
+        config = json.loads(self.node(FIXTURES).stdout)
+        key = 'TIANYI_TWELVE_SEMANTIC_SCOPE'
+        flags = ('--twelve', '--twelve-semantic')
+        option = ('--twelve-semantic-scope', 'skills-v1')
+        models = self.select(config | {key: 'strike-shot-v1'}, *flags)
+        self.assertNotIn(key, models)
+        self.assertEqual(self.select(config, *flags, *option), models | {key: 'skills-v1'})
+        for missing in models:
+            with self.subTest(missing=missing), self.assertRaisesRegex(ProbeError, 'missing local model'):
+                self.select(config | {missing: ''}, *flags, *option)
+        for invalid in [('--semantic', '--twelve-semantic', *option), ('--twelve', '--twelve-table', *option),
+                        (*flags, option[0], ''), (*flags, option[0], 'unknown')]:
+            with self.subTest(invalid=invalid), patch('sys.stderr', io.StringIO()), self.assertRaises(SystemExit):
+                self.select(config, *invalid)
+
+    def test_skills_model_runs_once_per_guard_night(self):
+        self.check_guard_scope('skills-v1', 4)
+
+    def test_strike_shot_model_stays_pinned_but_idle_for_guard(self):
+        self.check_guard_scope('strike-shot-v1', 0)
+
+    def check_guard_scope(self, scope, active):
+        config = json.loads(self.node(FIXTURES).stdout)
+        models = self.select(config, '--semantic', '--pairs', '--twelve', '--twelve-semantic',
+                             '--twelve-table', '--twelve-semantic-scope', scope)
+        for probe, env in self.matches(models):
+            summary = semantic_summary(probe, env)
+            self.assertEqual(summary.get('semantic_scope'), scope if probe.twelve else None)
+            self.assertEqual(summary['estimates'] > 0, not probe.twelve or bool(active))
+            if not probe.twelve:
+                self.assertNotIn('semantic_active_turns', summary)
+                continue
+            self.assertEqual(summary['semantic_active_turns'], active)
+            self.assertEqual(summary['table_turns'], 4)
+            self.assertTrue(summary['rule_votes'])
+            self.check_scope_replay(probe, env)
+
+    def check_scope_replay(self, probe, env):
+        rows, first, last = probe.local_snapshot(env)
+        records = [json.loads(row[2]) for row in rows]
+        turns = [r for r in records if r['type'] == 'turn']
+        guard = turns[0]['audit']
+        vote = next(r['audit'] for r in turns if r['action']['actionType'].startswith('DAY_VOTE'))
+
+        def reject(error):
+            altered = [(row[0], row[1], json.dumps(r)) for row, r in zip(rows, records)]
+            with patch.object(probe, 'local_snapshot', return_value=(altered, first, last)):
+                with self.assertRaisesRegex(ProbeError, error):
+                    semantic_summary(probe, env)
+
+        with patch.dict(records[-1]['versions']):
+            del records[-1]['versions']['semanticScope']
+            reject('semantic scope mismatch')
+        with patch.dict(vote, semanticScope='unknown'):
+            reject('semantic activation mismatch')
+        with patch.dict(guard, semanticActive=not guard['semanticActive']):
+            reject('semantic activation mismatch')
+        with patch.dict(vote, semanticVersion=records[0]['versions']['semanticVersion']):
+            reject('semantic replay mismatch')
+        with patch.dict(vote['evidence'], voteSource='rules'):
+            reject('unexpected vote source')
+        with patch.dict(vote['evidence'], statements=[{'estimate': {}}]):
+            reject('unexpected speech estimates')
+
     def test_only_requested_files_are_selected(self):
         config = json.loads(self.node(FIXTURES).stdout)
         self.assertEqual(self.select(config), {})
         self.assertEqual(self.select(config, '--twelve'), {})
         eight = self.select(config, '--semantic')
         twelve = self.select(config, '--twelve', '--twelve-semantic')
+        eight_table = self.select(config, '--eight-table')
+        table = self.select(config, '--twelve', '--twelve-table')
         self.assertEqual(len(eight), 2)
         self.assertEqual(len(twelve), 4)
+        self.assertEqual(set(table), {'TIANYI_TWELVE_TABLE_FILE', 'TIANYI_TWELVE_TABLE_SHA256'})
+        self.assertEqual(set(eight_table), {'TIANYI_EIGHT_TABLE_FILE', 'TIANYI_EIGHT_TABLE_SHA256'})
+        self.assertEqual(self.select(config, '--eight-table', '--twelve-table'), eight_table | table)
+        self.assertEqual(self.select(config, '--twelve', '--twelve-semantic', '--twelve-table'), twelve | table)
         self.assertFalse(eight.keys() & twelve.keys())
-        for key in twelve:
+        flags = ('--twelve', '--twelve-semantic', '--twelve-table', '--eight-table')
+        for key in twelve | table | eight_table:
             with self.subTest(key=key), self.assertRaisesRegex(ProbeError, '^missing local model configuration$'):
-                self.select({**config, key: ''}, '--twelve', '--twelve-semantic')
+                self.select({**config, key: ''}, *flags)
             with self.subTest(key=key), self.assertRaisesRegex(ProbeError, '^invalid local model configuration$'):
-                self.select({**config, key: 'malformed'}, '--twelve', '--twelve-semantic')
-        for flags in [('--semantic', '--twelve'), ('--twelve-semantic',), ('--twelve-semantic', '--twelve', '--pairs')]:
+                self.select({**config, key: 'malformed'}, *flags)
+        for flags in [('--semantic', '--twelve'), ('--twelve-semantic',), ('--twelve-table',), ('--eight-table', '--twelve'),
+                      ('--semantic', '--pairs', '--eight-table'), ('--semantic', '--pairs', '--eight-table', '--twelve'),
+                      ('--twelve-semantic', '--twelve', '--pairs')]:
             with self.subTest(flags=flags), patch('sys.stderr', io.StringIO()), self.assertRaises(SystemExit):
                 self.select(config, *flags)
+        for option in ('--eight-table', '--twelve-table'):
+            with self.subTest(option=option), patch('sys.stderr', io.StringIO()), self.assertRaises(SystemExit):
+                parse_args(['.', option])
+
+    def test_evidence_and_table_select_only_the_active_board(self):
+        config = json.loads(self.node(FIXTURES).stdout)
+        shared = dict(TIANYI_EVIDENCE_DIR=str(self.root), TIANYI_ONNX_ROOT=str(self.root))
+        for board, flags in [('EIGHT', ['--eight-table']), ('TWELVE', ['--twelve', '--twelve-table'])]:
+            evidence = {f'TIANYI_{board}_EVIDENCE_FILE': str(self.root / 'manifest.json'),
+                        f'TIANYI_{board}_EVIDENCE_SHA256': 'a' * 64}
+            selected = self.select(config | shared | evidence, *flags, '--evidence')
+            self.assertEqual(selected, shared | evidence | self.select(config, *flags))
+
+    def test_speech_models_keep_the_original_vote_path_by_default(self):
+        config = json.loads(self.node(FIXTURES).stdout)
+        speech = self.select(config, '--semantic', '--twelve-semantic')
+        for probe, env in self.matches(speech):
+            summary = semantic_summary(probe, env)
+            self.assertGreater(summary['estimates'], 0)
+            self.assertNotIn('loaded_table', summary)
+            self.assertNotIn('table_turns', summary)
 
     def test_same_process_pins_each_game_and_rejects_cross_board_hashes(self):
         config = json.loads(self.node(FIXTURES).stdout)
-        both = self.select(config, '--semantic', '--pairs', '--twelve-semantic')
-        run = self.node(MATCH, both)
-        self.assertEqual(run.returncode, 0, run.stderr)
-        (self.root / 'stderr').touch()
-        for i, count in enumerate(json.loads(run.stdout)):
-            probe = GameProbe(twelve=bool(i))
-            probe.accepted = count
-            env = dict(self.env, TIANYI_STATE_DIR=str(self.root / f'state-{i}'), **both)
+        both = self.select(config, '--semantic', '--pairs', '--twelve-semantic', '--twelve-table')
+        for i, (probe, env) in enumerate(self.matches(both)):
             summary = semantic_summary(probe, env)
             self.assertTrue(summary['loaded_eight'] and summary['loaded_twelve'] and summary['loaded_pairs'])
             self.assertEqual(summary['seats'], 12 if i else 8)
-            self.assertEqual(summary['pinned_records'], count)
+            self.assertEqual(summary['pinned_records'], probe.accepted)
             self.assertGreater(summary['estimates'], 0)
             self.assertEqual(summary['rule_votes'], bool(i))
+            self.assertTrue(summary['loaded_table'])
+            self.assertEqual(summary['table_turns'], 4 if i else 0)
             rows, first, last = probe.local_snapshot(env)
             altered = [list(row) for row in rows]
             for row in altered:
@@ -149,14 +267,109 @@ class SemanticProbe(unittest.TestCase):
                     with self.assertRaises(ProbeError):
                         semantic_summary(probe, env | {key: '0' * 64})
 
-    def test_both_loaders_reject_inactive_model_corruption_at_startup(self):
+    def test_table_only_checks_every_vote_and_rejects_altered_audits(self):
         config = json.loads(self.node(FIXTURES).stdout)
-        for key in ('SEMANTIC', 'TWELVE_CNN', 'TWELVE_SEQUENCE'):
-            result = self.node(MATCH, config | {f'TIANYI_{key}_SHA256': '0' * 64})
+        tables = self.select(config, '--eight-table', '--twelve-table')
+        for probe, env in self.matches(tables):
+            with self.subTest(twelve=probe.twelve):
+                summary = semantic_summary(probe, env)
+                self.assertFalse(summary['loaded_twelve'] or summary['loaded_eight'] or summary['loaded_pairs'])
+                self.assertEqual(summary['estimates'], 0)
+                self.assertGreater(summary['table_turns'], 0)
+                self.check_table_audits(probe, env)
+
+    def check_table_audits(self, probe, env):
+        rows, first, last = probe.local_snapshot(env)
+        records = [json.loads(row[2]) for row in rows]
+        vote = next(r for r in records if r['type'] == 'turn' and 'tableVote' in r['audit'])
+        other = next(r for r in records if r['type'] == 'turn' and 'tableVote' not in r['audit'])
+
+        def reject(error):
+            altered = [(row[0], row[1], json.dumps(r)) for row, r in zip(rows, records)]
+            with patch.object(probe, 'local_snapshot', return_value=(altered, first, last)):
+                with self.assertRaisesRegex(ProbeError, error):
+                    semantic_summary(probe, env)
+
+        for field, key, error in [
+            (records[-1]['versions'], 'tableVersion', 'table version mismatch'),
+            (other['audit'], 'tableVersion', 'table replay mismatch'),
+            (vote['audit'], 'tableVote', 'missing or inconsistent table vote'),
+            (vote['audit']['alternatives'][-1]['consequences'], 'exileChange', 'invalid table exile change'),
+        ]:
+            with self.subTest(key=key, error=error), patch.dict(field):
+                del field[key]
+                reject(error)
+        with patch.dict(other['audit'], tableVote=vote['audit']['tableVote']):
+            reject('unexpected table vote')
+        with patch.dict(vote['view'], round=2, pk=True):
+            reject('unexpected table vote')
+        if not probe.twelve:
+            with patch.dict(vote['audit']['tableVote'], sheriffSeat=1):
+                reject('missing or inconsistent table vote')
+            with patch.dict(vote['view'], role='WOLF'):
+                reject('expected eight-seat villager')
+
+    def test_table_models_are_pinned_to_their_own_board(self):
+        config = json.loads(self.node(FIXTURES).stdout)
+        tables = self.select(config, '--semantic', '--eight-table', '--twelve-table')
+        for probe, env in self.matches(tables):
+            key = 'TIANYI_TWELVE_TABLE_SHA256' if probe.twelve else 'TIANYI_EIGHT_TABLE_SHA256'
+            other = 'TIANYI_EIGHT_TABLE_SHA256' if probe.twelve else 'TIANYI_TWELVE_TABLE_SHA256'
+            summary = semantic_summary(probe, env)
+            self.assertGreater(summary['table_turns'], 0)
+            self.assertEqual(summary['estimates'] > 0, not probe.twelve)
+            self.assertFalse(summary['loaded_pairs'])
+            self.assertNotIn(env[key], json.dumps(summary))
+            with self.assertRaisesRegex(ProbeError, 'table version mismatch'):
+                semantic_summary(probe, env | {key: env[other]})
+            self.assertEqual(semantic_summary(probe, env | {other: '0' * 64}), summary)
+
+    def test_eight_table_is_isolated_from_twelve_speech(self):
+        config = json.loads(self.node(FIXTURES).stdout)
+        models = self.select(config, '--eight-table', '--twelve-semantic')
+        for probe, env in self.matches(models):
+            summary = semantic_summary(probe, env)
+            self.assertEqual(summary['table_turns'] > 0, not probe.twelve)
+            self.assertEqual(summary['estimates'] > 0, probe.twelve)
+
+    def test_loaders_reject_inactive_model_corruption_at_startup(self):
+        config = json.loads(self.node(FIXTURES).stdout)
+        models = self.select(config, '--semantic', '--twelve-semantic', '--eight-table', '--twelve-table')
+        for key in ('SEMANTIC', 'TWELVE_CNN', 'TWELVE_SEQUENCE', 'EIGHT_TABLE', 'TWELVE_TABLE'):
+            result = self.node(MATCH, models | {f'TIANYI_{key}_SHA256': '0' * 64})
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('INVALID_', result.stderr)
             self.assertNotIn(str(self.root), result.stderr)
             self.assertFalse((self.root / 'state-0').exists())
+
+    def test_loaders_reject_mixed_table_files_and_pair_weights(self):
+        config = json.loads(self.node(FIXTURES).stdout)
+        eight = self.select(config, '--eight-table')
+        twelve = self.select(config, '--twelve', '--twelve-table')
+        pairs = self.select(config, '--semantic', '--pairs')
+        for models, error in [
+            (eight | pairs, 'PAIR_CONFIG'),
+            ({'TIANYI_EIGHT_TABLE_FILE': eight['TIANYI_EIGHT_TABLE_FILE']}, 'TABLE_CONFIG'),
+            ({'TIANYI_EIGHT_TABLE_SHA256': eight['TIANYI_EIGHT_TABLE_SHA256']}, 'TABLE_CONFIG'),
+            ({k.replace('EIGHT', 'TWELVE'): v for k, v in eight.items()}, 'INVALID_TABLE_MODEL'),
+            ({k.replace('TWELVE', 'EIGHT'): v for k, v in twelve.items()}, 'INVALID_TABLE_MODEL'),
+        ]:
+            with self.subTest(error=error):
+                result = self.node(MATCH, models)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+                self.assertNotIn(str(self.root), result.stderr)
+                self.assertFalse((self.root / 'state-0').exists())
+
+        # 文件仍是有效的同板网络，修改参数后必须按原配置摘要拒绝启动。
+        path = Path(eight['TIANYI_EIGHT_TABLE_FILE'])
+        model = json.loads(path.read_bytes())
+        model['temperature'] = 2
+        path.write_text(json.dumps(model, separators=(',', ':')))
+        result = self.node(MATCH, eight)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('INVALID_TABLE_MODEL', result.stderr)
+        self.assertFalse((self.root / 'state-0').exists())
 
     @unittest.skipUnless(os.name == 'posix', 'Linux shell required')
     def test_private_wrapper_keeps_quoted_paths_out_of_arguments(self):

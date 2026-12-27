@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { standardEight, standardTwelve, twelveSeats } from '../core/board.mjs';
-import { decide } from '../core/engine.mjs';
+import { createDecider, decide, twelveVersions, versions } from '../core/engine.mjs';
+import { loadPlayer } from '../adapters/dsh/local-model.mjs';
 import { scoreTwelve, twelveCandidates } from '../core/twelve-actions.mjs';
 import { twelvePlan } from '../core/twelve-plans.mjs';
 import { express } from '../core/speech.mjs';
@@ -19,14 +20,14 @@ const pack = { teammates: [1, 4, 7] };
 const others = twelveSeats.filter(s => s !== selfSeat);
 const king = 'WHITE_WOLF_KING';
 
-function play(role, options, { privateInfo, ...changes } = {}) {
+function play(role, options, { privateInfo, ...changes } = {}, choose = decide) {
   const view = {
     selfSeat, role, counts: standardTwelve, alive: twelveSeats, events: [], day: 1, phase: 'day',
     round: 1, options, limits: { speech: 210 }, privateInfo: {
       checks: [], teammates: [], proposal: null, victim: null, ...privateInfo,
     }, ...changes,
   };
-  const result = decide(view);
+  const result = choose(view);
   validateAction(view, result.action);
   return result;
 }
@@ -34,6 +35,55 @@ function play(role, options, { privateInfo, ...changes } = {}) {
 test('八人不接入十二人专属动作，通用窗口交还原候选器', () => {
   assert.equal(twelveCandidates({ counts: standardEight, options: [option('DAY_SPEAK')] }), undefined);
   assert.throws(() => twelveCandidates({ counts: standardEight, options: [option('GUARD_PASS')] }), /配置/);
+});
+
+test('分项语义按合法菜单启用，调换顺序、只剩放弃、合并王爆都保持原路径', () => {
+  const events = [{ type: 'speech', day: 1, round: 1, seat: 2, text: '我是预言家，3号是查杀。' }];
+  const cases = [
+    ['both', 'WOLF', [option('WOLF_STRIKE', others)]],
+    ['both', king, [option('WOLF_STRIKE', others)]],
+    ['both', 'HUNTER', [option('HUNTER_SHOOT', others), option('HUNTER_PASS')]],
+    ['both', 'HUNTER', [option('HUNTER_PASS')]],
+    ['skills', 'SEER', [option('SEER_CHECK', others), option('SEER_SKIP_CHECK')]],
+    ['skills', 'GUARD', [option('GUARD_ACT', others), option('GUARD_PASS')]],
+    ['skills', 'GUARD', [option('GUARD_PASS')]],
+    ['skills', 'WITCH', [option('WITCH_SAVE', [3]), option('WITCH_SKIP_SAVE')]],
+    ['skills', 'WITCH', [option('WITCH_SKIP_SAVE')]],
+    ['skills', 'WITCH', [option('WITCH_POISON', others), option('WITCH_SKIP_POISON')]],
+    ['skills', king, [option('WOLF_KING_PASS'), option('WOLF_KING_EXPLODE', others)]],
+    ['rules', king, [option('DAY_SPEAK'), option('WOLF_KING_EXPLODE', others)]],
+    ['rules', king, [sheriffSpeech, option('WOLF_KING_EXPLODE', others)]],
+    ['rules', 'GUARD', [option('DAY_SPEAK')]],
+    ['rules', 'GUARD', [option('DAY_VOTE', others), option('DAY_VOTE_ABSTAIN')]],
+    ['rules', 'GUARD', [option('SHERIFF_VOTE', [2, 3])]],
+    ['rules', 'GUARD', [option('LAST_WORD')]],
+  ];
+  let calls = 0;
+  const model = { ...twelveVersions, semanticVersion: 'synthetic', classify() { calls++; return []; } };
+  const full = createDecider(model);
+  for (const semanticScope of ['skills-v1', 'strike-shot-v1']) {
+    const scoped = createDecider({ ...model, semanticScope });
+    for (const [mode, role, menu] of cases) {
+      const active = mode === 'both' || (mode === 'skills' && semanticScope === 'skills-v1');
+      for (const options of menu.length === 1 ? [menu] : [menu, menu.toReversed()]) {
+        const night = options.some(o => /^(WOLF_STRIKE|GUARD_|WITCH_|SEER_)/.test(o.actionType));
+        const changes = { events, day: 2, phase: night ? 'night' : 'day', sheriffSeat: null,
+          privateInfo: [king, 'WOLF'].includes(role) ? pack : role === 'WITCH' ? { victim: 3 } : {} };
+        const reference = play(role, options, changes, active ? full : decide);
+        calls = 0;
+        const { action, audit } = play(role, options, changes, scoped);
+        const { semanticActive, semanticScope: scope, ...rest } = audit;
+        assert.equal(scope, semanticScope);
+        assert.equal(semanticActive, active);
+        assert.equal(calls, Number(active));
+        assert.deepEqual({ action, audit: rest }, reference);
+      }
+    }
+  }
+  const config = { ...model, semanticScope: 'skills-v1' };
+  for (const invalid of [{ ...config, ...versions }, { ...twelveVersions, semanticScope: 'skills-v1' },
+    { ...config, semanticScope: 'any' }]) assert.throws(() => createDecider(invalid), /作用域/);
+  assert.throws(() => createDecider(config)({ counts: standardEight }), /作用域/);
 });
 
 test('估计舍入到边界时，警投理由仍区分倾向与已知身份', () => {
@@ -189,4 +239,36 @@ test('警徽窗口不补日期，明确传给可信席，否则撕徽，两个�
     ...changes, privateInfo: { checks: [{ day: 2, seat: 10, wolf: false }] },
   });
   assert.deepEqual(future.action.actionData, { destroyBadge: true });
+});
+
+test('显式启用协调时两名在场狼同分不再交换刀口，只把平台明列的本席提案计一次', () => {
+  const player = loadPlayer({ TIANYI_TWELVE_COORDINATION: 'shared-v1' });
+  assert.equal(player.forBoard(standardTwelve).versions.coordinationVersion, 'shared-v1');
+  assert.equal(player.forBoard(standardEight).versions.coordinationVersion, undefined);
+  assert.throws(() => loadPlayer({ TIANYI_TWELVE_COORDINATION: 'yes' }), /COORDINATION_CONFIG/);
+  const alive = twelveSeats.filter(s => ![10, 12].includes(s));
+  const options = [option('WOLF_STRIKE', alive)];
+  function strike(seat, mine, other, reverse = false, choose = player.decide) {
+    const teammate = seat === 1 ? 5 : 1;
+    const teammates = [teammate, 10, 12];
+    const privateInfo = { teammates: reverse ? teammates.toReversed() : teammates,
+      ...(other && { proposals: [{ seat: teammate, target: other }], proposal: other }),
+      ...(mine && { selfProposal: mine }) };
+    return play('WOLF', options, { phase: 'night', day: 3, alive, selfSeat: seat,
+      events: [12, 10].map((s, i) => ({ day: i + 1, type: 'death', seat: s, phase: 'day', cause: 'exile' })),
+      round: other ? 2 : 1, privateInfo, coordinateStrike: true }, choose);
+  }
+  const pick = (...args) => strike(...args).action.actionData.targetSeat;
+  assert.equal(pick(1, 4, 8, false, decide), 8);
+  assert.equal(pick(5, 8, 4, false, decide), 4);
+  assert.equal(pick(1), pick(5));
+  assert.equal(pick(1), pick(1, 4, null, true));
+  assert.equal(pick(1, 4, 8), pick(5, 8, 4, true));
+  const { audit, action } = strike(1, 4, 8);
+  assert.equal(audit.coordinationVersion, 'shared-v1');
+  assert.equal(audit.alternatives.find(a => a.target === 4).support, 0);
+  assert.equal(audit.alternatives.find(a => a.target === 8).support, 1);
+  assert.match(action.speech, /上轮提议刀8号/);
+  assert.equal(pick(1, undefined, 8), 8);
+  assert.equal(pick(1, 5, 8), 8);
 });

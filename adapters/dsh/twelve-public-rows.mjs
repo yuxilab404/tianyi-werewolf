@@ -1,4 +1,5 @@
 import { twelveSeats } from '../../core/board.mjs';
+import { missingSpeech } from '../../core/visibility.mjs';
 import { check } from './contract.mjs';
 
 function seat(id) {
@@ -94,9 +95,9 @@ function speech(row, section, line) {
     (m[4] === '遗言') === (section === '白天遗言'), 'SPEECH_GROUP');
   const text = m[5].replaceAll('\uE000', '\n');
   const actor = seat(m[3]);
-  const missed = text.match(/^系统(超时|熔断|异常)未发言。?$/);
+  const missed = missingSpeech(text);
   row.speeches[section].push(missed
-    ? { type: 'missedSpeech', day: row.day, seat: actor, outcome: system[missed[1]] }
+    ? { type: 'missedSpeech', day: row.day, seat: actor, outcome: system[missed] }
     : { type: 'speech', day: row.day, seat: actor, text });
 }
 

@@ -36,8 +36,10 @@ test('双板同一处改向切断预测、公开引用和次日追责，后置�
           assert.equal(shown(...parts, cast).ballots[0].promised, null, text);
         }
         const renewed = speech(text + '我决定投1号。');
-        assert.equal(shown(renewed).announced[4], 1, text);
-        assert.equal(shown(renewed, cast).ballots[0].promised, 1, text);
+        // 只命中已撤回的第一次提及，不能据此确认第二次独立表态。
+        const stale = classify && tail === '我撤回这句话。';
+        assert.equal(shown(renewed).announced[4], stale ? undefined : 1, text);
+        assert.equal(shown(renewed, cast).ballots[0].promised, stale ? null : 1, text);
       }
       const ref = speech('我是预言家。我投1号。我的票改给2号。上一句是口误。');
       assert.equal(shown(ref).claims[4], 'SEER');
@@ -108,9 +110,10 @@ test('同一段同方向以最后一次本人表态核对依赖和实投前承�
     for (const text of ['说不清楚，我投1号。【行动计划】我投1号。', '说不清楚，我投1号。我决定投1号。',
       '说不清楚，我投1号。刚才那句作废。我投1号。']) {
       const shown = proof(text, classify);
-      assert.equal(shown.announced[4], 1, text);
+      const stale = classify && text.includes('作废');
+      assert.equal(shown.announced[4], stale ? undefined : 1, text);
       assert.equal(shown.voteMentions, undefined, text);
-      assert.equal(proof(text, classify, cast).ballots[0].promised, 1, text);
+      assert.equal(proof(text, classify, cast).ballots[0].promised, stale ? null : 1, text);
     }
     const reverse = '我决定投1号。说不清楚，我投1号。';
     assert.equal(proof(reverse, classify).announced[4], undefined);

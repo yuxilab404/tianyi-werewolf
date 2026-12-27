@@ -154,7 +154,7 @@ for (const counts of [standardEight, standardTwelve]) {
     for (const [subject, kind] of [['票向', 'vote'], ['怀疑', 'suspect']]) {
       const events = [speech(4, '我投5号。我怀疑6号。我是平民。我刚才的' + subject + '不算。', 3)];
       const evidence = readTable({ ...base, events });
-      assert.equal(evidence.announced[4], 5);
+      assert.equal(evidence.announced[4], kind === 'vote' ? undefined : 5);
       assert.ok(evidence.signals.some(s => s.kind === 'suspect'));
       const shown = citationTable(evidence);
       assert.equal(shown.claims[4], 'VILLAGER');

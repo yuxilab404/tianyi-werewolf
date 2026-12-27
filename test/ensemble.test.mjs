@@ -406,6 +406,42 @@ test('只有旧样例省略配置时默认八人，人数相同但角色不符�
   }
 });
 
+test('十二人语义作用域随双权重锁定，局中不能在未调用模型的窗口换策略', t => {
+  const { config, dir, sha, digest } = modelWorkspace(t);
+  const env = scope => ({ TIANYI_TWELVE_SEMANTIC_SCOPE: scope });
+  for (const scope of ['', 'SKILLS', 'skills-v2', null]) {
+    assert.throws(() => loadPlayer({ ...config, ...env(scope) }), /TWELVE_SCOPE_CONFIG/);
+  }
+  assert.throws(() => loadPlayer(env('skills-v1')), /TWELVE_SCOPE_CONFIG/);
+  const full = loadPlayer(config);
+  const selected = scope => loadPlayer({ ...config, ...env(scope) });
+  const base = full.forBoard(standardTwelve).versions;
+  assert.equal(base.semanticVersion, 'twelve-split-v1:' + sha + ':' + digest);
+  assert.match(base.algorithmVersion, /-rule-votes$/);
+  const scopes = ['strike-shot-v1', 'skills-v1'];
+  const night = turn(guard, '第1夜守卫行动', { GUARD_ACT: [10], GUARD_PASS: [] });
+  for (const scope of scopes) {
+    const player = selected(scope);
+    assert.deepEqual(player.forBoard(standardEight).versions, full.forBoard(standardEight).versions);
+    const bound = player.forBoard(standardTwelve);
+    assert.deepEqual(bound.versions, { ...base, semanticScope: scope });
+    const send = (text, player) => playTask({ directory: dir, sessionId: scope, text, player });
+    send(opening(guard), player);
+    const brief = parseTask(opening(guard)).brief;
+    assert.equal(bound.decide(parseTask(night, brief).view).audit.semanticActive, scope === 'skills-v1');
+    assert(send(night, selected(scope)));
+    const { audit } = bound.decide(parseTask(speak, brief).view);
+    assert.equal(audit.semanticActive, false);
+    assert.equal(audit.semanticScope, scope);
+    assert.equal('semanticVersion' in audit, false);
+    assert.equal('voteSource' in audit.evidence, false);
+    for (const changed of [full, selected(scopes.find(s => s !== scope))]) {
+      assert.throws(() => send(speak, changed), /VERSION_MISMATCH/);
+    }
+    assert.equal(send(speak, selected(scope)).actionType, 'DAY_SPEAK');
+  }
+});
+
 test('同席重启只核对本局板型的权重，八席与十二席独立切换和恢复', t => {
   const { dir, save, config, cnn, sequence } = modelWorkspace(t);
   const [file, sha] = save('eight.json', ensemble(8));

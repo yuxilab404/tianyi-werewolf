@@ -15,6 +15,47 @@ node scripts/soak.mjs --seconds 86400 --interval-seconds 3 --progress-seconds 60
 
 [scoring.mjs](scoring.mjs) 的 `replayPoints(records, decideFn)` 按原先顺序重建单局各决策点，只给替换算法当时可见的信息和先前的原局决定。`scorePoints(points, { roles, votes })` 对照独立的揭晓身份与实际票型。票型用 `day、round、seat、target` 关联。主动弃票的目标填 `null`，超时与未揭晓的记录不补成弃票。按决策点和座位统计已核实数、预测覆盖率、命中率与身份估计的 Brier 分数。
 
+## 从发言、投票到终局
+
+从仓库根目录用 Node.js 24 运行。下列命令使用合成牌局和本地规则。见[整局对照](../docs/research/game-outcomes.md)。[首投回放](../docs/research/speech-evidence.md)固定他人实票，只评当轮。[单次干预](../docs/research/twelve-speech-probe.md)只换一个动作，此后全桌重做决策。从开局换策略时，首次投票前就可能看到不同证据。整局按发牌配对，估算区间时同牌的席位和桌型一起重抽。
+
+```sh
+node scripts/twelve-paired.mjs --start 1 --deals 2 --verify
+node scripts/twelve-paired.mjs --start 1 --deals 2 --whole
+node evaluation/twelve-arena-probe.mjs 2
+node evaluation/twelve-guard-probe.mjs 2
+node evaluation/twelve-king-probe.mjs 2 527201
+node evaluation/twelve-vote-path-probe.mjs
+node evaluation/late-vote-probe.mjs
+node --test test/late-vote-value.test.mjs test/wolf-majority.test.mjs
+```
+
+- [单席对照](../docs/research/twelve-paired.md)默认撤掉票向预测。前两条各用两副牌，检查分叉位置、改票、放逐和终局。[裁判探针](twelve-arena-probe.mjs)另在可用的首日窗口切换投票与弃票。对手见[压力桌](twelve-council.mjs)和[近似与偏移桌](../docs/research/twelve-wild.md)。[守卫对照](../docs/research/twelve-guard.md)只换守卫一席的守护排序，完整合成留出批使用参数 `320`。
+- [票簿分叉](twelve-vote-path-probe.mjs)检查当日放逐相同、后续发言和胜方不同的分支。[五席残局](late-vote-probe.mjs)在相同投前视图下交换两名好人的身份，按假设权重比较争平、当日出局和终局价值。[狼方票权](wolf-majority.mjs)只在队友使用相同约定且全部出票时检验协同。残局估值及整队约定分别见[估值测试](../test/late-vote-value.test.mjs)和[多数票测试](../test/wolf-majority.test.mjs)。
+- 另测对手时，可用 `node evaluation/twelve-council-probe.mjs engine` 生成逐局 JSONL，保存后把文件名传给 `node evaluation/twelve-council-report.mjs --engine`。同一汇总器用 `--mechanisms` 读取[分项去除历史和公开信号](twelve-mechanisms-probe.mjs)的输出，用 `--stress` 读取[压力变化](twelve-pressure-probe.mjs)的输出。各批独立生成、单独汇总。
+
+白狼王的[技能时点对照](../docs/research/king-outcomes.md)仅替换被测席。依次传入发牌数和起始种子。开启警选自爆窗口和警上首位抽签，分别统计提交、生效、吞徽、次夜用毒和终局。四种策略各自走完全局。
+
+### 发言顺位和听众反应
+
+```sh
+node --test test/listener-prefix.test.mjs test/speech-action.test.mjs test/ballot-listener.test.mjs
+node evaluation/twelve-speech-probe.mjs 1 47001
+```
+
+- [听众票向](listener-prefix.mjs)要求调用者提供本席开口前可信的当日普通首轮前缀。只对已发言且有正文的在场者，估计投给各席的条件概率。未发言者用空占位，按剩余席号正反序试算并报告最大差距。已经说过话的席位仍可投票，能否再答话取决于后续发言顺位。这项压力测试未校准个人改票概率。
+- [发言行动原型](speech-action.md)按已审定内容试算平票、复投和反向改票，新增争票请求另作离线核对。将发牌数增至 24 复核[预设发言窗口](../docs/research/twelve-speech-probe.md)，比较加请求前后的文字、听众实投和终局。首测只检验脚本内置候选话术，原型试算的接受率属于假设。
+- [逐票答复](../docs/research/ballot-listener.md)沿用[预登记](../docs/research/ballot-listener-plan.md)的训练和留出种子。追加压力桌时，先将 `node evaluation/ballot-listener-score.mjs --details` 的标准输出保存为一份 JSON，再用 `node evaluation/ballot-listener-pressure.mjs 文件路径` 读取。追加桌复用混合池的发牌，先核对两桌是否有相同提问机会。配对分支的选票不同才能记为改票，用同一听众策略的泛答组作基线。
+
+### 发言归属与跨日证据
+
+[合成主张](act-language/README.md)按语境族拆分，验证本轮本人自称守卫和查杀两种说法。按目录说明先生成再核对，冻结摘要仅验证语料。另在仓库根目录执行下列命令核查[跨夜报验](../docs/adr/0042-report-night.md)、[十二人神职名额](../docs/adr/0043-occupied-claims.md)和实投引用。合成回归只核对当时可见证据的使用范围。
+
+```sh
+node --test test/cross-night-reports.test.mjs test/night-claims.test.mjs test/occupied-claims.test.mjs
+node --test test/claim-time.test.mjs test/claim-withdrawal.test.mjs test/ballot-shift.test.mjs test/vote-causality.test.mjs
+```
+
 ## 核对发言理解
 
 使用[训练输入格式](../training/README.md)，每次评测一种板型。用 `8` 或 `12` 指明开局人数。默认只评规则，按[模型配置](../adapters/dsh/README.md)设置模型文件与摘要后，另报同一批样例的模型结果。
@@ -53,6 +94,38 @@ node evaluation/twelve-ballot-probe.mjs
 ```
 
 [合成裁判](twelve-table.mjs)核验一席守卫从开局到两轮赛后。身份探针用小局直接枚举核对各席边际，计票测试逐票核对放逐、复投和警长票，再分别测满场耗时与进程内存。命令行裁判 `node scripts/table.mjs --twelve` 每次输出一个任务，读取一行本席回复。官方连接器回环见[接入说明](../adapters/dsh/README.md)。
+
+## 跨轮报验和定票
+
+在仓库根目录用 Node 24 执行 `node evaluation/public-evidence-probe.mjs`，加 `--errors` 逐题看预期和实际输出。使用[手写合成题](public-evidence-cases.mjs)和默认本地规则，无需模型或外部数据。重复输入会报错。该命令用于诊断，退出状态只检查脚本和数据完整性。
+
+24 对 48 题共用部分前缀，是公开开发样例。每题只传 1 号当时可见的公共事件节选，未列出的发言和选票不补齐。
+
+- 十二人报验核对 6 号仍有效的结果和可公开引用的结果。夜次、目标、方向、原始事件下标须全部相符。
+- 八人补跳核对 3 号声明预言家前是否已被 6 号公开查杀。重述同一结果保留首次公开时点，撤回后重报从新发言起算。
+- 十二人定票核对 6 号本轮放逐的明确目标。警选、附条件、已投和其他轮次不算当前承诺。含放逐实投的题另核首轮承诺和实投。
+
+`exact` 按整题全对计，`both` 要求同对两题都对。`falseTriggers` 是阴性题误触发数，`misses` 是阳性题缺少至少一条答案的次数。`tp/fp/fn` 按条目计，方向或出处错误会同时多报一条、漏掉一条。首轮票线仅核有实投记录的子集。各项可能复用同一道题，不能累加为独立对局。
+
+## 合成检查
+
+在仓库根目录用 Node 24 运行。以下用例自带合成样例，评分进程测试使用临时替身。另可在 Linux 上做[原生推理回环](../adapters/dsh/README.md#先用合成模型回环)。
+
+```bash
+node --test test/table-model.test.mjs test/table-vote.test.mjs
+node --test test/speech-evidence.test.mjs test/evidence-worker.test.mjs test/team-rows.test.mjs
+node --test test/twelve-actions.test.mjs test/twelve-wolf-quotes.test.mjs
+```
+
+- 整桌票向检查两板权重隔离、未来实投不可见、票数和缺标签处理。
+- 识狼检查本席发言隔离、原文下标、身份硬约束和报民校准。子进程测试覆盖超时、取消、并发去重和纠错中断。用[离线狼队样例](../training/team_rows.mjs)检查身份揭晓只改变标签，逐席边际与运行端一致。候选队伍只在离线显式设置 `collectTeams: true` 时汇总。
+- 夜刀用狼席合成任务检查同分轮换、缺失本人提案和引文伪造。固定其他席的回应只能检验当轮配合，不能由此换算对局胜率。
+
+## 八人和十二人整桌票向
+
+[训练与评测命令](../training/README.md)用正式 Node 预测器。[`evaluateTableVotes`](table-vote.mjs)按日逐席计数，投给某席时才计算条件对数损失和多类别 Brier。报出单一首选的规则、高把握预测和补齐结果另列，禁止把缺标签算作弃票。用 `createTableModel(data, 8)` 或 `createTableModel(data, 12)` 加载同板权重，`games[].boardSize` 须一致。八人好人席限制适用于决策窗口，整桌预测评分仍覆盖两种阵营的选票。
+
+`scoreTableAction(view, audit, { roles, actual, missed })` 在决策完成后使用赛后标签。核实本席实投和当轮全部在场者的身份。其他席的投票记录不全时，只返回 `wolf`、`target` 和 `hit`。明确系统未投的席位传入 `missed`，主动弃票在 `actual` 中记为 `null`。标签齐全时固定其他人的票，枚举本席合法投法，十二人按警长票权重算。比较所选目标阵营、直接出局阵营、是否能改变直接出局者，以及所有合法选项的平均出局分布 Brier。按整局配对计算区间，复投和改票后的胜负未知。见[十二人对照结果](../docs/research/table-vote.md)。
 
 ## 八人普通首投
 
