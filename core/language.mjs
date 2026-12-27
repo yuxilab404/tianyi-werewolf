@@ -799,7 +799,7 @@ function selfComment(clause, size) {
   return 'uncertain';
 }
 
-function attribution(part, speaker, continuation, next, roles, previous) {
+function attribution(part, speaker, continuation, next, roles, previous, pointer = retrospective.exec(part.text)) {
   const { text } = part;
   // 反问指向话的来源，和要求别人评价一条已给出的报验不同。
   if (part.question && previous && !previous.end && !previous.fieldBoundary &&
@@ -809,7 +809,6 @@ function attribution(part, speaker, continuation, next, roles, previous) {
   if (part.colon || part.question || /[吗呢吧]$|是否|是不是/u.test(text)) return;
   // 时间前缀限定后面的条件，不回指刚才的独立声明。
   if (conditionIntro.test(clauseBody(text))) return;
-  const pointer = retrospective.exec(text);
   if (speechDenial(text)?.back ||
       pointer && /^(?:是|只是)(?:我(?:的)?|本人(?:的)?)?(?:(?:明天|明日|下[一1]?轮)的)?(?:发言稿|提问|问题)$/u.test(text.slice(pointer[0].length))) {
     return { single: true, exclude: true, disclaimed: true };
@@ -1024,9 +1023,11 @@ const staged = /^(?:跟(?:着?(?:[1-9]\d*号|他|她))?跳|假跳|跟读|试读|
 // 读稿动作与稿件必须同时成立。先辨认施事，再检查动宾关系。
 // “把”可以提前宾语。过去的经历若已独立成句，不替下一句指定来源。
 const scriptObject = /^(?:发言稿|稿(?:件|子)?|课文|脚本|范文|留言|台词|原文|对白|原话|语气|口气|口吻|发言)$/u;
-const readingAction = /(?:照着?[读念]|[跟试复朗][读念]|[读念]|过(?=[一两\d]遍)|演(?:示|练)?)(过)?(?:[一两\d](?:下|遍|次))?/u;
+const readingAction = /(?:照着?[读念]|[跟试复朗][读念]|[读念]|[转复]述|引用|过(?=[一两\d]遍)|演(?:示|练)?)(过)?(?:[一两\d](?:下|遍|次))?/u;
+const assignedReading = /^被(?:[1-9]\d*号|他|她|大家)?(?:要求|安排|指示|叫|请)(?:我)?/u;
 function scriptReading(text) {
   const body = clauseBody(text).replace(/^轮到(?=我)/u, '').replace(readingPrefix, '')
+    .replace(assignedReading, '')
     .replace(/^(?:替|帮|给)(?:大家|各位|你们?|他|她|[1-9]\d*号|新人)/u, '').replace(/了$/u, '');
   const action = readingAction.exec(body);
   if (!action) return;
@@ -1035,7 +1036,9 @@ function scriptReading(text) {
   const argument = action.index ? body.slice(1, action.index) : rest;
   const object = argument.replace(/^(?:[1-9]\d*号|你|他|她|别人|起跳|发言|说话)的?/u, '')
     .replace(/^[这那一1][份段篇句条个]/u, '');
-  if (scriptObject.test(argument) || scriptObject.test(object)) return action[1] ? 'past' : 'lead';
+  if (scriptObject.test(argument) || scriptObject.test(object) || speechSource.exec(argument)?.index === 0) {
+    return action[1] ? 'past' : 'lead';
+  }
 }
 
 // 引导语只有动作和原话来源，正文尚未出现。“6号的话”在这里是转述的宾语，
@@ -1045,12 +1048,15 @@ function narrationDirection(verb, part, previous, object) {
   const source = speechSource.exec(verb);
   const [prefix, planned] = readingPrefix.exec(verb);
   // 动作的次数与后文指定的句数分开处理。
-  const action = verb.slice(prefix.length, source?.index).replace(/(?:了|过)?(?:[一两\d](?:下|遍|次))?(?:而已|罢了)?$/u, '');
-  const reading = staged.exec(action);
+  const predicate = verb.slice(prefix.length, source?.index);
+  const assigned = assignedReading.exec(predicate);
+  const action = predicate.slice(assigned?.[0].length ?? 0)
+    .replace(/(?:了|过)?(?:[一两\d](?:下|遍|次))?(?:的|而已|罢了)?$/u, '');
+  const reading = staged.exec(action) ?? readingAction.exec(action);
   const cue = reading ?? relay.exec(action) ?? illustrationCue(action);
   if (!cue || cue[0] !== action) return;
   // 明确回指和无宾语的跟读说明修饰刚才的声明。预告、冒号或另起的转述引出下文。
-  if (!planned && !part.colon && previous && (previous.kind === 'claim' || check(previous.kind)) &&
+  if (!planned && !assigned && !part.colon && previous && (previous.kind === 'claim' || check(previous.kind)) &&
       (reading && !source && !object || object && retrospective.test(object[0]) || /刚才|刚刚|[只仅]/u.test(prefix))) return -1;
   return 1;
 }
@@ -1118,9 +1124,36 @@ function reviewContexts(parts, speaker) {
   }
 }
 
+// 对上文和下文的归属说明共用说话人、肯否及设例判定。转折词不改变所指。
+// 只限制紧邻的身份或查验，不能把“下句不是我说的”当作撤销本人的旧声明。
+const prospective = /^(?:以下|下面|接下来|下文)/u;
+function reportFrame(part, speaker, roles, previous) {
+  const text = part.text.replace(qualifier, '');
+  const ahead = prospective.exec(text);
+  const pointer = ahead ?? retrospective.exec(text);
+  if (pointer) {
+    const source = attribution({ ...part, text, colon: false }, speaker, null, null, roles, previous, pointer);
+    if (source?.exclude) {
+      const subject = text.split(attributionVerb, 1)[0];
+      return { direction: ahead ? 1 : -1, object: utterance.exec(subject) };
+    }
+    // 宾语前置时，指代短语后的“我跟读的”仍是对该段原话的说明。
+    if (!ahead && pointer[1]) {
+      const predicate = text.slice(pointer[0].length).replace(/^话/u, '');
+      if (predicate.endsWith('的') && narrationDirection(predicate, part, previous) < 0) return { direction: -1 };
+    }
+  }
+  if (denial.test(text) || /别(?!人)|勿|停止|禁止|无需|拒绝/u.test(text)) return;
+  const object = utterance.exec(text);
+  const verb = object ? text.slice(0, object.index) : text;
+  const direction = narrationDirection(verb, part, previous, object);
+  if (direction || requestVerb.test(verb) && !(part.end && object && retrospective.test(object[0])) ||
+      part.framed && object && relay.test(verb)) return { direction: direction ?? 1, object };
+}
+
 // 只有核对完旧的归属、回指和撤销后，才给连续报验附加引用限制。这里不修改
 // personal、mode 或撤销宾语，不能让跟读提示妨碍本人收回旧查杀。
-function restrictReportUse(parts, speaker, day) {
+function restrictReportUse(parts, speaker, day, roles) {
   let remaining = 0;
   let linked = false;
   for (const [i, part] of parts.entries()) {
@@ -1132,20 +1165,16 @@ function restrictReportUse(parts, speaker, day) {
       continue;
     }
     // 明确句数约束正文，问句和非报验句也占一句。引号和明确切回本人优先。
-    if (!remaining && c?.kind === 'unknown' && !part.question && !denial.test(text) &&
-        !/别(?!人)|勿|停止|禁止|无需/u.test(text)) {
-      const object = utterance.exec(text);
-      const verb = object ? text.slice(0, object.index) : text;
+    if (!remaining && c?.kind === 'unknown' && !part.question) {
       const previous = parts[i - 1]?.review;
-      const direction = narrationDirection(verb, part, previous, object);
-      if (direction < 0) {
-        previous.unendorsed = true;
+      const frame = reportFrame(part, speaker, roles, previous);
+      if (frame?.direction < 0) {
+        if (previous && (previous.kind === 'claim' || check(previous.kind))) previous.unendorsed = true;
         linked = false;
         continue;
       }
-      if (direction > 0 || requestVerb.test(verb) && !(part.end && object && retrospective.test(object[0])) ||
-          part.framed && object && relay.test(verb)) {
-        remaining = sentenceCount(object) || 0;
+      if (frame) {
+        remaining = sentenceCount(frame.object) || 0;
         linked = !remaining;
         continue;
       }
@@ -1480,7 +1509,7 @@ function parseSpeech({ day, round, seat: speaker, text, lastWord, sheriff, after
   }
   if (inspect) {
     reviewContexts(parts, speaker);
-    restrictReportUse(parts, speaker, day);
+    restrictReportUse(parts, speaker, day, roles);
   }
   return statements;
 }

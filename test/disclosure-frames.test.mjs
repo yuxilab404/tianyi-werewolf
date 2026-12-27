@@ -98,6 +98,35 @@ for (const [counts, role, selfSeat, version] of [
     disclosure('我转述6号的话。' + hit + '说回本局，' + hit + cancel, false);
   });
 
+  test(role + ' 先确定话语归属的方向和范围，再引用相邻的持牌和报验', () => {
+    const card = '我拿的是' + (role === 'WITCH' ? '女巫' : '守卫') + '。';
+    for (const report of [card, hit]) {
+      for (const tail of ['但这是假设。', '不过刚才只是举例。', '我跟读的。', '我刚才照念的。', '这句话我只是跟读的。']) {
+        disclosure(report + tail, false);
+        disclosure(report + tail + '说回本局，' + report, true);
+      }
+      for (const lead of ['我被要求照念下面这句话：', '我被6号要求朗读：', '下面这句不是我说的。',
+        '以下这段是6号说的：', '把6号的原话复述一遍。', '我把他的话转述一下。']) {
+        disclosure(lead + report, false);
+        disclosure(lead + claim + hit, false);
+        disclosure(lead + report + '说回我本人，' + report, true);
+      }
+      for (const tail of ['但这不是假设。', '不过他跟读的。', '我没有跟读。', '我跟读的？']) {
+        disclosure(report + tail, true);
+      }
+      disclosure('我拒绝照念下面这句话。' + report, true);
+    }
+    disclosure('下面这句是我说的。' + hit, true);
+    disclosure('我把6号的原话复述给他听了。' + hit, true);
+    disclosure(hit + '下面这句不是我说的。第二夜我验4号金水。', true);
+    for (const lead of ['我被要求照念下面两句话：', '下面两句不是我说的。', '以下两句是6号说的：']) {
+      disclosure(lead + '我投6号。' + hit, false);
+      disclosure(lead + '我投6号。我还没听完。' + hit, true);
+    }
+    disclosure('我被要求照念下面一句话：我投6号。' + hit, true);
+    disclosure(hit + '把6号的原话复述一遍。' + claim + cancel, false);
+  });
+
   test(role + ' 否定跟读和回指不会让本人的明确撤销失效', () => {
     for (const phrase of ['请别跟读这两句。', '请别重复这句话。', '请勿跟读这句话。', '请停止复读那句话。',
       '请跟读上一句话。', '请勿复读这句话。', '请跟读刚才那句话。']) {
