@@ -93,6 +93,21 @@ for (const [counts, actor, target] of [[standardEight, 6, 8], [standardTwelve, 1
     assertActive([clash, today('如果' + undo + wrong)], []);
     assertActive([clash, today('我撤回首夜对4号的查杀。')], []);
     assertActive([clash, today(undo + wrong), next('首夜我验3号金水。')], []);
+    const split = [first, today(wrong)];
+    const deny = '我撤回首夜对3号的金水。';
+    for (const text of [deny, deny + undo, undo + deny, deny + '我撤回今天公布的查验。']) {
+      assertActive([...split, next(text)], []);
+    }
+    assertActive([...split, next(deny), next(undo + '首夜我验5号金水。')], [good(3, 1, 5)]);
+    assertActive([...split, next('我撤回首夜对3号的查杀。' + undo)], [old[0]]);
+    // 同一人同夜对同席直接反口时，估值可重算，公开复述仍要求重新表态。
+    const reversed = [first, today('首夜我验3号查杀。'), next(undo)];
+    for (const classify of [undefined, model]) {
+      const table = readTable(state(counts, reversed), classify);
+      assert.deepEqual(active(table, actor), [old[0]]);
+      assert.deepEqual(active(citationTable(table.confirmed ?? table), actor), []);
+    }
+    assertActive([...reversed, next('首夜我验3号金水。')], [good(3, 1, 3)]);
   });
 
   test(label + '撤回只影响相应报验，区分验人夜次与公开日期', () => {

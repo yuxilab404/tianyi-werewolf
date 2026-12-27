@@ -55,6 +55,7 @@ function reportActs(statements, resolve) {
 // 未标夜次时，仅在同一发言日内沿用按受验席更新的口径。分日保留供撤回和比对，不补夜次。
 function currentReports(statements, resolve = s => s) {
   const slots = new Map();
+  const withdrawn = new Set();
   const same = (a, b) => a.kind === b.kind && a.target === b.target;
   const consistent = rows => rows.every(r => same(rows[0], r));
   for (const s of reportActs(statements, resolve)) {
@@ -64,10 +65,16 @@ function currentReports(statements, resolve = s => s) {
       for (const [key, rows] of slots) {
         const prior = rows[0];
         if (actor !== prior.actor || night && night !== prior.night) continue;
-        // 局部否认不能替冲突选边。整日撤回则按每条原话的公布日重算该夜。
-        if (s.scope === 'check' && (!revokesReport(s, prior.kind, prior.target) ||
-            (s.target || s.report) && !consistent(rows))) continue;
-        const keep = published == null ? [] : rows.filter(r => published !== r.day);
+        const matches = r => (published == null || published === r.day) &&
+          (s.scope !== 'check' || revokesReport(s, r.kind, r.target));
+        if (!rows.some(matches)) continue;
+        // 点名撤回不能替冲突选边，保留冲突痕迹，但不能让已撤回的原话在下一次重算时复活。
+        if (s.scope === 'check' && (s.target || s.report) && !consistent(rows)) {
+          for (const row of rows) if (matches(row)) withdrawn.add(row);
+          if (rows.every(r => withdrawn.has(r))) slots.delete(key);
+          continue;
+        }
+        const keep = rows.filter(r => !matches(r) && !withdrawn.has(r));
         if (keep.length) slots.set(key, keep);
         else slots.delete(key);
       }
