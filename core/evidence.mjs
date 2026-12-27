@@ -55,14 +55,18 @@ function reportActs(statements, resolve) {
 // 未标夜次时，仅在同一发言日内沿用按受验席更新的口径。分日保留供撤回和比对，不补夜次。
 function currentReports(statements, resolve = s => s) {
   const slots = new Map();
+  const same = (a, b) => a.kind === b.kind && a.target === b.target;
+  const consistent = rows => rows.every(r => same(rows[0], r));
   for (const s of reportActs(statements, resolve)) {
     const { actor, night, target, kind } = s;
     if (!check(kind)) {
       const published = publicationDay(s);
       for (const [key, rows] of slots) {
         const prior = rows[0];
-        if (actor !== prior.actor || night && night !== prior.night ||
-            s.scope === 'check' && !revokesReport(s, prior.kind, prior.target)) continue;
+        if (actor !== prior.actor || night && night !== prior.night) continue;
+        // 局部否认不能替冲突选边。整日撤回则按每条原话的公布日重算该夜。
+        if (s.scope === 'check' && (!revokesReport(s, prior.kind, prior.target) ||
+            (s.target || s.report) && !consistent(rows))) continue;
         const keep = published == null ? [] : rows.filter(r => published !== r.day);
         if (keep.length) slots.set(key, keep);
         else slots.delete(key);
@@ -70,13 +74,11 @@ function currentReports(statements, resolve = s => s) {
     } else {
       const key = actor + '/' + (night ?? 'unknown-' + s.day + '-' + target);
       const rows = slots.get(key);
-      if (!rows) slots.set(key, [s]);
-      else if (rows[0].kind === kind && rows[0].target === target) rows.push(s);
-      // 同夜矛盾冻结整夜，只接受明确更正或整夜撤回。重复和局部否认都不能选边。
-      else slots.set(key, night ? [{ actor, night }] : [s]);
+      if (rows && (night || same(rows[0], s))) rows.push(s);
+      else slots.set(key, [s]);
     }
   }
-  return new Set([...slots.values()].flat().filter(s => s.kind));
+  return new Set([...slots.values()].filter(consistent).flat());
 }
 
 const reportKey = s => s.actor + '/' + s.target;

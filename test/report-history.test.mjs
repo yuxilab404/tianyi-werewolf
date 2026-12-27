@@ -80,6 +80,21 @@ for (const [counts, actor, target] of [[standardEight, 6, 8], [standardTwelve, 1
     assertActive([first, second, next('我更正：“' + other + '”')], old);
   });
 
+  test(label + '同夜冲突按公布日撤回后，以剩余原话重新核对', () => {
+    const wrong = '首夜我验4号查杀。';
+    const clash = speech(actor, 1, first.text + wrong);
+    const undo = '我撤回昨天公布的查验。';
+    const today = text => speech(actor, 2, text);
+    assertActive([clash, today(undo + '首夜我验3号金水。')], [good(1, 1, 3)]);
+    assertActive([first, today(wrong), next(undo)], [old[0]]);
+    assertActive([first, today(wrong + undo)], [wolf(1, 1, 4)]);
+    assertActive([clash, today(wrong), next(undo)], []);
+    assertActive([clash, today(undo + wrong), next(undo)], []);
+    assertActive([clash, today('如果' + undo + wrong)], []);
+    assertActive([clash, today('我撤回首夜对4号的查杀。')], []);
+    assertActive([clash, today(undo + wrong), next('首夜我验3号金水。')], []);
+  });
+
   test(label + '撤回只影响相应报验，区分验人夜次与公开日期', () => {
     for (const [text, expected] of [
       ['我撤回第二夜对5号的查杀。', [old[0]]], ['我撤回前晚的查验。', [old[0]]],
