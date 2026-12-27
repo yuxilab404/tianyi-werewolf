@@ -178,3 +178,9 @@ node scripts/compare.mjs "$PRIVATE/decisions.sqlite"
 7. 在专用状态目录核对 `dsh-status.log`、`decisions/decisions.sqlite` 和 `connector.log`。本地生成、回复发出与平台接受分开记录。平台显示的模型名称可能来自连接器默认值，实际加载情况以 DSH 请求记录和本地调用标记核对。真实记录只保留在私有环境。
 
 已授权实例可安装[自动发布与更新器](../../scripts/release/README.md)。手动升级或回滚时，确认当前对局及赛后任务已结束，停止该实例，原子切换 `current` 到目标版本后启动并复查。保留历史决定与上一版目录。同一会话出现冲突或失去开局绑定时先查原消息与后续平台记录，避免盲目补交。
+
+### 双板组合验收
+
+按[ADR-0050](../../docs/adr/0050-joint-defaults.md)绑定受管席。各板的原语义配套 `TIANYI_EIGHT_STATEMENT_FILE` 或 `TIANYI_TWELVE_STATEMENT_FILE`，以及把末尾 `FILE` 改为 `SHA256` 的对应键。清单含 `format=statement-v2`、`boardSize` 与同目录 `model.onnx`、`vocab.txt` 的 SHA-256 值（`files` 对象）。使用与发言识狼相同的 `TIANYI_ONNX_ROOT`。不能使用其他人数的清单。载入后把整段估计清单摘要追加到本板语义版本。
+
+运营方在独立断网预验时用 `loadoutDigest(loadPlayer(env))` 生成预期摘要。核实模型清单和窗口后把结果固化为 `TIANYI_LOADOUT_SHA256`，交给准备检查和实际插件。不要在每次启动时用现场配置反算预期。缺少任一已验收模型、变更作用域或校准时注册失败。成功时标准错误输出 `tianyi:loadout` 和摘要。切换前一发行时使用当时配套的权重和配置。

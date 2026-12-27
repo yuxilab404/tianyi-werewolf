@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -11,6 +10,7 @@ import { parseTask } from '../adapters/dsh/task.mjs';
 import { standardEight, eightSeats as alive } from '../core/board.mjs';
 import { createDecider, versions } from '../core/engine.mjs';
 import { opening, turn } from '../evaluation/tasks.mjs';
+import { evidenceFixture } from './evidence-fixtures.mjs';
 
 const view = { counts: standardEight, role: 'VILLAGER', alive, selfSeat: 1, day: 1, round: 1, phase: 'day', pk: false,
   options: [{ actionType: 'DAY_VOTE', targets: alive }, { actionType: 'DAY_VOTE_ABSTAIN', targets: [] }],
@@ -38,39 +38,10 @@ test('八人系统占位只确认顺序，夜间普通发言拒收，轮次不�
   assert.throws(() => parseTask(bad, brief), /SPEECH_GROUP/);
 });
 
-// 合成运行库模拟慢推理。真正的本机 ONNX 签名和数值由 evidence_loopback.py 另验。
 function setup(t) {
   const directory = mkdtempSync(join(tmpdir(), 'ty-worker-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const runtime = join(directory, 'node_modules', 'onnxruntime-node');
-  const folder = join(directory, 'example');
-  mkdirSync(runtime, { recursive: true });
-  mkdirSync(folder);
-  writeFileSync(join(runtime, 'index.js'), `
-    module.exports = {
-      env: { versions: { node: '1.31.1' } },
-      Tensor: class { constructor(type, data, dims) { this.dims = dims; } },
-      InferenceSession: { async create() {
-        return {
-          async run({ input_ids }) {
-            if (input_ids.dims[1] > 4) await new Promise(resolve => setTimeout(resolve, 350));
-            return { logit: { data: [.25] } };
-          },
-          async release() {},
-        };
-      } },
-    };
-  `);
-  function save(name, value) {
-    writeFileSync(join(folder, name), value);
-    return createHash('sha256').update(value).digest('hex');
-  }
-  const files = { 'vocab.txt': { sha256: save('vocab.txt', '[PAD]\n[UNK]\n[CLS]\n[SEP]\n[MASK]\n测\n试\n我\n说\nn\n。\n') },
-    'model.onnx': { sha256: save('model.onnx', 'example') } };
-  const manifest = JSON.stringify({ version: 'example', seats: [8], maxlen: 128, calib: { a: 1, b: 0, prior: .5 }, files });
-  const player = loadPlayer({ TIANYI_EIGHT_EVIDENCE_FILE: join(folder, 'manifest.json'),
-    TIANYI_EIGHT_EVIDENCE_SHA256: save('manifest.json', manifest),
-    TIANYI_ONNX_ROOT: directory, TIANYI_EVIDENCE_DIR: directory });
+  const player = loadPlayer(evidenceFixture(directory, [8], 350));
   const options = { directory, player, sessionId: 'synthetic', text: turn(view) };
   playTask({ ...options, text: opening(view) });
   const db = new DatabaseSync(join(directory, 'decisions.sqlite'));

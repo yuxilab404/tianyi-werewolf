@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readVerified } from './verified.mjs';
 import { loadEvidence } from './speech-evidence.mjs';
+import { wrapStatement } from './statement.mjs';
 import { isAbsolute } from 'node:path';
 import { eightSeats, isEight, isTwelve, twelveSeats } from '../../core/board.mjs';
 import { createPairWeight } from '../../core/pair-weight.mjs';
@@ -72,7 +73,8 @@ function loadEight(env) {
   const table = loadTable(env, eightSeats.length);
   const { TIANYI_PAIR_FILE: file, TIANYI_PAIR_SHA256: sha } = env;
   if (file !== undefined || sha !== undefined) {
-    if (!model || evidence || table || typeof file !== 'string' || !isAbsolute(file) ||
+    if (!model || evidence || table || env.TIANYI_EIGHT_STATEMENT_FILE !== undefined ||
+        env.TIANYI_EIGHT_STATEMENT_SHA256 !== undefined || typeof file !== 'string' || !isAbsolute(file) ||
         typeof sha !== 'string' || !/^[0-9a-f]{64}$/.test(sha)) throw new Error('PAIR_CONFIG');
     return readVerified(file, sha, 256 * 1024, data => {
       if (data?.semanticVersion !== model.semanticVersion) throw new Error();
@@ -82,12 +84,13 @@ function loadEight(env) {
       return Object.freeze({ versions: selected, decide: createPairDecider(selected, model.classify, estimate) });
     }, 'INVALID_PAIR_MODEL');
   }
+  const { classify, semanticVersion, prepare } = wrapStatement(env, eightSeats.length, model, evidence?.prepare);
   if (!model && !evidence && !table) return eightRules;
-  const selected = Object.freeze({ ...versions, ...(model && { semanticVersion: model.semanticVersion }),
+  const selected = Object.freeze({ ...versions, ...(semanticVersion && { semanticVersion }),
     ...(table && { tableVersion: table.tableVersion }),
     ...(evidence && { evidenceVersion: evidence.evidenceVersion }) });
-  return Object.freeze({ versions: selected, prepare: evidence?.prepare,
-    decide: createDecider({ ...selected, ...model, ...table, ...evidence }) });
+  return Object.freeze({ versions: selected, prepare,
+    decide: createDecider({ ...selected, classify, ...table, ...evidence }) });
 }
 
 function loadTwelveSpeech(env) {
@@ -107,11 +110,12 @@ function loadTwelveSpeech(env) {
 function loadTwelve(env) {
   const coordinationVersion = env.TIANYI_TWELVE_COORDINATION;
   if (coordinationVersion !== undefined && coordinationVersion !== 'shared-v1') throw new Error('TWELVE_COORDINATION_CONFIG');
-  const { classify, semanticVersion } = loadTwelveSpeech(env);
+  const model = loadTwelveSpeech(env);
   const semanticScope = env.TIANYI_TWELVE_SEMANTIC_SCOPE;
-  if (semanticScope !== undefined && (!classify || !isSemanticScope(semanticScope))) throw new Error('TWELVE_SCOPE_CONFIG');
+  if (semanticScope !== undefined && (!model.classify || !isSemanticScope(semanticScope))) throw new Error('TWELVE_SCOPE_CONFIG');
   const table = loadTable(env, twelveSeats.length);
   const evidence = loadEvidence(env, twelveSeats.length);
+  const { classify, semanticVersion, prepare } = wrapStatement(env, twelveSeats.length, model, evidence?.prepare);
   if (!classify && !table && !evidence && !coordinationVersion) return twelveRules;
   const selected = Object.freeze({ ...twelveVersions, ...(semanticVersion && { semanticVersion }),
     ...(semanticScope && { semanticScope }),
@@ -120,7 +124,7 @@ function loadTwelve(env) {
     ...(classify?.voteSource === 'rules' && { algorithmVersion: twelveVersions.algorithmVersion + '-rule-votes' }),
     ...(table && { tableVersion: table.tableVersion }),
     ...(evidence && { evidenceVersion: evidence.evidenceVersion }) });
-  return Object.freeze({ versions: selected, prepare: evidence?.prepare,
+  return Object.freeze({ versions: selected, prepare,
     decide: createDecider({ ...selected, classify, ...table, ...evidence }) });
 }
 
