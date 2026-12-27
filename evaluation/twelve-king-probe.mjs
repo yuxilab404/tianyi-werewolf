@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
 import { isWolf, twelveSeats } from '../core/board.mjs';
-import { decide } from '../core/engine.mjs';
+import { baselineDecide as decide } from '../core/engine.mjs';
+import { wrapKing } from '../core/twelve-king-election.mjs';
 import { dealTwelve, runTwelveArena } from './twelve-arena.mjs';
 import { createTwelvePressure } from './twelve-council.mjs';
 import { createDayKing } from './twelve-king-day.mjs';
@@ -10,8 +11,8 @@ import { createTwelveWild } from './twelve-wild.mjs';
 
 const pools = ['pressure', 'anchor', 'shift'];
 const policies = { A: decide, R: createDayKing({ enabled: true }),
-  E: createElectionKing({ mode: 'main' }), P: createElectionKing({ mode: 'probe' }) };
-const trials = ['R', 'E', 'P'];
+  E: createElectionKing({ mode: 'main' }), P: createElectionKing({ mode: 'probe' }), C: wrapKing(decide) };
+const trials = ['R', 'E', 'P', 'C'];
 const explode = 'WOLF_KING_EXPLODE';
 
 function play(config, policy) {
@@ -61,7 +62,7 @@ function around(game, day) {
     poison, wolfPoison: isWolf(game.roles[poison]) };
 }
 
-// 一副一桌，四臂共用角色、行为种子与裁判开关，只替换白狼王。相同动作序列必须走到同一结果。
+// 一副一桌，各臂共用角色、行为种子与裁判开关，只替换白狼王。相同动作序列必须走到同一结果。
 export function compareKing(seed, pool) {
   assert.ok(pools.includes(pool), '未知的合成桌型');
   const roles = dealTwelve(seed), behaviorSeed = (Math.imul(37, seed) + 97) >>> 0;
@@ -86,7 +87,7 @@ export function compareKing(seed, pool) {
       assert.equal(after.action.actionType, explode);
       assert.notEqual(before.action.actionType, explode);
       const first = trial.attempts[0];
-      assert.equal(first.election, arm !== 'R');
+      if (arm !== 'C') assert.equal(first.election, arm !== 'R');
       change = { ...first, from: before.action.actionType,
         base: around(base.game, first.day), trial: around(trial.game, first.day) };
     }
@@ -115,6 +116,9 @@ export function kingSummary(deals) {
   assert.equal(new Set(deals.map(d => d[0].seed)).size, deals.length, '不可重复计入同一副牌');
   assert.equal(new Set(deals[0].map(r => r.pool)).size, deals[0].length, '不可重复计入同一桌');
   const rows = deals.flat();
+  // 旧探针只记录三支候选，缺失的组合策略不能补计零差。
+  const arms = Object.hasOwn(rows[0], 'C') ? trials : trials.filter(arm => arm !== 'C');
+  assert.ok(rows.every(r => trials.every(k => Object.hasOwn(r, k) === arms.includes(k))), '请用相同的策略组配对');
   const A = totals(rows, 'A');
   const compare = arm => {
     const trial = totals(rows, arm);
@@ -134,7 +138,7 @@ export function kingSummary(deals) {
       resolved: sum(rows, resolved),
       gain: sum(rows, gain), loss: sum(rows, loss), netByDeal, boundsPP };
   };
-  return { deals: deals.length, pairs: rows.length, A, ...Object.fromEntries(trials.map(k => [k, compare(k)])) };
+  return { deals: deals.length, pairs: rows.length, A, ...Object.fromEntries(arms.map(k => [k, compare(k)])) };
 }
 
 export function probeKings({ start = 31641, deals = 1 } = {}) {

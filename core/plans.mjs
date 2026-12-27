@@ -9,6 +9,7 @@ import { questionsFor } from './questions.mjs';
 import { assessmentsFor } from './assessment.mjs';
 import { assessStance } from './stance.mjs';
 import { appealFor } from './appeal.mjs';
+import { selectAppeal } from './appeal-strategy.mjs';
 import { currentArgument } from './ballot-impact.mjs';
 import { continuityFor } from './continuity.mjs';
 
@@ -269,7 +270,16 @@ function publicFields(plan, limit, counts) {
   return addressAnswer(plan, approved, required, limit);
 }
 
+// 两版共用同一份获准证据。模型和规则不一致时，不让争票层重新解析原文恢复举证。
 export function planSpeech(view, chosen, table, checks = [], change, sources = {}) {
+  return prepare(view, chosen, table, checks, change, sources, false);
+}
+
+export function nextPlanSpeech(view, chosen, table, checks = [], change, sources = {}) {
+  return prepare(view, chosen, table, checks, change, sources, true);
+}
+
+function prepare(view, chosen, table, checks, change, sources, compareAppeals) {
   if (isTwelveAction(chosen.actionType)) return twelvePlan(view, chosen, table, checks);
   const { actionType, target } = chosen;
   const intent = purpose(view, actionType);
@@ -351,7 +361,7 @@ export function planSpeech(view, chosen, table, checks = [], change, sources = {
     if (speaking && evidence.statements) {
       const assessments = assessmentsFor(plan, evidence, view, sources);
       if (assessments.length) plan.assessments = assessments;
-      plan.outreach = appealFor(view, plan, evidence, sources);
+      plan.outreach = appealFor(view, plan, evidence, sources, compareAppeals);
       const argument = currentArgument(plan, sources, evidence);
       if (argument) plan.argument = argument;
       // 末位有可核对的放逐分歧且确认存在争票机会时，交代当前倾向。投票仍须按投票窗口重算。
@@ -361,5 +371,6 @@ export function planSpeech(view, chosen, table, checks = [], change, sources = {
       }
     }
   }
-  return { ...plan, ...publicFields(plan, view.limits?.speech, view.counts) };
+  const approved = { ...plan, ...publicFields(plan, view.limits?.speech, view.counts) };
+  return compareAppeals && speaking ? selectAppeal(view, approved, evidence) : approved;
 }

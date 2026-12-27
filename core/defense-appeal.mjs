@@ -21,7 +21,7 @@ function currentDirection(view, table, listener, sources) {
 
 // 末位时比较一个对本席不利的分支。只在已有两边方向的情况下做压力测试，
 // 其余未定票都落向本席。这个分支只用来选择争取对象，不能当成实际票数。
-export function defenseAppeal(view, plan, table, window, scenario, listeners, sources) {
+export function defenseAppeal(view, plan, table, window, scenario, listeners, sources, allowTie = false) {
   const { selfSeat: self, alive, counts, sheriffSeat } = view;
   const { targets, abstain } = window;
   const { target } = plan;
@@ -57,11 +57,15 @@ export function defenseAppeal(view, plan, table, window, scenario, listeners, so
   // 对现有意向只做逐席替换，比较其它人投法完全相同的两次结算。
   const hold = supporters.filter(s => risk(resolve({ ...ballots, [s]: self })) > risk(before));
   const choices = [];
-  for (const { actor, asked } of opponents) {
+  for (const { actor, asked, state } of opponents) {
     const after = resolve({ ...ballots, [actor]: target });
-    if (after.exile === target) choices.push({ actor, asked, after });
+    // 只够保平时，要求对方真有可核实的反向表态，不能仅凭模型猜测升级本席倾向。
+    const tie = allowTie && ['announced', 'tentative'].includes(state) && before.exile === self && after.kind === 'pk' &&
+      after.leaders.includes(self) && after.leaders.includes(target);
+    if (after.exile === target || tie) choices.push({ actor, asked, after, tie, tentative: state === 'tentative' });
   }
-  const best = choices.sort((a, b) => Number(b.asked) - Number(a.asked) ||
+  const best = choices.sort((a, b) => Number(a.tie) - Number(b.tie) || Number(b.asked) - Number(a.asked) ||
+    (allowTie && Number(b.tentative) - Number(a.tentative)) ||
     b.after.highest - a.after.highest || a.actor - b.actor)[0];
   if (!best) return;
   const { actor, after } = best;
