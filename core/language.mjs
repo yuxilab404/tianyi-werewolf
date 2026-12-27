@@ -1044,7 +1044,7 @@ function scriptReading(text) {
 // 引导语只有动作和原话来源，正文尚未出现。“6号的话”在这里是转述的宾语，
 // 不能按条件句尾的“的话”丢掉来源，也不能把已经转述完的具体内容延伸到下一句。
 function narrationDirection(verb, part, previous, object) {
-  if (scriptReading(verb) === 'lead') return 1;
+  const script = scriptReading(verb) === 'lead';
   const source = speechSource.exec(verb);
   const [prefix, planned] = readingPrefix.exec(verb);
   // 动作的次数与后文指定的句数分开处理。
@@ -1052,12 +1052,15 @@ function narrationDirection(verb, part, previous, object) {
   const assigned = assignedReading.exec(predicate);
   const action = predicate.slice(assigned?.[0].length ?? 0)
     .replace(/(?:了|过)?(?:[一两\d](?:下|遍|次))?(?:的|而已|罢了)?$/u, '');
-  const reading = staged.exec(action) ?? readingAction.exec(action);
-  const cue = reading ?? relay.exec(action) ?? illustrationCue(action);
-  if (!cue || cue[0] !== action) return;
+  // 转述动词可以引出新的引文。只有明确回指才能让它修饰上一句。
+  // “把”前置的稿件与后置的稿件同样遵守回指和预告，不能看到稿件就认定是下文。
+  const reporting = relay.exec(action);
+  const reading = reporting ? null : staged.exec(action) ?? readingAction.exec(action);
+  const cue = reporting ?? reading ?? illustrationCue(action);
+  if (!script && cue?.[0] !== action) return;
   // 明确回指和无宾语的跟读说明修饰刚才的声明。预告、冒号或另起的转述引出下文。
   if (!planned && !assigned && !part.colon && previous && (previous.kind === 'claim' || check(previous.kind)) &&
-      (reading && !source && !object || object && retrospective.test(object[0]) || /刚才|刚刚|[只仅]/u.test(prefix))) return -1;
+      (reading && !script && !source && !object || object && retrospective.test(object[0]) || /刚才|刚刚|[只仅]/u.test(prefix))) return -1;
   return 1;
 }
 
@@ -1131,7 +1134,7 @@ function reportFrame(part, speaker, roles, previous) {
   const text = part.text.replace(qualifier, '');
   const ahead = prospective.exec(text);
   const pointer = ahead ?? retrospective.exec(text);
-  if (pointer) {
+  if (pointer && (ahead || !part.colon)) {
     const source = attribution({ ...part, text, colon: false }, speaker, null, null, roles, previous, pointer);
     if (source?.exclude) {
       const subject = text.split(attributionVerb, 1)[0];

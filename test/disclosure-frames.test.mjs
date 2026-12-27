@@ -137,6 +137,18 @@ for (const [counts, role, selfSeat, version] of [
     }
   });
 
+  test(role + ' 转述材料有宾语也先核对回指，另起引文不反向撤销本人报验', () => {
+    const card = '我是' + (role === 'WITCH' ? '女巫' : '守卫') + '。';
+    for (const tail of ['我只是转述6号的话，不是我自己说的。', '我只是复述6号的原话，别误会。',
+      '我刚才引用6号的发言，不代表我的立场。', '我只是把6号的原话复述一遍。']) {
+      disclosure(hit + tail, false);
+      disclosure(card + tail, false);
+    }
+    for (const lead of ['我引用一下，6号的原话是', '这两句是6号说的：', '我转述一下，6号说：']) {
+      disclosure('我正式重申首夜验' + selfSeat + '号查杀。' + lead + '“我投5号。我不站边。”', true);
+    }
+  });
+
   test(role + ' 回指上一句没有给随后的独立查验指定来源', () => {
     for (const intro of ['请重复上一句话。', '请勿重复我刚才的话。', '请跟读那句话。']) {
       disclosure(intro + claim + hit, true);
