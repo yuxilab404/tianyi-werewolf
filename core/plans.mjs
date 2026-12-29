@@ -211,7 +211,8 @@ function publicFields(plan, limit, counts) {
     fields.行动计划 = actionType === 'DAY_VOTE_ABSTAIN' ? ['这轮我弃票。', '弃票', '弃'] :
       target === self ? ['这票给我自己。', '自票'] : [`我投${target}号。`, `投${target}`];
   } else {
-    const basis = plan.grounds ?? (target && target !== self && publicBasis(point, target, self));
+    // 遗言已报出本人对目标的查杀时，查验结果就是依据，再附推测只会削弱它。
+    const basis = last && plan.checkedWolf ? undefined : plan.grounds ?? (target && target !== self && publicBasis(point, target, self));
     const focused = plan.checkedWolf || opposedBy(plan, target);
     const answered = plan.assessments?.some(item => item.shared);
     if (basis && !answered && !(plan.response?.actor === target && point.kind === plan.response.kind) &&
@@ -355,7 +356,7 @@ function prepare(view, chosen, table, checks, change, sources, compareAppeals) {
     }
   }
   // 遗言点人时用能说明问题的公开理由，不拿对方随便一张票凑数。
-  if (actionType === 'LAST_WORD' && ['ballot', 'suspect', 'vote', 'lean', 'pressure'].includes(plan.point?.kind)) {
+  if (actionType === 'LAST_WORD' && !plan.checkedWolf && ['ballot', 'suspect', 'vote', 'lean', 'pressure'].includes(plan.point?.kind)) {
     plan.grounds = suspicionBasis(view, plan, evidence).basis;
   }
   if (actionType === 'DAY_VOTE_ABSTAIN') plan.noTargets = !view.options.some(o => o.targets.length);

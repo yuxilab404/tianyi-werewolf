@@ -148,6 +148,25 @@ test('假设和转述不算集火，说完假设又本人表态时照算', () =>
   assert.equal(decide(view(later, { role: 'WITCH', privateInfo: { potions } })).audit.plan.pressedBy, undefined);
 });
 
+test('遗言报出本人查杀时不再附推测理由，没有查杀时仍说明依据', () => {
+  const run = (events, wolf, limit = 210) => decide(view([...events, { type: 'death', seat: 2, day: 2, cause: 'exile' }], {
+    day: 2, role: 'SEER', alive: eightSeats.filter(s => s !== 2), options: [{ actionType: 'LAST_WORD', targets: [] }],
+    limits: { speech: limit }, privateInfo: { checks: [{ day: 1, seat: wolf ? 6 : 8, wolf }] } }));
+  for (const events of [[say(6, '我怀疑3号。', 2)], [say(6, '我投3号。', 2)], [say(3, '我怀疑6号。', 2)],
+    [{ type: 'vote', seat: 6, target: 3, day: 1, round: 1 }], []]) {
+    for (const limit of [40, 210]) {
+      const { action, audit } = run(events, true, limit);
+      assert.equal(audit.plan.checkedWolf, true);
+      assert.match(action.speech, /验6号是狼.*看6号/);
+      assert.doesNotMatch(action.speech, /硬证据|同样的怀疑|怀疑3号|投3号/);
+    }
+  }
+  const unsure = run([3, 4].map(s => say(s, '我怀疑6号。', 2)), false);
+  assert.equal(unsure.audit.plan.checkedWolf, undefined);
+  assert.equal(unsure.audit.plan.target, 6);
+  assert.match(unsure.action.speech, /【判断依据】.*6号/);
+});
+
 test('不请报查杀的人核对自己的查杀', () => {
   const { action, audit } = decide(view([say(1, '我是预言家。我验7号是狼。')], { counts: standardTwelve, alive: twelveSeats,
     sheriffSeat: 1 }));
