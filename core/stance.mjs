@@ -1,6 +1,8 @@
 import { isTwelve, isWolf } from './board.mjs';
 import { wolfStatus } from './commitments.mjs';
 import { earlyPressure } from './early-pressure.mjs';
+import { strategy } from './candidates.mjs';
+import { comparativeEvidence, statedRoles } from './stance-evidence.mjs';
 import { suspicionBasis } from './suspicion.mjs';
 
 // 只摘录本轮实际候选的比较项。own 是原估值里的身份与出局收益，support 是预测票数。
@@ -25,6 +27,15 @@ function compare(plan, sources, evidence) {
       others.every(row => first.score > row.score && first.support === row.support)) {
     drivers.push('valuation');
   }
+  // 以现有策略一张普通预测票的影响检验排序敏感性，不解释为身份概率差。
+  // 同时看总排序和去掉预测支持的自身收益，后者的最强对手未必是总分第二名。
+  if (sources.standardScores !== false && drivers.includes('estimate') && next.target && [first, ...others].every(r =>
+      r.actionType === 'DAY_SPEAK' && !r.valuation && r.impact === 0)) {
+    const near = r => first.score <= r.score + strategy.support || first.own <= r.own + strategy.support;
+    const close = others.some(near);
+    const unique = !others.slice(1).some(r => r.score >= next.score);
+    result.comparison = { close, ...(unique && (!close || near(next)) && { rival: next.target }) };
+  }
   // 同一次公开定向既能成为身份线索，又可能是预测票的来源。只标记重叠，不再添加一条论据。
   if (first.support > 0) {
     const overlap = (evidence.signals ?? []).filter(s => s.target === first.target && s.kind === 'vote' &&
@@ -38,9 +49,7 @@ function compare(plan, sources, evidence) {
 }
 
 function claimRefs(evidence, actors) {
-  return actors.map(actor => evidence.statements?.findLast(s => s.actor === actor && s.actor === s.speaker &&
-    s.kind === 'claim' && s.mode === 'direct' && s.role === evidence.claims[actor])?.eventIndex)
-    .filter(Number.isInteger);
+  return statedRoles(evidence, actors).map(s => s.eventIndex);
 }
 
 function conflict(negative, positive, name) {
@@ -120,13 +129,23 @@ function verifiedPoint(plan, evidence, counts) {
   }
 }
 
-function doubt(view, plan, evidence, commits) {
-  const { target } = plan;
-  const { kind, refs, basis } = suspicionBasis(view, plan, evidence);
+function attention(target, evidence, view) {
+  const claims = statedRoles(evidence, view.alive.filter(s => s !== view.selfSeat));
+  const gap = `我还拿不出能单独指向${target}号的公开依据。`;
+  const seats = claims.map(s => s.actor + '号').join('、');
+  const context = seats && !evidence.claims[target] ? `我不会单凭${seats}的身份自述排除嫌疑。` : '';
   return {
-    strength: commits ? 'lean' : 'attention', grounds: kind, evidenceRefs: refs, basis,
+    strength: 'attention',
+    evidenceRefs: context ? claims.map(s => s.eventIndex) : [],
+    basis: [context + gap, '还缺能核实的依据。'],
     condition: [`若${target}号的投票和公开理由能对上，我会重新考虑。`, `${target}号言票相符我再评估。`],
   };
+}
+
+// 主线的可核实比较找不到依据时，再看能单独说明问题的公开事实。都没有就承认缺口。
+function doubt(view, plan, evidence) {
+  const { kind, refs, basis } = suspicionBasis(view, plan, evidence);
+  return kind === 'comparison' ? {} : { evidenceRefs: refs, basis, grounds: kind };
 }
 
 // 并列首位只有两三席且明显高于其他人时，说清范围。全桌都分不开时不靠轮序凑名单。
@@ -156,23 +175,33 @@ export function assessStance(view, plan, evidence, sources = {}) {
 
   Object.assign(stance, compare(plan, sources, evidence));
   const { drivers } = stance;
-  const known = Object.hasOwn(sources, 'estimate');
-  // 阵营放逐收益不等于狼嫌。只有面向好人的估值比较可以回答“最怀疑谁”。
-  if (!isWolf(view.role) && drivers.includes('estimate') && known) {
-    const belief = sources.estimate(target)?.wolf;
-    if (view.alive.every(s => s === target || s === view.selfSeat || belief > sources.estimate(s)?.wolf)) {
+  // 阵营放逐收益不等于狼嫌。只有面向好人的估值比较可以回答“更怀疑谁”。
+  if (!isWolf(view.role) && stance.comparison?.close === false && Object.hasOwn(sources, 'estimate')) {
+    // 只记录本轮实际比较过的未知席位。历史票型里的人不一定仍在场，确认身份也不再参与猜测。
+    const known = new Set((evidence.events ?? []).filter(e => e.type === 'reveal' || e.type === 'death').map(e => e.seat));
+    for (const check of plan.reports ?? []) known.add(check.seat);
+    const seats = view.alive.filter(s => s !== view.selfSeat);
+    const estimates = new Map(seats.map(s => [s, sources.estimate(s)]));
+    const unknown = seats.filter(s => !known.has(s) && wolfStatus(estimates.get(s)) === null);
+    const belief = estimates.get(target)?.wolf;
+    if (unknown.length > 1 && unknown.includes(target) && Number.isFinite(belief) &&
+        seats.every(s => s === target || belief > estimates.get(s)?.wolf)) {
       stance.suspicion = target;
+      stance.suspicionSeats = unknown;
     }
   }
   // 狼人照平民的习惯说出怀疑对象，否则不点名本身就暴露阵营。目标取自已选行动，绝不点同伴。
-  if (isWolf(view.role) && known && !stance.ties.length && wolfStatus(sources.estimate(target)) !== true) {
-    stance.suspicion = target;
-    stance.fiction = { kind: 'suspicion', seat: target };
-  }
-  // 末位发言之后没有补充的机会，被问到票向也要给方向。
-  const commits = stance.suspicion === target && (plan.lastSpeaker ||
-    plan.questions?.some(q => q.topics.includes('plan') || q.topics.includes('suspicion')) || false);
+  // 只记作虚构说法，不进入身份比较、论据试算和争票，也不会被当成真实判断。
+  const feigned = isWolf(view.role) && Object.hasOwn(sources, 'estimate') && !stance.ties.length &&
+    wolfStatus(sources.estimate(target)) !== true;
+  if (feigned) stance.fiction = { kind: 'suspicion', seat: target };
   const proof = verifiedPoint(plan, evidence, view.counts);
+  // 末位发言之后没有补充的机会，被直接问票向时也不该回避，有估计上的首选就给方向。
+  // 方向只写进当前判断。是否争票、能争取谁仍由 strength 和争票规划决定。
+  // 两份报验互相冲突时，冲突本身不能指认谁，只说关注。
+  const asked = plan.questions?.some(q => q.topics.includes('plan'));
+  if ((plan.lastSpeaker || asked) && proof?.kind !== 'conflict' &&
+      (feigned || !isWolf(view.role) && drivers.includes('estimate'))) stance.direction = target;
   const knownGood = !isWolf(view.role) && Object.hasOwn(sources, 'estimate') &&
     wolfStatus(sources.estimate(target)) === false;
   if (knownGood || point?.kind === 'revealed' && !point.wolf) {
@@ -180,7 +209,7 @@ export function assessStance(view, plan, evidence, sources = {}) {
   }
   if (proof && (!stance.ties.length || point?.kind === 'conflict')) {
     const { kind, refs, basis, condition } = proof;
-    const strength = commits || plan.lean && kind !== 'conflict' ? 'lean' : 'attention';
+    const strength = plan.lean && kind !== 'conflict' ? 'lean' : 'attention';
     return { ...stance, topicSeat: target, strength, drivers: [...drivers, kind],
       evidenceRefs: [...new Set(refs)], ...(proof.reportTarget && { reportTarget: proof.reportTarget }),
       ...(basis && { basis }), condition };
@@ -191,20 +220,26 @@ export function assessStance(view, plan, evidence, sources = {}) {
     if (shortlist) return { ...stance, shortlist, basis: ['他们的疑点差不多，我还分不出先后。', '疑点相近，还分不开。'] };
     return { ...stance, basis: ['现有信息不足以区分并列候选。', '候选暂时难分。'] };
   }
-  if (stance.suspicion === target || (drivers.includes('estimate') || drivers.includes('valuation')) && !isWolf(view.role)) {
+  if (feigned || (drivers.includes('estimate') || drivers.includes('valuation')) && !isWolf(view.role)) {
     const early = earlyPressure(view, target, evidence, sources);
     if (early) {
       const group = early.targets.map(seat => seat + '号').join('、');
       return { ...stance, topicSeat: target, strength: 'lean', drivers: [...drivers, 'early-pressure'],
         earlyPressure: early, evidenceRefs: [early.eventIndex],
-        basis: [`${target}号点名怀疑${group}时，这几位本轮都还没发言。我觉得这个判断下得早。`,
+        basis: [`${target}号点名怀疑${group}时，这几位本轮都还没开口。我觉得这个判断下得早。`,
           `${target}号点名怀疑${group}时，这几位本轮还没开口。`],
         condition: [`若${target}号当时的判断有能核实的依据，我会重新考虑。`, '点名有据我再考虑。'] };
     }
-    return { ...stance, topicSeat: target, ...doubt(view, plan, evidence, commits) };
+    const context = comparativeEvidence(view, plan, evidence, stance, sources);
+    return { ...stance, topicSeat: target,
+      ...(context ?? { ...attention(target, evidence, view), ...doubt(view, plan, evidence) }) };
   }
   if (drivers.includes('predicted-support')) {
-    return { ...stance, basis: ['我只能估计票会往哪走，还缺能区分身份的依据。', '票向不能证明身份。'] };
+    const alternate = !isWolf(view.role) && sources.standardScores && sources.withoutSupport?.();
+    const shift = alternate && alternate !== target && view.alive.includes(alternate);
+    return { ...stance, basis: [shift ? '拿掉合票的可能，我会换一个优先核对的人。估计票向不能替我判断身份。' :
+      '我只能估计票会往哪走，还缺能区分身份的依据。',
+      shift ? '不考虑合票，我会换人核对。' : '只估了票向，身份依据不足。'] };
   }
   return { ...stance, basis: ['我还缺能区分身份的依据。', '依据不足。'] };
 }

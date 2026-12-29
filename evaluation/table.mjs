@@ -1,4 +1,4 @@
-import { play, demo } from './referee.mjs';
+import { playWithOpening, demo } from './referee.mjs';
 import { opening, checkOpening, turn, closing, checkClosing } from './tasks.mjs';
 
 function request(prompt, kind, deadlineMs = null) {
@@ -6,14 +6,14 @@ function request(prompt, kind, deadlineMs = null) {
 }
 
 export function* table(options = demo, clock = Date.now, gameId) {
-  const match = play(options);
-  let step = match.next();
-  if (step.done) throw new Error('尚未行动就结算');
-  const { selfSeat, role } = step.value;
-  const brief = yield request(opening(step.value), 'CONFIRM_GAME_BRIEF');
+  const match = playWithOpening(options);
+  const hand = match.next().value;
+  const { selfSeat, role } = hand;
+  const brief = yield request(opening(hand), 'CONFIRM_GAME_BRIEF');
   checkOpening(brief, selfSeat);
   let accepted = 1;
   const moves = [];
+  let step = match.next();
   while (!step.done) {
     const view = step.value;
     // 模拟网关交替发出有绝对截止时间和未声明截止的任务。

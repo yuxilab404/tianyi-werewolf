@@ -1,0 +1,6 @@
+/train.jsonl
+/validation.jsonl
+/review.jsonl
+/audit.json
+/SHA256SUMS
+/__pycache__/

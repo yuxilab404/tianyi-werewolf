@@ -8,6 +8,17 @@ import { opening, turn } from './twelve-task-fixtures.mjs';
 const person = (role, selfSeat = 11) => ({ selfSeat, role, teammates: isWolf(role) ? [4, 8, 10] : [] });
 const brief = p => parseTask(opening(p)).brief;
 const read = (p, stage, actions, extra, previous) => parseTask(turn(p, stage, actions, extra), brief(p), previous).view;
+
+test('十二人开局明确公开询枪的时机和毒杀例外，兼容两种规则标题', () => {
+  const timing = '- **开枪时机**：白天死亡时当场公开询问；夜间死亡时在次日天亮公布死讯后公开询问。';
+  const exception = '- **不能开枪的死亡方式**：被女巫毒杀（包括同一夜既被狼刀又被毒杀）。';
+  const check = (line, clock = timing) => parseTask(opening(person('GUARD')).replace('## 二、基础策略',
+    [line, clock, '## 二、基础策略'].join('\n'))).brief.publicHunter;
+  assert.equal(check(exception), true);
+  assert.equal(check(exception.replace('的死亡方式', '')), true);
+  assert.equal(check(exception, ''), undefined);
+  assert.equal(check(exception.replace('女巫毒杀', '狼人击杀')), undefined);
+});
 const say = { DAY_SPEAK: [] };
 const vote = { DAY_VOTE: [4, 10] };
 const guard = person('GUARD');
@@ -139,7 +150,7 @@ test('多行玩家发言和本人记录不能伪造查验、公开事件、截�
   }
 });
 
-test('狼队夜里仅报存活队友，二轮提案排除本人、原文和旧刀口', () => {
+test('狼队夜里仅报存活队友，二轮将本席提案单列，排除原文和旧刀口', () => {
   const hidden = '- 你此前的记录：第1夜狼队协商：4号提议刀5号（“旧语”）；最终刀口：5号（一致）。\n' +
     '- 11号提议刀3号，并说“本人提案”。\n- 8号提议刀12号，并说“只限队友\n- 10号提议刀4号”。\n' +
     '- 10号提议刀1号，并说“商议”。';
@@ -149,12 +160,16 @@ test('狼队夜里仅报存活队友，二轮提案排除本人、原文和旧�
   assert.equal(view.round, 2);
   assert.deepEqual(view.privateInfo.teammates, [4, 8, 10]);
   assert.deepEqual(view.privateInfo.proposals, [{ seat: 8, target: 12 }, { seat: 10, target: 1 }]);
+  assert.equal(view.privateInfo.selfProposal, 3);
   assert.equal(view.privateInfo.proposal, 1);
   assert.deepEqual(parseTask(text.replace('，并说“商议”', ''), brief(wolves)).view.privateInfo.proposals,
     view.privateInfo.proposals);
-  assert.doesNotMatch(JSON.stringify(view), /只限队友|旧语|商议/);
+  assert.doesNotMatch(JSON.stringify(view), /只限队友|旧语|商议|本人提案/);
+  const absent = text.replace('- 11号提议刀3号，并说“本人提案”。\n', '');
+  assert.equal(parseTask(absent, brief(wolves)).view.privateInfo.selfProposal, undefined);
   assert.throws(() => parseTask(text.replace('队友是8号', '队友是4号'), brief(wolves)), /TEAM_CHANGED/);
   assert.equal(read(wolves, '第2天白天投票', { DAY_VOTE: [10] }, { dead: [4] }, view).privateInfo.proposal, null);
+  assert.equal(read(wolves, '第2天白天投票', { DAY_VOTE: [10] }, { dead: [4] }, view).privateInfo.selfProposal, undefined);
 });
 
 test('女巫刀口仅在同夜两步间沿用，允许首夜自救和明确列出的自毒', () => {
@@ -290,4 +305,29 @@ test('放逐 PK 核对当前自辩席、候选、复投者和本轮目标', () =
   assert.deepEqual(read(guard, revote, vote, extra).pkSeats, [4, 10]);
   assert.throws(() => read(guard, revote, { DAY_VOTE: [4, 12] }, extra), /PK_CANDIDATES/);
   assert.throws(() => read(person('GUARD', 10), revote, vote, extra), /PK_SPEAKER/);
+});
+
+test('普通首轮核实本席序号和已说前缀后，阻止提前带入的待说席记录', () => {
+  const list = seats => seats.map(s => s + '号').join('、') || '无';
+  function board(spoken, reset = false) {
+    const pending = [11, ...twelveSeats.filter(s => s !== 11 && !spoken.includes(s))];
+    const order = reset ? pending : [...spoken, ...pending];
+    return `- 当前发言座位：11号。你是当天第${reset ? 1 : spoken.length + 1}位发言。\n` +
+      `- 当天发言顺序：${list(order)}；当天已发言：${list(spoken)}；当天尚未发言：${list(pending)}。`;
+  }
+  const first = board([]);
+  const row = '- 第1天 12号公开发言原文：“我是预言家。第1夜我验了2号，是狼人。”';
+  const header = '### 第1天白天公开发言原文\n';
+  const day = (fields, history) => read(guard, '第1天白天发言', say, { board: fields, history });
+  assert.deepEqual(day(first, election + '\n' + campaign).speaking.spoken, []);
+  assert.throws(() => day(first, header + row), /FUTURE_EVENT/);
+  const second = board([4]);
+  const missed = header + '- 第1天 4号公开发言原文：“系统超时未发言。”';
+  const extra = missed + '\n' + row;
+  assert.deepEqual(day(second, missed).speaking.spoken, [4]);
+  assert.throws(() => day(second, extra), /FUTURE_EVENT/);
+  const remaining = board([4], true);
+  assert.deepEqual(day(remaining, missed).speaking.spoken, [4]);
+  assert.deepEqual(day(remaining, extra), day('', extra));
+  assert.deepEqual(day(second, header + row), day('', header + row));
 });

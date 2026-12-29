@@ -2,13 +2,15 @@ import { isTwelve, isWolf } from './board.mjs';
 import { isTwelveAction } from './twelve-actions.mjs';
 import { twelvePlan } from './twelve-plans.mjs';
 import { disclosure } from './disclosure.mjs';
-import { roleFields, addressAnswer } from './role-fields.mjs';
+import { roleFields, addressAnswer, leaning } from './role-fields.mjs';
 import { reasonText, wolfStatus } from './commitments.mjs';
 import { citationTable } from './citations.mjs';
 import { questionsFor } from './questions.mjs';
 import { assessmentsFor } from './assessment.mjs';
 import { assessStance } from './stance.mjs';
 import { appealFor } from './appeal.mjs';
+import { selectAppeal } from './appeal-strategy.mjs';
+import { currentArgument } from './ballot-impact.mjs';
 import { continuityFor } from './continuity.mjs';
 import { suspicionBasis } from './suspicion.mjs';
 
@@ -152,6 +154,12 @@ function responseTo(view, evidence) {
       addressed.set(actor, { actor, kind: 'lean' });
     }
   }
+  for (const [seat, mention] of Object.entries(evidence.voteMentions ?? {})) {
+    const actor = Number(seat);
+    if (actor !== selfSeat && mention.target === selfSeat && !addressed.has(actor)) {
+      addressed.set(actor, { actor, kind: 'mention', eventIndex: mention.eventIndex });
+    }
+  }
   return [...addressed.values()];
 }
 
@@ -224,8 +232,9 @@ function publicFields(plan, limit, counts) {
       fields.行动计划 = [`我投${target}号。`, `投${target}`];
       if (plan.otherHit) fields.改票条件 = ['若另一名查杀更有机会出局，我会重新考虑合票。', '若另一查杀票多，我会考虑合票。'];
     } else if (plan.lean) {
-      fields.当前判断 = [`我倾向投${target}号，尚未定票。`, `我倾向投${target}号。`, `倾向${target}号`];
-      if (plan.stance?.suspicion === target) fields.当前判断.unshift(`我最怀疑${target}号。我倾向投${target}号，尚未定票。`);
+      // 普通发言顺位已核实，确有后续发言席时才说明还要听。保留倾向和投票对象。
+      const hear = isTwelve(counts) && plan.lastSpeaker === false && plan.outreach?.selection?.actors.length === 1;
+      fields.当前判断 = [hear ? `我倾向投${target}号，听完再定。` : `我倾向投${target}号，尚未定票。`, `我倾向投${target}号。`, `倾向${target}号`];
       if (point.kind === 'switch') {
         fields.改票条件 = '如果有新证据能解释改票，我会重新考虑。';
       } else if (plan.rivals?.includes(target)) {
@@ -233,8 +242,8 @@ function publicFields(plan, limit, counts) {
       } else if (point.kind === 'accused' || focused) {
         fields.改票条件 = '若查验说法被撤回或出现反证，我会重新评估。';
       }
-    } else if (plan.stance?.strength === 'attention' && plan.stance.suspicion === target) {
-      fields.当前判断 = [`我最怀疑${target}号，还没定票。`, `最怀疑${target}号，待定`, `最怀疑${target}号`];
+    } else if (leaning(plan)) {
+      fields.当前判断 = [`我倾向投${target}号，尚未定票。`, `我倾向投${target}号。`, `倾向${target}号`];
     } else if (plan.stance?.shortlist) {
       const list = plan.stance.shortlist.map(s => s + '号');
       const names = list.slice(0, -1).join('、') + '和' + list.at(-1);
@@ -255,8 +264,10 @@ function publicFields(plan, limit, counts) {
     }
   }
   const shared = plan.assessments?.find(item => item.field === '判断依据');
-  if (shared) fields.判断依据 = shared.text;
+  // 合答放不下时仍可单列原来批准的依据。它不能替合答核销站边或比较问题。
+  if (shared) fields.判断依据 = [...new Set([...shared.text, ...(plan.stance?.basis ?? [])])];
   else if (plan.stance?.basis && !plan.assessments?.some(item => item.shared)) fields.判断依据 = plan.stance.basis;
+  if (plan.argument) fields.判断依据 = [...plan.argument.text, ...(fields.判断依据 ?? [])];
   if (plan.stance?.condition && plan.lean) fields.改票条件 = plan.stance.condition;
   else if (plan.stance?.condition) fields.跟进 = plan.stance.condition;
   if (plan.outreach?.appeal) fields.争票 = plan.outreach.appeal;
@@ -271,7 +282,16 @@ function publicFields(plan, limit, counts) {
   return addressAnswer(plan, approved, required, limit);
 }
 
+// 两版共用同一份获准证据。模型和规则不一致时，不让争票层重新解析原文恢复举证。
 export function planSpeech(view, chosen, table, checks = [], change, sources = {}) {
+  return prepare(view, chosen, table, checks, change, sources, false);
+}
+
+export function nextPlanSpeech(view, chosen, table, checks = [], change, sources = {}) {
+  return prepare(view, chosen, table, checks, change, sources, true);
+}
+
+function prepare(view, chosen, table, checks, change, sources, compareAppeals) {
   if (isTwelveAction(chosen.actionType)) return twelvePlan(view, chosen, table, checks);
   const { actionType, target } = chosen;
   const intent = purpose(view, actionType);
@@ -294,6 +314,15 @@ export function planSpeech(view, chosen, table, checks = [], change, sources = {
   }
   const issues = responseTo(view, evidence);
   if (issues.length) plan.challenges = issues;
+  if (issues.some(c => ['vote', 'suspect', 'lean'].includes(c.kind))) {
+    const at = evidence.events.findLastIndex(e => e.seat === selfSeat && e.type === 'speech' &&
+      !e.lastWord && !e.sheriff && e.text?.trim());
+    const speech = at >= 0 ? (evidence.eventIndices?.[at] ?? at) : null;
+    const ballot = evidence.ballots?.findLast(b => b.actor === selfSeat && b.target != null)?.eventIndex;
+    if (speech != null || ballot != null) {
+      plan.rebuttal = { ...(speech != null && { speech }), ...(ballot != null && { ballot }) };
+    }
+  }
   const response = issues[0] ?? plan.questions?.[0];
   if (response) plan.response = response;
   const pressedBy = speaking && Object.hasOwn(sources, 'pressure') ? sources.pressure() : undefined;
@@ -349,10 +378,18 @@ export function planSpeech(view, chosen, table, checks = [], change, sources = {
     plan.continuity = continuityFor(view, plan, evidence);
     if (plan.continuity.change) plan.correction = plan.continuity.change;
     if (speaking && evidence.statements) {
-      const assessments = assessmentsFor(plan, evidence);
+      const assessments = assessmentsFor(plan, evidence, view, sources);
       if (assessments.length) plan.assessments = assessments;
-      plan.outreach = appealFor(view, plan, evidence, sources);
+      plan.outreach = appealFor(view, plan, evidence, sources, compareAppeals);
+      const argument = currentArgument(plan, sources, evidence);
+      if (argument) plan.argument = argument;
+      // 末位有可核对的放逐分歧且确认存在争票机会时，交代当前倾向。投票仍须按投票窗口重算。
+      if (plan.outreach.pressure) {
+        plan.stance.strength = 'lean';
+        plan.lean = true;
+      }
     }
   }
-  return { ...plan, ...publicFields(plan, view.limits?.speech, view.counts) };
+  const approved = { ...plan, ...publicFields(plan, view.limits?.speech, view.counts) };
+  return compareAppeals && speaking ? selectAppeal(view, approved, evidence) : approved;
 }

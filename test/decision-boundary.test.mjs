@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDecider, decide } from '../core/engine.mjs';
+import { createDecider, decide, readWindow } from '../core/engine.mjs';
 import { planSpeech } from '../core/plans.mjs';
 import { express } from '../core/speech.mjs';
 
@@ -155,4 +155,38 @@ test('候选后果和明确承诺可由同一规划器按需读取', () => {
     events: [{ type: 'speech', day: 1, round: 1, seat: 3, text: '我投4号。' }] };
   const { audit } = decide(sample);
   assert.deepEqual(audit.plan.outlook, { actor: 3, tied: false });
+});
+
+test('放逐枪前保留晨间遗言，隔离枪后遗言、传徽及枪杀', () => {
+  const view = { ...ballot, role: 'HUNTER', alive: ballot.alive.slice(2), publicHunter: true, limits: {},
+    options: [{ actionType: 'HUNTER_SHOOT', targets: [3, 4] }, { actionType: 'HUNTER_PASS', targets: [] }],
+    events: [
+      { type: 'death', seat: 2, day: 1, cause: 'night' },
+      { type: 'speech', seat: 2, day: 1, lastWord: true, phase: 'night', text: '我是女巫。' },
+      { type: 'death', seat: 1, day: 1, cause: 'exile' },
+      { type: 'reveal', seat: 1, day: 1, role: 'HUNTER' },
+    ] };
+  const clean = decide(view);
+  assert.equal(clean.audit.evidence.statements.length, 1);
+  const later = [
+    { type: 'death', seat: 3, day: 1, cause: 'shot' },
+    { type: 'speech', seat: 1, day: 1, lastWord: true, phase: 'day', text: '我是猎人。' },
+    { type: 'speech', seat: 3, day: 1, lastWord: true, text: '我是预言家。昨晚查验4号为查杀。' },
+  ];
+  assert.deepEqual(decide({ ...view, events: [...view.events, ...later] }), clean);
+});
+
+test('十二人放逐枪可用晨间传徽，本次枪窗之后才交出的警徽不可见', () => {
+  const { counts, ...rest } = ballot;
+  const view = { ...rest, role: 'HUNTER', publicHunter: true, sheriffSeat: 1, limits: {},
+    counts: { ...counts, WOLF: 3, WHITE_WOLF_KING: 1, GUARD: 1, VILLAGER: 4 },
+    alive: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    options: [{ actionType: 'HUNTER_PASS', targets: [] }], events: [
+      { type: 'death', seat: 2, day: 1, cause: 'night' },
+      { type: 'sheriffBadge', seat: 2, day: 1, target: 1 },
+      { type: 'death', seat: 1, day: 1, cause: 'exile' },
+      { type: 'reveal', seat: 1, day: 1, role: 'HUNTER' },
+      { type: 'sheriffBadge', seat: 1, day: 1, target: 4 },
+    ] };
+  assert.deepEqual(readWindow(view).view.events, view.events.slice(0, -1));
 });

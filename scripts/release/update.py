@@ -183,7 +183,7 @@ class Updater:
         return self.switch(old, new, candidate['number'], proof)
 
 
-def run_locked(root, mode):
+def run_locked(root, mode, seat_factory=None):
     # 管理员预建、入房任务共用同一个 inode。只读打开，绝不替换或跟随链接。
     fd = os.open(root / 'update.lock', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as lock:
@@ -192,7 +192,7 @@ def run_locked(root, mode):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return '其他操作持锁，跳过'
-        return Updater(root, Seat()).run(mode)
+        return Updater(root, (seat_factory or Seat)()).run(mode)
 
 
 if __name__ == '__main__':

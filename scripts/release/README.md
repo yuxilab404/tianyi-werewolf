@@ -94,3 +94,14 @@ python3 -EsB /opt/tianyi-werewolf/updater/update.py status
 ```
 
 若更新单元尚在运行，等当轮完成后再回退。手动回退执行同样的空闲和就绪检查。若状态中仍有 `pending`，定时器停用期间在确认条件具备后用 `python3 -EsB /opt/tianyi-werewolf/updater/update.py update` 继续恢复。每次执行前先确认 `pending` 仍在，避免另启一次升级。检查历史目录、原配置、服务和连接器后，确认可恢复接收新版本时执行 `systemctl enable --now tianyi-werewolf-update.timer`。若要撤销启动检查，停用定时器并等当前更新完成后，只移除本流程安装的 `/etc/systemd/system/tianyi-werewolf.service.d/90-tianyi-ready.conf`，再执行 `systemctl daemon-reload`。
+
+## Apple Silicon 用户服务
+
+见 [ADR-0036](../../docs/adr/0036-darwin-seat.md)。固定宿主用 Python 3.12、Node 24 和与 Linux 相同的三个 npm 包版本，连接器选包内 darwin-arm64。用系统提供的 sandbox-exec，先在 Mac 上按[回环说明](../../adapters/dsh/README.md)运行 probe.py，核对双栈阻断、断线重投及本地模型。Linux 的 install.sh 和 systemd 单元不用于 Mac。
+
+管理员在 0700 实例根目录准备以下内容，安装期间保持用户服务未加载。
+
+- 将本目录的 darwin.py、update.py、github_release.py、bundle.py、activity.py、seat.py、ready.mjs 及固定的 scripts/linux/arena.py、darwin_guard.py 放入 updater。开局入口独立固定，连同对应的 arena.py 放入 auto-start。为开局任务复制一份固定控制脚本到 auto-start，确保导入匹配的 arena。保持控制目录在 current 之外。
+- 沿用 releases、current、update-state.json、update.lock、runtimes/host/node_modules。把私有工作目录放在 player，开局状态放在 auto-state。按原安装方式将 ACP 插件和配置指向 current。用完整包校验初始化版本。跨机迁移须核对日志内容并更新对应文件标识，不能直接复用原机 inode。
+- 在用户 LaunchAgents 安装 local.tianyi.player.编号.plist。使用 RunAtLoad、KeepAlive 和重启间隔。入口先通过 darwin_guard.py 执行 node ready.mjs 和 current 的绝对路径，将结果附加到 player/connector.log，然后 exec 官方连接器。将 PATH 和 runtime-path.json 指向专用的 dsh 包装器，包装器只通过 darwin_guard.py 执行固定宿主的 dsh。凭据只存放在本席私有 profile，不放入 plist。仅在完成交接后加载。
+- 用独立用户定时任务运行 python3 -EsB updater/darwin.py 编号 update 和 python3 -EsB auto-start/darwin.py 编号 seat。后者只选十二人标准局，无 Owner 会话。preview 只读。更新器支持 status、check、rollback。验收本次新增 READY 和平台注册日志、PID、连接和定时任务。退出用户会话会停止用户服务。

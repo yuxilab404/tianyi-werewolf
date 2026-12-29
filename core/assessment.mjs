@@ -1,4 +1,8 @@
 import { isExile } from './ballot-scope.mjs';
+import { comparisonBallots } from './stance-evidence.mjs';
+import { claimPosition } from './claim-position.mjs';
+import { contrastAnswer } from './ballot-impact.mjs';
+import { currentOpinion } from './questions.mjs';
 
 // 评价的对象可能和本轮行动目标不同。这里只读经公开引用核验的记录，不读身份估计或技能。
 const isCheck = s => s.kind === 'checkWolf' || s.kind === 'checkGood';
@@ -109,8 +113,78 @@ function sharesBasis(plan, subject, proof) {
   return subject === target && proof.position === point.kind && proof.other === point.other;
 }
 
-export function assessmentsFor(plan, evidence) {
-  const requested = plan.questions.filter(q => q.about?.length === 1 &&
+// 只回答提问所指的关系。提问者给出的前提不能充当报验、站边或投票证据。
+function positionAnswer(q, plan, evidence, signals, view, sources) {
+  const position = view && claimPosition(q, plan, evidence, signals, view, sources);
+  if (position) return position;
+  const [a, b] = q.aspect === 'comparison' ? q.about.toSorted((x, y) => x - y) : q.about ?? [];
+  const proof = (fact, text, rows = []) => ({ kind: q.aspect, fact,
+    eventIndices: rows.map(r => r.eventIndex), text: [text] });
+  if (q.aspect === 'counterclaim') {
+    const claims = evidence.statements.filter(s => direct(s, s.actor) && s.kind === 'claim' &&
+      s.role === 'SEER' && evidence.claims[s.actor] === s.role);
+    const names = [...new Set(claims.map(c => c.actor))].map(seat => seat + '号').join('、');
+    const text = names ? '我能核实的公开跳预有' + names + '。' : '我暂时核不准有谁对跳。';
+    return proof(text, text, claims);
+  }
+  if (q.aspect === 'comparison') {
+    const votes = comparisonBallots(evidence);
+    const contrast = contrastAnswer(plan, q.about, sources, votes);
+    if (contrast) return contrast;
+    const left = votes.findLast(v => v.actor === a &&
+      votes.some(o => o.actor === b && o.day === v.day && o.round === v.round));
+    const right = left && votes.findLast(v => v.actor === b && v.day === left.day && v.round === left.round);
+    const pair = a + '号和' + b + '号';
+    const focus = plan.stance?.strength === 'attention' && q.about.includes(plan.target)
+      ? '我优先核对' + plan.target + '号的理由，' : '';
+    if (!right) return proof(pair, pair + '缺少同轮放逐票对照，' + focus + '仅凭点名不能定性。');
+    const fact = voteAt(left) + (left.target === right.target ? pair + '都' + cast(left) :
+      a + '号' + cast(left) + '，' + b + '号' + cast(right));
+    // 两席比较和本轮判断指向同一张放逐票时，只交付一次。排序由决策层给出，
+    // 按同日同轮补齐被投者自己的实投，不能把同票当成阵营相同或先发制人的证据。
+    const { stance, target, self } = plan;
+    const exile = stance?.exile;
+    if (exile && stance.suspicion === target && q.about.includes(target) && !q.about.includes(self) &&
+        q.about.every(s => stance.suspicionSeats?.includes(s)) && stance.evidenceRefs.includes(exile.eventIndex) &&
+        left.day === exile.day && left.round === exile.round && left.target === exile.seat &&
+        right.target === exile.seat && !q.about.includes(exile.seat) &&
+        Math.max(left.eventIndex, right.eventIndex) < exile.eventIndex &&
+        [left, right].some(v => v.actor === target && stance.evidenceRefs.includes(v.eventIndex))) {
+      const outgoing = votes.find(v => v.actor === exile.seat && v.day === left.day && v.round === left.round);
+      const rows = [left, right];
+      let detail = fact;
+      if (outgoing && q.about.includes(outgoing.target)) {
+        rows.push(outgoing);
+        detail += `，${exile.seat}号投了${outgoing.target}号`;
+      }
+      const subject = `${exile.seat}号随后被放逐`;
+      const opinion = `两人里我更怀疑${target}号，不能凭同票把两人都定狼。`;
+      rows.push(exile);
+      const result = proof(detail + '，' + subject, detail + '。' + subject + '。' + opinion, rows);
+      result.text.push(fact + '，' + subject + '。' + opinion);
+      result.shared = true;
+      result.suspicion = target;
+      return result;
+    }
+    return proof(fact, fact + '。' + focus + '仅凭这轮票型还不能定狼。', [left, right]);
+  }
+  if (q.aspect === 'scope' || q.aspect === 'frameworks') {
+    const what = b ? a + '号和' + b + '号的框架' : a + '号的范围';
+    return proof(what, what + (b ? '我分开看，不整套接受。' : '我不照搬，提范围不能自证。'));
+  }
+  const align = q.aspect === 'alignment';
+  const checks = signals.filter(s => isCheck(s) && (align ? s.actor : s.target) === a);
+  if (checks.length === 1) {
+    const fact = report(checks[0]);
+    const { actor, target } = checks[0];
+    return proof(fact, fact + '。' + actor + '号不能靠报验自证。对' + target + '号，先核对发言和实投。', checks);
+  }
+  const text = align ? '我不单凭声明认' + a + '号是真预言家。' : '对' + a + '号，先核对发言和实投。';
+  return proof(text, text);
+}
+
+export function assessmentsFor(plan, evidence, view, sources) {
+  const requested = plan.questions.filter(q => q.aspect || q.about?.length === 1 &&
     (q.topics.includes('assessment') || q.topics.includes('suspicion') &&
       ![plan.livingHit, plan.target].includes(q.about[0])));
   if (!requested.length || !evidence.statements) return [];
@@ -118,28 +192,39 @@ export function assessmentsFor(plan, evidence) {
     (s.kind !== 'vote' || evidence.announced[s.actor] === s.target));
   const groups = new Map();
   for (const q of requested) {
-    const subject = q.about[0];
+    if (!currentOpinion(q) && (q.aspect === 'comparison' || q.topics.includes('suspicion'))) continue;
+    const subject = q.about?.[0];
     if (subject === plan.self) continue;
-    const proof = evaluate(subject, q.relation, evidence, signals, plan.self);
+    const proof = q.aspect ? positionAnswer(q, plan, evidence, signals, view, sources) :
+      evaluate(subject, q.relation, evidence, signals, plan.self);
     if (!proof) continue;
     const doubt = q.topics.includes('suspicion');
+    // “两人里更怀疑谁”需要一个明确的比较。仅复述同票没有回答这个问题。
+    if (doubt && q.aspect === 'comparison' && !proof.suspicion) continue;
     if (doubt && (plan.reports?.some(c => c.seat === subject) ||
         evidence.events.some(e => e.type === 'reveal' && e.seat === subject))) continue;
-    if (!groups.has(proof.fact)) groups.set(proof.fact, { proof, questions: [], doubts: new Set() });
-    const group = groups.get(proof.fact);
+    const key = JSON.stringify([proof.kind, proof.fact, proof.eventIndices, proof.text]);
+    if (!groups.has(key)) groups.set(key, { proof, questions: [], doubts: new Set() });
+    const group = groups.get(key);
     group.questions.push(q);
-    if (doubt) group.doubts.add(subject);
+    if (doubt && !proof.suspicion) group.doubts.add(subject);
   }
 
   const result = [];
+  // 一个专用栏目只能放进一组完整答复。其余争点交给“回应提问”按题号独立取舍。
+  const assigned = new Set();
   for (const { proof, questions, doubts } of groups.values()) {
     const { kind, fact, eventIndices, reportTarget } = proof;
-    const shared = questions.some(q => sharesBasis(plan, q.about[0], proof));
+    const shared = !assigned.has('判断依据') &&
+      (proof.shared || questions.some(q => !q.aspect && sharesBasis(plan, q.about[0], proof)));
     const opposite = plan.contrary;
-    const response = opposite && opposite.target === reportTarget && eventIndices.includes(opposite.eventIndex) &&
+    const response = !assigned.has('回应质疑') && opposite &&
+      opposite.target === reportTarget && eventIndices.includes(opposite.eventIndex) &&
       (kind === 'conflict' ? proof.signed.includes(opposite.actor) :
         kind === 'report' && questions.some(q => q.about[0] === opposite.actor));
     const field = response ? '回应质疑' : shared ? '判断依据' : undefined;
+    if (response) assigned.add('回应质疑');
+    if (shared) assigned.add('判断依据');
     // “为什么怀疑某席”带有前提。每种长短句都明确回答的是哪一席，不能借用另一人的评价。
     const subjects = [...doubts].sort((a, b) => a - b).map(n => n + '号').join('、');
     let text = proof.text;
@@ -151,8 +236,10 @@ export function assessmentsFor(plan, evidence) {
       text = [premise + '。只凭这点，我还不能把' + subjects + '认作狼。', premise + '，据此判' + subjects + '是狼太早。'];
     }
     for (const q of questions) {
-      result.push({ id: q.id, actor: q.actor, subject: q.about[0], kind, fact, eventIndices, ...(reportTarget && { reportTarget }),
-        ...(field && { field }), ...(shared && { shared: true }), text });
+      result.push({ id: q.id, actor: q.actor, ...(q.about && { subject: q.about[0] }), kind, fact, eventIndices, ...(reportTarget && { reportTarget }),
+        ...(field && { field }), ...(shared && { shared: true }),
+        ...(proof.impact && { impact: proof.impact }),
+        ...(proof.suspicion && !subjects && { suspicion: proof.suspicion }), text });
     }
   }
   return result;

@@ -6,6 +6,7 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { createSequence } from '../core/sequence.mjs';
 import { createRelations, relationFeatures } from '../core/relations.mjs';
 import { createEnsemble, combine } from '../core/ensemble.mjs';
@@ -15,12 +16,16 @@ import { loadClassifier, loadPlayer, remember } from '../adapters/dsh/local-mode
 import { scoreSpeech } from '../evaluation/speech.mjs';
 import { readTable } from '../core/evidence.mjs';
 import { standardEight, standardTwelve } from '../core/board.mjs';
+import { twelveStrategyVersion } from '../core/candidates.mjs';
 import { createClassifier } from '../core/cnn.mjs';
 import { splitClaims } from '../core/split-claims.mjs';
 import { parseTask } from '../adapters/dsh/task.mjs';
-import { playTask } from '../adapters/dsh/player.mjs';
+import { playTask, playTaskAsync } from '../adapters/dsh/player.mjs';
 import { table } from '../evaluation/table.mjs';
+import { twelveTable } from '../evaluation/twelve-table.mjs';
 import { opening, turn } from './twelve-task-fixtures.mjs';
+import { evidenceFixture, statementFixture } from './evidence-fixtures.mjs';
+import { tableFixture } from './table-fixtures.mjs';
 
 const fields = ['VILLAGER', 'SEER', 'WITCH', 'HUNTER', 'WOLF', 'good', 'wolf',
   'save', 'poison', 'suspect', 'trust', 'vote', 'lean', 'conditional', 'reported',
@@ -263,6 +268,9 @@ test('归属规则和双狼权重按摘要绑定，旧配置仍可原样加载',
     const pair = save('p' + v, { version: 'pair-logit-v2', board: { players: 8, wolves: 2, villagers: 3 },
       semantic: true, semanticVersion, coefficients: Object.fromEntries(pairFeatures.map(k => [k, 0])) }, true);
     assert.equal(loadPlayer({ ...semantic, ...pair }).versions.semanticVersion, semanticVersion);
+    for (const key of ['TIANYI_EIGHT_STATEMENT_FILE', 'TIANYI_EIGHT_STATEMENT_SHA256']) {
+      assert.throws(() => loadPlayer({ ...semantic, ...pair, [key]: '' }), /PAIR_CONFIG/);
+    }
     return { semantic, pair };
   });
   for (const [i, j] of [[0, 1], [1, 0]]) {
@@ -406,6 +414,42 @@ test('只有旧样例省略配置时默认八人，人数相同但角色不符�
   }
 });
 
+test('十二人语义作用域随双权重锁定，局中不能在未调用模型的窗口换策略', t => {
+  const { config, dir, sha, digest } = modelWorkspace(t);
+  const env = scope => ({ TIANYI_TWELVE_SEMANTIC_SCOPE: scope });
+  for (const scope of ['', 'SKILLS', 'skills-v2', null]) {
+    assert.throws(() => loadPlayer({ ...config, ...env(scope) }), /TWELVE_SCOPE_CONFIG/);
+  }
+  assert.throws(() => loadPlayer(env('skills-v1')), /TWELVE_SCOPE_CONFIG/);
+  const full = loadPlayer(config);
+  const selected = scope => loadPlayer({ ...config, ...env(scope) });
+  const base = full.forBoard(standardTwelve).versions;
+  assert.equal(base.semanticVersion, 'twelve-split-v1:' + sha + ':' + digest);
+  assert.match(base.algorithmVersion, /-rule-votes$/);
+  const scopes = ['strike-shot-v1', 'skills-v1'];
+  const night = turn(guard, '第1夜守卫行动', { GUARD_ACT: [10], GUARD_PASS: [] });
+  for (const scope of scopes) {
+    const player = selected(scope);
+    assert.deepEqual(player.forBoard(standardEight).versions, full.forBoard(standardEight).versions);
+    const bound = player.forBoard(standardTwelve);
+    assert.deepEqual(bound.versions, { ...base, semanticScope: scope });
+    const send = (text, player) => playTask({ directory: dir, sessionId: scope, text, player });
+    send(opening(guard), player);
+    const brief = parseTask(opening(guard)).brief;
+    assert.equal(bound.decide(parseTask(night, brief).view).audit.semanticActive, scope === 'skills-v1');
+    assert(send(night, selected(scope)));
+    const { audit } = bound.decide(parseTask(speak, brief).view);
+    assert.equal(audit.semanticActive, false);
+    assert.equal(audit.semanticScope, scope);
+    assert.equal('semanticVersion' in audit, false);
+    assert.equal('voteSource' in audit.evidence, false);
+    for (const changed of [full, selected(scopes.find(s => s !== scope))]) {
+      assert.throws(() => send(speak, changed), /VERSION_MISMATCH/);
+    }
+    assert.equal(send(speak, selected(scope)).actionType, 'DAY_SPEAK');
+  }
+});
+
 test('同席重启只核对本局板型的权重，八席与十二席独立切换和恢复', t => {
   const { dir, save, config, cnn, sequence } = modelWorkspace(t);
   const [file, sha] = save('eight.json', ensemble(8));
@@ -453,9 +497,71 @@ test('没有十二人权重时借用八人第三版组合，专用权重优先�
   const player = loadPlayer(third);
   assert.equal(version(player), 'seat-remap-v1:seat-ensemble-v3:' + third.TIANYI_SEMANTIC_SHA256);
   assert.equal(player.forBoard(standardEight).versions.semanticVersion, 'seat-ensemble-v3:' + third.TIANYI_SEMANTIC_SHA256);
-  assert.equal(player.forBoard(standardTwelve).versions.strategyVersion, 'twelve-seat-v2');
+  assert.equal(player.forBoard(standardTwelve).versions.strategyVersion, twelveStrategyVersion);
   assert.match(version(loadPlayer({ ...third, ...config })), /^twelve-split-v1:/);
   assert.equal(version(loadPlayer(configure('second.json', 'seat-ensemble-v2'))), undefined);
+  // 语义作用域只对专用权重做过对照，借用时不接受。
+  assert.throws(() => loadPlayer({ ...third, TIANYI_TWELVE_SEMANTIC_SCOPE: 'skills-v1' }), /TWELVE_SCOPE_CONFIG/);
+});
+
+test('双板整局联合配置随开局锁定，技能保留语义，普通首投叠加识狼、报民校准和逐席推演', async t => {
+  const { dir, save, config } = modelWorkspace(t);
+  const statement = statementFixture(dir, [8, 12]);
+  for (const board of ['EIGHT', 'TWELVE']) {
+    const alone = Object.fromEntries(Object.entries(statement).filter(([key]) =>
+      key === 'TIANYI_ONNX_ROOT' || key.startsWith('TIANYI_' + board + '_')));
+    assert.throws(() => loadPlayer(alone), /STATEMENT_CONFIG/);
+  }
+  const env = { ...config, ...evidenceFixture(dir, [8, 12]), ...statement, TIANYI_TWELVE_COORDINATION: 'shared-v1' };
+  for (const [key, model] of [
+    ['TIANYI_SEMANTIC', { ...ensemble(8), format: 'seat-ensemble-v3' }],
+    ['TIANYI_EIGHT_TABLE', tableFixture(8)], ['TIANYI_TWELVE_TABLE', tableFixture(12)],
+  ]) {
+    [env[key + '_FILE'], env[key + '_SHA256']] = save(key + '.json', model);
+  }
+  const player = loadPlayer(env);
+  const fallback = loadPlayer({});
+  for (const [board, counts, game] of [
+    ['EIGHT', standardEight, table({ role: 'VILLAGER' })], ['TWELVE', standardTwelve, twelveTable()],
+  ]) {
+    const twelve = counts === standardTwelve;
+    const bound = player.forBoard(counts).versions;
+    const prefix = 'TIANYI_' + board;
+    const speechVersion = twelve
+      ? 'twelve-split-v1:' + env.TIANYI_TWELVE_CNN_SHA256 + ':' + env.TIANYI_TWELVE_SEQUENCE_SHA256
+      : 'seat-ensemble-v3:' + env.TIANYI_SEMANTIC_SHA256;
+    assert.equal(bound.semanticVersion, speechVersion + '+statement-v2:' + env[prefix + '_STATEMENT_SHA256']);
+    assert.equal(bound.semanticScope, undefined);
+    assert.equal(bound.tableVersion, 'seat-table-v1:' + env[prefix + '_TABLE_SHA256']);
+    assert.equal(bound.evidenceVersion, 'seat-evidence-v1:' + env[prefix + '_EVIDENCE_SHA256']);
+    assert.equal(bound.coordinationVersion, twelve ? 'shared-v1' : undefined);
+    assert.equal(bound.claimVersion, twelve ? 'twelve-villager-v1' : undefined);
+    const directory = join(dir, board);
+    const send = (text, chosen = player) =>
+      playTaskAsync({ directory, sessionId: board, agentId: '90001', text, player: chosen });
+    const brief = game.next().value.prompt;
+    let step = game.next(await send(brief));
+    await assert.rejects(send(step.value.prompt, fallback), /VERSION_MISMATCH/);
+    while (!step.done) step = game.next(await send(step.value.prompt));
+    const db = new DatabaseSync(join(directory, 'decisions.sqlite'), { readOnly: true });
+    let records;
+    try {
+      records = db.prepare('SELECT data FROM decisions ORDER BY id').all().map(r => JSON.parse(r.data));
+    } finally { db.close(); }
+    assert.equal(records.length, step.value.summary.accepted);
+    for (const r of records) assert.deepEqual(r.versions, bound);
+    const turns = records.filter(r => r.type === 'turn');
+    const votes = turns.filter(r => r.action.actionType.startsWith('DAY_VOTE') && !r.view.pk);
+    assert.equal(votes.length, step.value.summary.days);
+    if (twelve) assert.equal(turns.filter(r => r.action.actionType.startsWith('GUARD_')).length, votes.length);
+    for (const r of turns) {
+      assert.equal(r.audit.semanticVersion, bound.semanticVersion);
+      assert.equal(r.audit.evidence.voteSource, twelve ? 'rules' : undefined);
+      assert.equal(!!r.audit.tableVote, votes.includes(r));
+      assert.equal(!!r.audit.speechEvidence, votes.includes(r));
+      assert.equal(!!r.audit.calibratedClaims, twelve && votes.includes(r));
+    }
+  }
 });
 
 test('v3 权重按声明的尺寸加载，尺寸缺项、越界或与权重不符时拒绝', () => {

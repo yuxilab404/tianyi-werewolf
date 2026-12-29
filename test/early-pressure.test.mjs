@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { standardEight as counts, eightSeats as alive } from '../core/board.mjs';
+import { permitsForecast } from '../core/language.mjs';
+import { citationTable } from '../core/citations.mjs';
 import { readTable } from '../core/evidence.mjs';
 import { createDecider, versions } from '../core/engine.mjs';
 import { earlyPressure } from '../core/early-pressure.mjs';
@@ -128,6 +130,12 @@ test('策略入口用同一事件核实每个对象，披露不改动候选或�
     if (!hits || hits.length === 2) {
       assert.equal(audit.plan.stance.strength, 'lean');
       assert.match(action.speech, /倾向投1号.*1号点名怀疑3号、6号/);
+      const event = talk(view.selfSeat, action.speech);
+      const at = event.text.indexOf('倾向投1号') + '倾向投'.length;
+      const evidence = citationTable(readTable({ counts, day: 1, round: 1, events: [event] }));
+      assert.deepEqual(evidence.tentative, { [view.selfSeat]: 1 }, event.text);
+      assert.deepEqual(evidence.announced, {}, event.text);
+      assert.equal(permitsForecast(event, alive.length, 1, [at, at + 1]), true, event.text);
     } else {
       assert.equal(audit.plan.stance.strength, 'attention');
       assert.doesNotMatch(action.speech, /点名怀疑|倾向投1号/);

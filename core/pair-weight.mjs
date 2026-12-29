@@ -1,6 +1,6 @@
 // 八人局的 28 种双狼组合。身份配置、公开身份和行动阶段的合法性由世界枚举器判断。
 import { eightSeats as seats, standardEight } from './board.mjs';
-import { isPublic } from './visibility.mjs';
+import { isPublic, readableSpeech, speechPlaceholder } from './visibility.mjs';
 
 const pairs = seats.flatMap(a => seats.slice(a).map(b => [a, b]));
 export const pairKeys = Object.freeze(pairs.map(([a, b]) => [a, b].join(',')));
@@ -59,6 +59,7 @@ function speechFeatures(row, classify, claims, ever, put) {
         s.type !== undefined && s.type !== 'speech' || s.round !== undefined && s.round !== 1) continue;
     const { seat, text } = s;
     check(row.live.has(seat) && typeof text === 'string');
+    if (!readableSpeech(text) || speechPlaceholder(text)) continue;
     length.set(seat, (length.get(seat) ?? 0) + Array.from(text).length);
     const hits = classify({ seat, text, lastWord: false });
     check(Array.isArray(hits));

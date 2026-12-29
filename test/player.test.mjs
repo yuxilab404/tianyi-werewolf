@@ -5,11 +5,12 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { playTask } from '../adapters/dsh/player.mjs';
-import { parseTask } from '../adapters/dsh/task.mjs';
+import { parseTask, queuedDeadline } from '../adapters/dsh/task.mjs';
 import { validateAction } from '../adapters/dsh/contract.mjs';
 import { table } from '../evaluation/table.mjs';
 import { play } from '../evaluation/referee.mjs';
 import { opening, turn, closing } from '../evaluation/tasks.mjs';
+import * as twelve from './twelve-task-fixtures.mjs';
 import { replayPoints, scorePoints } from '../evaluation/scoring.mjs';
 
 const seer = play().next().value;
@@ -93,6 +94,29 @@ test('玩家跨行发言中的标题、票型和翻牌只能留在原文', t => 
     events.map(e => [e.type, e.seat, e.text]));
 });
 
+test('双板日间发言只因本局本人明确对跳或查杀披露身份和夜间记录', t => {
+  const { directory } = setup(t);
+  const witch = { ...dayView, role: 'WITCH', selfSeat: 8, privateInfo: { checks: [], teammates: [] } };
+  const guard = { role: 'GUARD', selfSeat: 11 };
+  for (const [player, name] of [[witch, '女巫'], [guard, '守卫']]) {
+    const hit = '第1夜我验' + player.selfSeat + '号查杀。';
+    const offer = '我拿的是' + name + '。';
+    const indirect = [offer + '我说的是上局。', '我转述6号的话。' + hit, hit + '我只是跟读。', '给大家做个示范：' + hit];
+    for (const [i, text] of [...indirect, hit, offer].entries()) {
+      const send = text => playTask({ directory, sessionId: name + i, text });
+      send(player === guard ? twelve.opening(player) : opening(player));
+      const prompt = player === guard ? twelve.turn(player, '第1天白天发言', { DAY_SPEAK: [] }, {
+        hidden: '- 你此前的记录：第1夜你守护了5号。',
+        history: '### 第1天白天公开发言原文\n- 第1天 3号公开发言原文：“' + text + '”',
+      }) : turn({ ...player, limits: { speech: 120 }, events: [{ type: 'speech', day: 1, round: 1, seat: 3, text }] })
+        .replace('## 五、公开记录', '### 女巫夜间私有记录\n- 第1夜你当夜合法知道狼刀目标是5号。你使用解药救了5号。\n## 五、公开记录');
+      const { speech } = send(prompt);
+      if (i < indirect.length) assert.doesNotMatch(speech, /报我查杀|对跳|女巫|守卫|守护|解药/u, text);
+      else assert.match(speech, /解药救了5号|守护了5号/u, text);
+    }
+  }
+});
+
 test('同日二投后拒绝迟到的首次投票和发言，仍能执行遗言', t => {
   const { send, read } = setup(t);
   send(brief);
@@ -123,6 +147,26 @@ test('已超时和取消的决定不写入，未给平台截止时间则保留�
   assert.equal(send(speech).actionType, 'DAY_SPEAK');
   assert.equal(send(vote).actionType, 'DAY_VOTE');
   assert.throws(() => send(turn({ ...dayView, day: 2, alive: [1, 2, 4] })), /LIFE_STATE/);
+});
+
+test('排队与决策一致识别任务区的换行，损坏、重复或过期的截止时间不落账', t => {
+  const { send, read } = setup(t);
+  send(brief);
+  const identity = parseTask(brief).brief;
+  const field = '- deadlineEpochMs：1000';
+  const fixture = turn(seer, 1000);
+  for (const sep of ['\n', '\r\n', '\r', '\u2028', '\u2029']) {
+    const text = fixture.replace(field, '请及时回复。' + sep + field);
+    assert.equal(queuedDeadline(text), 1000);
+    assert.equal(parseTask(text, identity).deadlineMs, 1000);
+    assert.throws(() => send(text, { now: () => 1001 }), /EXPIRED/);
+    for (const wrong of [field + sep + field, '- deadlineEpochMs：' + sep + '1000']) {
+      const invalid = text.replace(field, wrong);
+      assert.throws(() => queuedDeadline(invalid), /DEADLINE/);
+      assert.throws(() => send(invalid), /DEADLINE/);
+    }
+  }
+  assert.equal(read().length, 1);
 });
 
 test('身份、动作契约及公开记录分开校验，玩家发言不扩充契约', t => {
@@ -325,4 +369,38 @@ test('首份结算也必须与本席查验和公开猎人相容，冲突不关�
   }
   assert.equal(read().length, 2);
   assert.equal(send(closing(game, 1)).actionType, 'POSTGAME_REVIEW_SPEAK');
+});
+
+test('八人首夜直接结算时，仍先确认身份、两次赛后发言并隔离新会话', t => {
+  const { send, read } = setup(t);
+  for (const [seed, selfSeat, winner] of [[95867, 3, 'WOLF'], [18520, 5, 'GOOD']]) {
+    const options = { seed, selfSeat, role: 'VILLAGER' };
+    const actual = play(options).next();
+    assert.equal(actual.done, true);
+    const game = table(options, Date.now, seed);
+    const deliver = text => send(text, { sessionId: 'early-' + seed });
+    const opening = game.next().value;
+    assert.equal(opening.kind, 'CONFIRM_GAME_BRIEF');
+    assert.doesNotMatch(opening.prompt, /公布死亡|战报稿|阵营获胜|警上发言/);
+    const brief = deliver(opening.prompt);
+    assert.equal(brief.actionData.selfSeat, selfSeat);
+    let step = game.next(brief);
+    for (let i = 0; i < 2; i++) {
+      assert.equal(step.value.kind, 'POSTGAME_REVIEW_SPEAK');
+      const text = step.value.prompt;
+      assert.throws(() => send(text, { sessionId: 'other-' + seed }), /POSTGAME_SEAT/);
+      const reply = deliver(text);
+      assert.equal(deliver(text), null);
+      step = game.next(reply);
+    }
+    assert.equal(step.done, true);
+    assert.deepEqual(step.value.result, actual.value);
+    assert.equal(step.value.summary.winner, winner);
+    assert.deepEqual(step.value.summary.moves, []);
+    assert.equal(step.value.summary.accepted, 3);
+    const records = read().slice(-3);
+    assert.deepEqual(records.map(r => r.type), ['brief', 'settlement', 'settlement']);
+    assert.equal(records[2].audit.winner, winner);
+  }
+  assert.equal(read().length, 6);
 });

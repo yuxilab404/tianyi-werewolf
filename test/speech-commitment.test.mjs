@@ -21,18 +21,19 @@ const doubts = [say(3, '我怀疑6号。'), say(4, '我怀疑6号。'), say(5, '
 
 test('末位平民说出最怀疑的人、理由和票向', () => {
   const { action, audit } = decide(view(doubts, { speaking: speaking(order, 7) }));
-  assert.match(action.speech, /我最怀疑6号。我倾向投6号/);
-  assert.match(action.speech, /3号、4号、7号今天质疑过6号/);
-  assert.equal(audit.plan.stance.grounds, 'shared');
+  assert.match(action.speech, /我倾向投6号，尚未定票/);
+  // 三人质疑仍不足以拉开差距，方向照给，但说明人选接近。
+  assert.match(action.speech, /【判断依据】6号怀疑3号。几个人选很接近，我先看6号/);
+  assert.equal(audit.plan.stance.direction, 6);
   assert.equal(audit.plan.committed, false);
   assert.doesNotMatch(action.speech, /【追问】/);
 });
 
 test('不是末位时点名怀疑但不定票，被直接问票向才给倾向', () => {
   const early = [doubts[0], doubts[1], say(5, '过。')];
-  assert.match(decide(view(early)).action.speech, /我最怀疑6号，还没定票/);
+  assert.match(decide(view(early)).action.speech, /我先关注6号，还没定票/);
   const asked = decide(view([...early, say(6, '2号，你准备投谁？')])).action.speech;
-  assert.match(asked, /回应6号。我最怀疑6号。我倾向投6号/);
+  assert.match(asked, /回应6号。我倾向投6号，尚未定票/);
 });
 
 test('两三人并列最可疑时说清范围，全桌都分不开时不点名', () => {
@@ -68,7 +69,8 @@ test('狼人与平民在同一局面下都会点名，且不点同伴', () => {
     const wolf = decide(view(table, { role: 'WOLF', alive, counts,
       privateInfo: { teammates: counts === standardEight ? [6] : [6, 9, 10] } }));
     const { stance } = wolf.audit.plan;
-    if (stance.suspicion) assert.deepEqual(stance.fiction, { kind: 'suspicion', seat: stance.suspicion });
+    // 虚构的点名单独记录，不冒充真实判断。
+    assert.equal(stance.suspicion, undefined);
     assert.doesNotMatch(wolf.action.speech, /最怀疑6号|投6号|同伴|队友/);
   }
 });
@@ -104,7 +106,7 @@ test('集火人数不计已撤回的怀疑和票向，重新表态后恢复', ()
   }
   // 别人的撤回、对其他席位的撤回都不影响，重新表态按新的一次算。
   for (const events of [[...both, say(5, '撤回我刚才的怀疑。')], [...both, say(3, '撤回对6号的怀疑。')],
-    [...both, ...retract, say(3, '听完一圈，我怀疑2号。'), say(4, '听完一圈，我怀疑2号。')]]) {
+    [...both, ...retract, say(3, '我现在怀疑2号。'), say(4, '我现在怀疑2号。')]]) {
     assert.deepEqual(run(events).audit.plan.pressedBy, [3, 4]);
   }
   // 规则听不懂、只有模型听到的怀疑照样算施压，撤回后同样失效。
@@ -125,7 +127,7 @@ test('假设和转述不算集火，说完假设又本人表态时照算', () =>
     assert.equal(audit.plan.identity, undefined, text);
     assert.doesNotMatch(action.speech, /我是女巫|解药/, text);
   }
-  assert.deepEqual(run('我做个假设：我怀疑5号。说回来，我怀疑2号。').audit.plan.pressedBy, [3, 4]);
+  assert.deepEqual(run('我做个假设：我怀疑5号。但是我现在怀疑2号。').audit.plan.pressedBy, [3, 4]);
   // 模型把假设听成怀疑时同样排除。
   const heard = createDecider({ ...versions, semanticVersion: 'fixture', classify: Object.assign(({ text }) =>
     [{ kind: 'suspect', target: 2, score: .9, anchor: [text.indexOf('2号'), text.indexOf('2号') + 2] }], { boardSize: 8 }) });
@@ -136,6 +138,11 @@ test('假设和转述不算集火，说完假设又本人表态时照算', () =>
     assert.deepEqual(run(text, heard).audit.plan.pressedBy, [3, 4], text);
   }
   assert.equal(run('我怀疑2号。我收回刚才这句。').audit.plan.pressedBy, undefined);
+  // 冒号后面展开理由时，前半句仍是本人的怀疑。设例里的冒号照样排除。
+  assert.deepEqual(run('我怀疑2号：昨天说好比较几个人，今天没有下文。', heard).audit.plan.pressedBy, [3, 4]);
+  for (const text of ['我做个假设：我怀疑2号：昨天说好比较，今天没有下文。', '5号说：“我怀疑2号：没有下文。”']) {
+    assert.equal(run(text, heard).audit.plan.pressedBy, undefined, text);
+  }
   // 明确撤回后再随口提到口误，撤回仍然有效。
   const later = ['我怀疑2号。', '撤回我刚才的怀疑。', '不因一次口误定狼。'].flatMap(text => [3, 4].map(s => say(s, text)));
   assert.equal(decide(view(later, { role: 'WITCH', privateInfo: { potions } })).audit.plan.pressedBy, undefined);
@@ -166,8 +173,8 @@ test('首位已有公开依据时照常点名', () => {
     ...[1, 4, 5, 8].map(s => say(s, '我怀疑6号。')), say(6, '过。')];
   const { action, audit } = decide(view(events, { day: 2, selfSeat: 3, speaking: speaking([3, 4, 5, 6, 7, 8, 1, 2], 0, 2) }));
   assert.equal(audit.plan.firstSpeaker, true);
-  if (audit.plan.stance.suspicion) assert.match(action.speech, /我最怀疑\d号/);
-  else assert.match(action.speech, /我现在没有怀疑对象|之间比较/);
+  assert.match(action.speech, /我先关注\d号|我倾向投\d号|之间比较/);
+  assert.doesNotMatch(action.speech, /没有怀疑对象/);
 });
 
 test('两三席并列时狼人也说范围，名单里有同伴就不说', () => {

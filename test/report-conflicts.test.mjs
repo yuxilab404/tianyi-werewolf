@@ -58,16 +58,23 @@ test('金水被报查杀、查杀被报金水均可核对，已有查杀优先�
 });
 
 test('无有效对跳、引文、假设、退水、更正和未见过的查验均沿用普通估值', () => {
+  function compare(view) {
+    const { action, audit: { claimImpact, ...audit } } = decide(view);
+    // 试算只附在默认权重的审计里，不参与报验冲突的对照。其余决定与审计逐项相同。
+    const control = ordinary(view);
+    assert.equal(control.audit.claimImpact, undefined);
+    assert.deepEqual({ action, audit }, control);
+  }
   for (const text of ['我验1号是狼。', '我是预言家。我验1号是好人。', '我是预言家。我验6号是狼。',
     '我是预言家。2号说过“我验1号是狼。”', '我是预言家。如果我验1号是狼，我会再说。',
     '我是预言家。我验1号是狼。我退水。', '我是预言家。我验1号是狼。更正，我验1号是好人。']) {
     const view = { ...input, events: [say(3, text)], privateInfo: { checks: [
       ...input.privateInfo.checks, { day: 2, seat: 6, wolf: false },
     ] } };
-    assert.deepEqual(decide(view), ordinary(view));
+    compare(view);
   }
   const other = { ...input, role: 'VILLAGER', events: [accusation] };
-  assert.deepEqual(decide(other), ordinary(other));
+  compare(other);
 });
 
 test('同一人重复报验只作一次加强，跨人分别核对，审计回指原始记录', () => {

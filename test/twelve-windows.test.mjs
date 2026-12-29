@@ -44,7 +44,7 @@ test('白狼王带走猎人后，平台可退回同窗重答，枪口不能选�
   const ledger = rows();
   assert.equal(ledger.at(-1).supersedes, ledger[1].slot);
   assert.equal(ledger.at(-1).attempt, 2);
-  assert.equal(ledger.at(-1).versions.strategyVersion, 'twelve-seat-v2');
+  assert.equal(ledger.at(-1).versions.strategyVersion, 'twelve-seat-v3');
 });
 
 const elected = '### 公开事件时间线\n- 第1天警长竞选报名：上警11号\n- 第1天警长竞选结果：11号当选警长';

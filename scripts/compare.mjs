@@ -14,7 +14,10 @@ function argumentsOf(args) {
   return { paths, holdout };
 }
 
-const safeErrors = new Set(['INVALID_ARGUMENTS', 'INVALID_SEMANTIC_MODEL', 'SEMANTIC_CONFIG', 'INVALID_HOLDOUT', 'MISSING_DATABASE', 'MIXED_BOARDS', 'UNSUPPORTED_BOARD',
+const safeErrors = new Set(['INVALID_ARGUMENTS', 'INVALID_SEMANTIC_MODEL', 'SEMANTIC_CONFIG',
+  'EVIDENCE_CONFIG', 'INVALID_EVIDENCE_MODEL', 'EVIDENCE_INFERENCE_FAILED', 'INVALID_SPEECH_SCORES',
+  'TABLE_CONFIG', 'INVALID_TABLE_MODEL', 'TWELVE_COORDINATION_CONFIG',
+  'INVALID_HOLDOUT', 'MISSING_DATABASE', 'MIXED_BOARDS', 'UNSUPPORTED_BOARD',
   'DATABASE_READ_FAILED', 'INVALID_RECORD', 'CONFLICTING_RECORD', 'CONFLICTING_GAME_ID', 'INVALID_CORRECTION']);
 
 try {
@@ -26,7 +29,9 @@ try {
     selected ??= player.forBoard(view.counts);
     return selected.decide(view);
   } });
-  if (selected?.versions.semanticVersion) results.versions = selected.versions;
+  if (selected && ['semanticVersion', 'tableVersion', 'evidenceVersion', 'coordinationVersion'].some(k => selected.versions[k])) {
+    results.versions = selected.versions;
+  }
   console.log(JSON.stringify(results, null, 2));
 } catch (error) {
   // SQLite、JSON 及算法异常可能包含私有输入或本机路径。命令行只输出固定错误码。

@@ -17,9 +17,9 @@ const shown = (events, counts = standardEight) => citationTable(readTable(view(e
 const hit = say('我验8号是狼。');
 const denial = say('8号不是我的查杀。');
 
-function concealed(state) {
+function concealed(state, retained = true) {
   const { action, audit } = decide(state);
-  assert.ok(audit.evidence.signals.some(s => s.kind === 'checkWolf' && s.target === state.selfSeat));
+  assert.equal(audit.evidence.signals.some(s => s.kind === 'checkWolf' && s.target === state.selfSeat), retained);
   assert.equal(audit.plan.identity, undefined);
   assert.equal(audit.plan.potions, undefined);
   assert.equal(audit.plan.guards, undefined);
@@ -106,6 +106,19 @@ test('否认和撤回限定本人、主张及目标，转述、假设、问句�
   assert.deepEqual(one.claims, { 1: 'SEER' });
   assert.deepEqual(one.announced, {});
   assert.deepEqual(one.signals.map(s => s.target), [8]);
+});
+
+test('紧跟点名撤回的口误说明不能扩大到别席、其他结果或身份', () => {
+  const lead = '我是预言家。首夜我验8号查杀。第2夜我验7号金水。';
+  for (const [object, targets] of [['8号查杀', [7]], ['7号金水', [8]], ['4号查杀', [8, 7]], ['8号金水', [8, 7]]]) {
+    for (const tail of ['我口误了。', '我说错了。']) {
+      const text = lead + '刚才我说' + object + '的话收回，' + tail;
+      const raw = readTable({ ...view([say(text, 1, { day: 2 })]), day: 2 });
+      const proof = citationTable(raw);
+      assert.deepEqual(proof.claims, { 1: 'SEER' }, text);
+      assert.deepEqual(proof.signals.map(s => s.target), targets, text);
+    }
+  }
 });
 
 test('同段先后顺序决定是否重报，不把只用于排除矛盾的说法升级为可引来源', () => {
@@ -318,10 +331,13 @@ for (const { counts, role, selfSeat, name } of [
   test(name + '核对后续撤回，归属存疑不能让已失效的查杀重新生效', () => {
     const hit = check + '。';
     const withdraw = '我撤回对' + selfSeat + '号的查杀。';
-    for (const ending of ['我澄清：' + withdraw, '别做假设。' + withdraw, '刚才只是个假设。' + withdraw,
-      '我强调：我从没说过“' + hit + '”']) {
-      concealed(view([say(hit), say(ending)], counts, role, selfSeat));
-      concealed(view([say(hit + ending)], counts, role, selfSeat));
+    // 明确点名的撤回同时使报验退出估值。否认引语只收紧公开举证。
+    for (const [ending, retained] of [
+      ['我澄清：' + withdraw, false], ['别做假设。' + withdraw, false],
+      ['刚才只是个假设。' + withdraw, false], ['我强调：我从没说过“' + hit + '”', true],
+    ]) {
+      concealed(view([say(hit), say(ending)], counts, role, selfSeat), retained);
+      concealed(view([say(hit + ending)], counts, role, selfSeat), retained);
     }
     const revised = run(hit + '我更正：我验' + selfSeat + '号是好人。');
     assert.deepEqual(revised.audit.evidence.signals.map(s => s.kind), ['checkGood']);
@@ -473,5 +489,23 @@ test('本人强调真实性不会改变原话归属，有转折或时间前缀�
     for (const reset of ['现在轮到我', '不过至于我', '但这轮回到我本人']) {
       verify('比如说：“我投5号。”' + reset + '，' + report);
     }
+  }
+});
+
+test('同段明确撤销点名报验只停用同一席同方向引用，不能据此亮身份', () => {
+  const claim = '我是预言家。首夜我验8号查杀。第2夜我验7号金水。';
+  for (const tail of ['我撤销对8号的查杀。', '我撤销给7号的金水。', '我撤销对8号的金水。',
+    '若我撤销对8号的查杀。', '我撤销对8号的查杀？', '我没撤销对8号的查杀。', '3号说我撤销对8号的查杀。',
+    '我撤销对8号的查杀，如果他能解释。', '请重复，我撤销对8号的查杀。',
+    '3号说。我撤销对8号的查杀。', '请跟我念。我撤销对8号的查杀。']) {
+    const first = tail === '我撤销对8号的查杀。', second = tail === '我撤销给7号的金水。';
+    const events = [say(claim + tail, 1, { day: 2 })];
+    const state = { ...view(events), day: 2 };
+    const raw = readTable(state);
+    assert.deepEqual(raw.signals.map(s => s.target), [8, 7], tail);
+    const proof = citationTable(raw);
+    if (first) concealed(state);
+    assert.deepEqual(proof.signals.map(s => s.target), first ? [7] : second ? [8] : [8, 7], tail);
+    assert.equal(proof.claims[events[0].seat], 'SEER', tail);
   }
 });

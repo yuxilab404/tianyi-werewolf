@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { play } from './referee.mjs';
 import { roles, soakGame } from './soak-games.mjs';
 
 const counts = ['games', 'actions', 'duplicates', 'restarts', 'isolationChecks', 'batchCleanups',
@@ -39,7 +40,31 @@ const eightActions = new Set([...common, ...Object.values(firstNight).flat(),
 const twelveActions = new Set([...common, 'GUARD_ACT', 'GUARD_PASS',
   'SHERIFF_JOIN', 'SHERIFF_DECLINE', 'SHERIFF_SPEAK', 'SHERIFF_VOTE']);
 
-function checkBoards(row, previous, eight, twelve) {
+// 只给裁判能按同一种子复现的整局免去局内行动，局序从 1 开始。
+function checkEarlyEndings(row, previous, config) {
+  const list = row.endedBeforeTurn ?? [];
+  const prior = previous?.endedBeforeTurn ?? [];
+  assert(Array.isArray(list), '首夜结算局序无效');
+  assert.deepEqual(list.slice(0, prior.length), prior, '首夜结算记录回退');
+  // 同一进度段可含多局。独立核对整段局序，防止其他局的动作掩盖漏报。
+  const stride = config.mixed ? 2 : 1;
+  const first = Math.ceil((previous?.games ?? 0) / stride) * stride;
+  const expected = [];
+  for (let index = first; index < row.games; index += stride) {
+    const options = soakGame(config, index);
+    if (!Object.hasOwn(firstNight, options.role) && play(options).next().done) expected.push(index + 1);
+  }
+  assert.deepEqual(list.slice(prior.length), expected, '首夜结算局序与裁判重放不符');
+  return expected.length;
+}
+
+function checkActivity(actions, games, early) {
+  // 每局确认身份一次、赛后两次。其余对局还应有至少一次局内行动。
+  assert(actions >= 4 * games - early, '缺少局内动作');
+  if (games === early) assert.equal(actions, 3 * games, '无行动窗口却记录了局内动作');
+}
+
+function checkBoards(row, previous, eight, twelve, early) {
   assert.deepEqual(Object.keys(row.boards ?? {}).sort(), ['12', '8'], '缺少双板型分项');
   const totals = {};
   for (const [size, games, allowed] of [[8, eight, eightActions], [12, twelve, twelveActions]]) {
@@ -56,7 +81,7 @@ function checkBoards(row, previous, eight, twelve) {
     if (!added) assert.deepEqual(types, before?.actionTypes ?? {}, '该板型未新增局时动作不应变化');
     if (size === 8) {
       const prior = Object.values(before?.actionTypes ?? {}).reduce((sum, n) => sum + n, 0);
-      assert(actions - prior >= 4 * added, '八人缺少局内动作');
+      checkActivity(actions - prior, added, early);
     } else {
       // 狼队固定每晚刀好人，每天放逐一狼。守卫存活四天，警选报名决定第二个窗口。
       const get = k => types[k] ?? 0;
@@ -89,15 +114,16 @@ function checkRow(row, previous, config) {
   assert.deepEqual(row.roles, Object.fromEntries(byRole), '角色轮换不符');
   assert.equal(row.actions, checkActions(row.actionTypes, previous?.actionTypes, n), '动作合计不符');
   assert.equal(row.duplicates, row.actions, '去重核对次数不符');
-  if (config.mixed) checkBoards(row, previous, eight, twelve);
+  const early = checkEarlyEndings(row, previous, config);
+  if (config.mixed) checkBoards(row, previous, eight, twelve, early);
   else {
     assert(!Object.hasOwn(row, 'boards'), '单板型日志带有双板型分项');
     for (const key of Object.keys(row.actionTypes)) assert(eightActions.has(key), '八人局非法动作 ' + key);
   }
   if (previous) {
-    // 每局至少一项局内动作，首夜刀、救、验的询问都在公布死亡之前。
+    // 首夜刀、救、验的询问都在公布死亡之前。
     const delta = key => (row.actionTypes[key] ?? 0) - (previous.actionTypes[key] ?? 0);
-    assert(row.actions - previous.actions >= 4 * (n - previous.games), '缺少局内动作');
+    checkActivity(row.actions - previous.actions, n - previous.games, early);
     for (const [role, types] of Object.entries(firstNight)) {
       const games = (row.roles[role] ?? 0) - (previous.roles[role] ?? 0);
       assert(types.reduce((sum, type) => sum + delta(type), 0) >= games, '缺少首夜动作 ' + role);
@@ -141,5 +167,6 @@ export function verifySoak(rows, { minimumSeconds = 0 } = {}) {
   if (config.mixed) assert(previous.games >= 2, '未完成一次双板型轮换');
   const { games, actions, duplicates, restarts, isolationChecks, batchCleanups, elapsedSeconds } = previous;
   return { games, actions, duplicates, restarts, isolationChecks, batchCleanups, elapsedSeconds,
+    ...(previous.endedBeforeTurn?.length && { endedBeforeTurn: previous.endedBeforeTurn }),
     ...(config.mixed && { boards: previous.boards }), checkpoints, longestGapSeconds: Number(longestGap.toFixed(3)) };
 }

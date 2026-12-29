@@ -21,8 +21,9 @@ test('次日首麦与投票理由都只引用实投，撤回的承诺不构成�
   for (const view of [second, { ...second, options: [{ actionType: 'DAY_VOTE', targets: [1] }],
     limits: { voteReason: 180 } }]) {
     const { action, audit } = decide(view);
-    assert.equal(audit.evidence.ballots[0].promised, 3);
-    assert.equal(audit.evidence.ballots[0].promiseEventIndex, 0);
+    assert.equal(audit.evidence.ballots[0].promised, null);
+    assert.equal(audit.evidence.ballots[0].promiseEventIndex, undefined);
+    assert.equal(audit.evidence.ballots[0].target, 2);
     assert.equal(audit.plan.point.kind, 'ballot');
     assert.equal(audit.plan.point.to, 2);
     assert.doesNotMatch(action.speech ?? action.voteReason, /说投3号|改投|改票|表态和实投/);
@@ -31,14 +32,14 @@ test('次日首麦与投票理由都只引用实投，撤回的承诺不构成�
   }
 });
 
-test('过半假设只计仍有效的表态，保留原预测和估值', () => {
+test('过半假设、预测和估值都只计仍有效的表态', () => {
   const view = { ...speak, role: 'SEER', privateInfo: { checks: [{ day: 1, seat: 5, wolf: true }] },
     events: [5, 5, 5, 8, 8, 8, 8].map((target, i) => say(i + 1, `我投${target}号。`)) };
-  const baseline = decide(view).audit;
+  const baseline = decide({ ...view, events: [say(1, '我还没定票。'), ...view.events.slice(1)] }).audit;
   const { action, audit } = decide({ ...view, events: [say(1, '我投5号。刚才那句作废。'), ...view.events.slice(1)] });
   assert.deepEqual(audit.votePredictions, baseline.votePredictions);
   assert.deepEqual(audit.alternatives, baseline.alternatives);
-  assert.equal(audit.evidence.announced[1], 5);
+  assert.equal(audit.evidence.announced[1], undefined);
   assert.equal(audit.plan.outreach.scenario.assumed[1], undefined);
   assert.equal(audit.plan.outreach.scenario.assumed[2], 5);
   assert.doesNotMatch(action.speech, /8票里就占5票/);
@@ -94,7 +95,8 @@ test('组合模型确认过的承诺可撤回，之后未获认可的方向不�
     const events = [say(1, text), vote(1, 4)];
     const table = readTable({ events, day: 2 }, classify);
     const raw = structuredClone(table);
-    if (text === withdrawn.text) assert.equal(table.confirmed.ballots[0].promised, 3);
+    assert.equal(table.confirmed.ballots[0].promised, null);
+    assert.equal(table.statements.find(s => s.estimate).estimate.withheld, 'withdrawn');
     const shown = citationTable(table.confirmed);
     assert.equal(shown.ballots[0].promised, null);
     assert.deepEqual(table, raw);
@@ -108,12 +110,13 @@ test('本席旧表态已撤回时，只模拟本轮拟投的查杀，保留原�
   const view = { ...speak, role: 'SEER', privateInfo: { checks: [{ day: 1, seat: 5, wolf: true }] },
     events: [say(8, '我投3号。刚才那句作废。')] };
   const { audit, action } = decide(view);
-  assert.equal(audit.evidence.announced[8], 3);
+  assert.equal(audit.evidence.announced[8], undefined);
+  assert.deepEqual(audit.evidence.statements.map(s => [s.kind, s.target]), [['vote', 3], ['withdraw', 3]]);
   assert.equal(audit.plan.outreach.scenario.assumed[8], 5);
   assert.doesNotMatch(action.speech, /我投3号/);
 });
 
-test('复投表态撤回后不会借首投同目标重新计入假设，保留首投与原始预测', () => {
+test('复投表态撤回后不会借首投同目标重新计入预测或假设，保留首投事实', () => {
   const events = [5, 5, 5, 5, 8, 8, 8, 8].map((n, i) => vote(i + 1, n));
   const pk = { ...speak, pk: true, round: 2, pkSeats: [5, 8], events: [...events,
     { ...say(1, '我投8号。', 1, 2), private: true }, say(1, '我投5号。刚才那句作废。', 1, 2)] };
@@ -123,7 +126,7 @@ test('复投表态撤回后不会借首投同目标重新计入假设，保留�
   const { audit } = decide(pk);
   const { scenario, listeners } = audit.plan.outreach;
   const one = listeners.find(l => l.actor === 1);
-  assert.equal(audit.votePredictions[1], 5);
+  assert.equal(audit.votePredictions[1], undefined);
   assert.equal(one.first.target, 5);
   assert.equal(one.state, 'withdrawn');
   assert.equal(one.eventIndex, 9);

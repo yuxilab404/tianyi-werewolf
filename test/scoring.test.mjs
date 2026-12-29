@@ -36,7 +36,7 @@ test('复算保持历史本席视图，未来票型和结算变化不影响先�
   assert.equal(points.length, 2);
   assert.deepEqual(points.map(point => point.replay), points.map(point => point.original));
   assert.deepEqual(points[0].view.prior, []);
-  assert.deepEqual(points[1].view.prior, [{ day: 1, ...points[0].original }]);
+  assert.deepEqual(points[1].view.prior, [{ day: 1, round: 1, ...points[0].original }]);
 
   const altered = structuredClone(records);
   altered[2].view.events.push(ballot(4, 5));

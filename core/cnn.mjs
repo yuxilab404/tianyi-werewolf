@@ -1,6 +1,6 @@
 // 本地中文发言分类。输入只有公开原文、发言人和是否遗言，输出只提供待核对的语义线索。
 // 训练端将卷积的归一化参数折入权重。推理端只做数值计算，不加载可执行模型代码。
-import { Buffer } from 'node:buffer';
+import { modelFloats } from './model-floats.mjs';
 import { speechTokens } from './seat-text.mjs';
 import { speechLayout, voteFields } from './speech-fields.mjs';
 
@@ -8,18 +8,7 @@ function requireFormat(valid) {
   if (!valid) throw new Error('INVALID_SEMANTIC_MODEL');
 }
 
-function floats(encoded, count) {
-  requireFormat(typeof encoded === 'string' && encoded.length === Math.ceil(4 * count / 3) * 4);
-  const bytes = Buffer.from(encoded, 'base64');
-  requireFormat(bytes.length === count * 4 && bytes.toString('base64') === encoded);
-  const values = new Float32Array(count);
-  for (let i = 0; i < count; i++) {
-    const n = bytes.readFloatLE(i * 4);
-    requireFormat(Number.isFinite(n) && Math.abs(n) <= 64);
-    values[i] = n;
-  }
-  return values;
-}
+const floats = (value, n) => modelFloats(value, n, requireFormat);
 
 function validate(data) {
   requireFormat(data && typeof data === 'object');
