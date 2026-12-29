@@ -3,7 +3,8 @@ import { confirmedSpeaking } from './speaking.mjs';
 import { boardSize, isSeatKey, isTwelve, isWolf } from './board.mjs';
 import { isTwelveAction, twelveData } from './twelve-actions.mjs';
 import { readTable } from './evidence.mjs';
-import { citationTable } from './citations.mjs';
+import { citationTable, standingPressure } from './citations.mjs';
+import { pressureOn } from './suspicion.mjs';
 import { permitsForecast } from './language.mjs';
 import { forecastVotes } from './forecast.mjs';
 import { estimateVoteTable, voteChanges } from './table-vote.mjs';
@@ -27,7 +28,7 @@ const semanticScopes = new Map([
 ]);
 export const isSemanticScope = scope => semanticScopes.has(scope);
 
-export const versions = Object.freeze({ algorithmVersion: 'local-rules-34', strategyVersion: strategy.version });
+export const versions = Object.freeze({ algorithmVersion: 'local-rules-35', strategyVersion: strategy.version });
 export const twelveVersions = Object.freeze({ ...versions, strategyVersion: twelveStrategyVersion });
 
 // 替换函数仅用于受控的本地对照。任务解析、合法性、可见性和提交仍由同一条路径负责。
@@ -268,6 +269,7 @@ function evaluate(input, methods) {
     supports: (eventIndex, kind, target) => !classify || table.statements.some(s =>
       s.eventIndex === eventIndex && s.actor === s.speaker && s.kind === kind && s.target === target &&
       s.estimate && !s.estimate.withheld && !s.estimate.conflict && !s.estimate.conditional && s.mode === 'uncertain'),
+    pressure: () => pressureOn(view, standingPressure(table, view.counts)),
     tied: () => !majority && methods.rank === rankCandidates && alternatives[1]?.score === selected.score,
   };
   // 推测可参与加权和预测。公开举证只用规则与模型都认可的说法，不能仅据模型命中指称某人跳身份或改票。

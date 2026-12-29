@@ -58,7 +58,8 @@ test('同一副牌的三桌一并重抽，保留平局和未判胜边界', () =>
 test('提前自守会失去第四夜自守资格，原本能守住的末神反而死亡', () => {
   const { me, first, base, trial } = compareGuard(20, 'council');
   assert.deepEqual([me, first, base.winner, trial.winner], [10, 3, 'GOOD', 'WOLF']);
-  assert.deepEqual(base.nights.map(n => n.target), [7, 1, 10, 1]);
+  // 守住第四夜后，好人随即在白天取胜，不再有第五夜。
+  assert.deepEqual(base.nights.map(n => n.target), [7, 1, 10]);
   assert.deepEqual(trial.nights.map(n => n.target), [7, 10, 1]);
   for (const g of [base, trial]) assert.deepEqual(g.nights.slice(0, 3).map(n => n.strike), [7, 7, 10]);
   assert.ok(base.nights[2].block && !trial.nights[2].block);

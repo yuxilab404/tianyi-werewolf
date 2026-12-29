@@ -46,7 +46,7 @@ node scripts/compare.mjs "$PRIVATE/decisions.sqlite"
 
 ## 十二人本地发言模型
 
-十二人按[分项组合](../../docs/research/twelve-speech.md)读取两份 v2 权重。下列四项和语义作用域都未配置时走十二人规则。配置组合后任何一项缺失、文件不是绝对路径、单文件超过 8 MiB、格式或摘要不匹配，均停止加载。权重保留在受信任的本地目录。
+十二人按[分项组合](../../docs/research/twelve-speech.md)读取两份 v2 权重。下列四项和语义作用域都未配置时，若八人使用 `seat-ensemble-v3`，就[换席号借用这份权重](../../docs/adr/0051-seat-remap.md)，否则走十二人规则。配置组合后任何一项缺失、文件不是绝对路径、单文件超过 8 MiB、格式或摘要不匹配，均停止加载。权重保留在受信任的本地目录。
 
 序列模型关闭整组票向标签时，十二人的 `algorithmVersion` 增加 `-rule-votes`，使用分项模型的轮次中 `audit.evidence.voteSource` 为 `rules`。`semanticVersion` 仍绑定两份文件的摘要。切换配置须等本局结束，核验方式见[票向来源](../../docs/adr/0030-twelve-vote-source.md)。
 
@@ -69,7 +69,13 @@ node scripts/compare.mjs "$PRIVATE/twelve.sqlite"
 "$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game --twelve --twelve-semantic --twelve-semantic-scope skills-v1
 ```
 
-局中重启保留 `versions.semanticScope` 和两份权重。每轮 `audit.semanticActive` 表示是否使用分项路径。即使尚无人发言也按菜单记账。未触发的轮次没有 `audit.semanticVersion` 和 `audit.evidence.voteSource`。局间移除作用域即可恢复全程组合。再移除上述四项，可将分项理解恢复为规则。
+局中重启保留 `versions.semanticScope` 和两份权重。每轮 `audit.semanticActive` 表示是否使用分项路径。即使尚无人发言也按菜单记账。未触发的轮次没有 `audit.semanticVersion` 和 `audit.evidence.voteSource`。局间移除作用域即可恢复全程组合。再移除上述四项，会改为借用八人权重或恢复规则。
+
+借用时 `semanticVersion` 以 `seat-remap-v1:` 开头，后接八人版本。复测命令为：
+
+```bash
+"$prefix/venv/bin/python" scripts/linux/probe.py "$prefix" --game --semantic --twelve
+```
 
 两种板型的权重都已配置时，用同一组文件分别核验八人和十二人。八人启用双狼模型时，在以下两条命令中都追加 `--pairs`。
 

@@ -2,7 +2,7 @@ import { isTwelve, isWolf } from './board.mjs';
 import { isTwelveAction } from './twelve-actions.mjs';
 import { twelvePlan } from './twelve-plans.mjs';
 import { disclosure } from './disclosure.mjs';
-import { roleFields, addressAnswer } from './role-fields.mjs';
+import { roleFields, addressAnswer, leaning } from './role-fields.mjs';
 import { reasonText, wolfStatus } from './commitments.mjs';
 import { citationTable } from './citations.mjs';
 import { questionsFor } from './questions.mjs';
@@ -12,6 +12,7 @@ import { appealFor } from './appeal.mjs';
 import { selectAppeal } from './appeal-strategy.mjs';
 import { currentArgument } from './ballot-impact.mjs';
 import { continuityFor } from './continuity.mjs';
+import { suspicionBasis } from './suspicion.mjs';
 
 export { reviewPlan } from './commitments.mjs';
 
@@ -210,7 +211,8 @@ function publicFields(plan, limit, counts) {
     fields.行动计划 = actionType === 'DAY_VOTE_ABSTAIN' ? ['这轮我弃票。', '弃票', '弃'] :
       target === self ? ['这票给我自己。', '自票'] : [`我投${target}号。`, `投${target}`];
   } else {
-    const basis = target && target !== self && publicBasis(point, target, self);
+    // 遗言已报出本人对目标的查杀时，查验结果就是依据，再附推测只会削弱它。
+    const basis = last && plan.checkedWolf ? undefined : plan.grounds ?? (target && target !== self && publicBasis(point, target, self));
     const focused = plan.checkedWolf || opposedBy(plan, target);
     const answered = plan.assessments?.some(item => item.shared);
     if (basis && !answered && !(plan.response?.actor === target && point.kind === plan.response.kind) &&
@@ -241,13 +243,24 @@ function publicFields(plan, limit, counts) {
       } else if (point.kind === 'accused' || focused) {
         fields.改票条件 = '若查验说法被撤回或出现反证，我会重新评估。';
       }
+    } else if (leaning(plan)) {
+      fields.当前判断 = [`我倾向投${target}号，尚未定票。`, `我倾向投${target}号。`, `倾向${target}号`];
+    } else if (plan.stance?.shortlist) {
+      const list = plan.stance.shortlist.map(s => s + '号');
+      const names = list.slice(0, -1).join('、') + '和' + list.at(-1);
+      fields.当前判断 = [plan.lastSpeaker ? `我的票会在${names}里选。` : `我在${names}之间比较，还没定票。`, '待定'];
     } else if (plan.stance?.strength === 'attention') {
       fields.当前判断 = [`我先关注${target}号，还没定票。`, `关注${target}号，待定`, `关注${target}号`];
     } else {
       fields.当前判断 = ['我还没定票。', '待定'];
       if (point?.kind === 'opening' || limit === 1) fields.当前判断.push('过');
       if (plan.tied && !basis) fields.判断依据 = '现有信息不足以区分并列候选。';
-      if (!plan.lastSpeaker) fields.行动计划 = '我会对照大家的发言和实际投票。';
+      if (plan.firstSpeaker) {
+        // 首位没有依据就直说，再交代能核对的事和投票标准，不凑一个怀疑对象。
+        fields.当前判断.unshift('我现在没有怀疑对象，还没定票。');
+        fields.行动计划 = ['我会核对各人自报的身份有没有冲突，再对照大家的发言和实际投票。说法对不上又讲不出理由的人，我会优先考虑投。',
+          '我会对照大家的发言和实际投票。'];
+      } else if (!plan.lastSpeaker) fields.行动计划 = '我会对照大家的发言和实际投票。';
       if (point?.kind === 'opening' && !plan.reports) fields.追问 = '请说出你最怀疑的对象和理由。';
     }
   }
@@ -313,6 +326,8 @@ function prepare(view, chosen, table, checks, change, sources, compareAppeals) {
   }
   const response = issues[0] ?? plan.questions?.[0];
   if (response) plan.response = response;
+  const pressedBy = speaking && Object.hasOwn(sources, 'pressure') ? sources.pressure() : undefined;
+  if (pressedBy?.length) plan.pressedBy = pressedBy;
   Object.assign(plan, disclosure(view, plan, evidence, checks));
   if (plan.reports) {
     if (plan.report?.wolf && alive.includes(plan.report.seat)) plan.livingHit = plan.report.seat;
@@ -325,6 +340,7 @@ function prepare(view, chosen, table, checks, change, sources, compareAppeals) {
       checks.some(c => c.seat === target && c.wolf === true && c.day >= 1 && c.day <= day)) plan.checkedWolf = true;
   const opening = speaking && !plan.defense && !plan.reports &&
     !evidence.events.some(e => ['speech', 'vote', 'reveal'].includes(e.type));
+  if (opening || speaking && view.speaking?.spoken.length === 0) plan.firstSpeaker = true;
   if (opening) {
     plan.point = { kind: 'opening' };
     plan.alreadySpoke = false;
@@ -338,6 +354,10 @@ function prepare(view, chosen, table, checks, change, sources, compareAppeals) {
       const outlook = voteOutlook(target, evidence, sources, view);
       if (outlook) plan.outlook = outlook;
     }
+  }
+  // 遗言点人时用能说明问题的公开理由，不拿对方随便一张票凑数。
+  if (actionType === 'LAST_WORD' && !plan.checkedWolf && ['ballot', 'suspect', 'vote', 'lean', 'pressure'].includes(plan.point?.kind)) {
+    plan.grounds = suspicionBasis(view, plan, evidence).basis;
   }
   if (actionType === 'DAY_VOTE_ABSTAIN') plan.noTargets = !view.options.some(o => o.targets.length);
   if (speaking && !plan.defense) {

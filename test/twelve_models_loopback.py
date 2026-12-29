@@ -7,28 +7,35 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from test_linux_twelve import FIXTURES, ROOT
+from test_linux_twelve import BORROWED, FIXTURES, ROOT
 from probe import require
+
+
+def play(prefix, bundle, env, flags):
+    args = [sys.executable, '-B', 'scripts/linux/probe.py', str(prefix), '--bundle', str(bundle),
+            '--game', '--semantic', *flags]
+    result = subprocess.run(args, cwd=ROOT, env=env, encoding='utf-8', stdout=subprocess.PIPE, timeout=120)
+    print(result.stdout, end='', flush=True)
+    result.check_returncode()
+    return json.loads(result.stdout)
 
 
 def check(prefix, bundle, prep_wait, scopes=False):
     with TemporaryDirectory(prefix='synthetic-tianyi-') as tmp:
-        env = dict(PATH=os.environ['PATH'], HOME=tmp, LANG='C.UTF-8')
-        models = subprocess.run(['node', '--input-type=module', '-'], input=FIXTURES, stdout=subprocess.PIPE,
-                                cwd=ROOT, env=env, encoding='utf-8', check=True, timeout=30)
-        env.update(json.loads(models.stdout))
+        base = dict(PATH=os.environ['PATH'], HOME=tmp, LANG='C.UTF-8')
+
+        def load(source):
+            models = subprocess.run(['node', '--input-type=module', '-'], input=source, stdout=subprocess.PIPE,
+                                    cwd=ROOT, env=base, encoding='utf-8', check=True, timeout=30)
+            return base | json.loads(models.stdout)
+
+        env = load(FIXTURES)
+        reconnect = ['--twelve', '--reconnect', '--prep-wait', str(prep_wait)]
         games = [(12, 'skills-v1'), (12, 'strike-shot-v1')] if scopes else [(8, None), (12, None)]
         for size, scope in games:
-            args = [sys.executable, '-B', 'scripts/linux/probe.py', str(prefix), '--bundle', str(bundle),
-                    '--game', '--semantic', '--pairs', '--twelve-semantic', '--twelve-table']
-            if size == 12:
-                args += ['--twelve', '--reconnect', '--prep-wait', str(prep_wait)]
-            if scope:
-                args += ['--twelve-semantic-scope', scope]
-            result = subprocess.run(args, cwd=ROOT, env=env, encoding='utf-8', stdout=subprocess.PIPE, timeout=120)
-            print(result.stdout, end='', flush=True)
-            result.check_returncode()
-            report = json.loads(result.stdout)
+            report = play(prefix, bundle, env, ['--pairs', '--twelve-semantic', '--twelve-table',
+                                                *(reconnect if size == 12 else []),
+                                                *(['--twelve-semantic-scope', scope] if scope else [])])
             info = report['semantic']
             # 十二人桌只询问守卫，每夜有且仅有一个守护窗口。提刀与开枪不会出现。
             if scope:
@@ -42,6 +49,12 @@ def check(prefix, bundle, prep_wait, scopes=False):
                     'expected all synthetic models')
             require(bool(info.get('pair_turns')) == (size == 8), 'unexpected pair scope')
             require(info['table_turns'] == (report['result']['days'] if size == 12 else 0), 'unexpected table scope')
+        if not scopes:
+            # 没有十二人权重时，版本须标明换席号借用，由探针逐条核对。
+            report = play(prefix, bundle, load(BORROWED), reconnect)
+            info = report['semantic']
+            require(report['ok'] and info['seats'] == 12 and info['estimates'] > 0 and not info['loaded_twelve'],
+                    'expected borrowed eight-seat model')
 
 
 if __name__ == '__main__':

@@ -10,6 +10,7 @@ import { createEnsemble, formats } from '../../core/ensemble.mjs';
 import { createClassifier } from '../../core/cnn.mjs';
 import { createSequence } from '../../core/sequence.mjs';
 import { splitClaims } from '../../core/split-claims.mjs';
+import { remapSeats } from '../../core/seat-remap.mjs';
 import { createTableModel } from '../../core/table-model.mjs';
 import { createDecider, decide, isSemanticScope, versions, twelveVersions } from '../../core/engine.mjs';
 
@@ -67,8 +68,7 @@ function loadTable(env, size) {
   return { tableModel, tableVersion: 'seat-table-v1:' + sha };
 }
 
-function loadEight(env) {
-  const model = loadClassifier(env, eightSeats.length);
+function loadEight(env, model) {
   const evidence = loadEvidence(env, eightSeats.length);
   const table = loadTable(env, eightSeats.length);
   const { TIANYI_PAIR_FILE: file, TIANYI_PAIR_SHA256: sha } = env;
@@ -93,10 +93,16 @@ function loadEight(env) {
     decide: createDecider({ ...selected, classify, ...table, ...evidence }) });
 }
 
-function loadTwelveSpeech(env) {
+// 没有十二人专用权重时，借用八人组合模型换席号来听。只对实测过的第三版开放，其余版本仍走规则。
+function borrowEight(model) {
+  if (!model?.semanticVersion.startsWith('seat-ensemble-v3:')) return {};
+  return { classify: remember(remapSeats(model.classify)), semanticVersion: 'seat-remap-v1:' + model.semanticVersion };
+}
+
+function loadTwelveSpeech(env, model) {
   const { TIANYI_TWELVE_CNN_FILE: cnn, TIANYI_TWELVE_CNN_SHA256: a,
     TIANYI_TWELVE_SEQUENCE_FILE: sequence, TIANYI_TWELVE_SEQUENCE_SHA256: b } = env;
-  if ([cnn, a, sequence, b].every(v => v === undefined)) return {};
+  if ([cnn, a, sequence, b].every(v => v === undefined)) return borrowEight(model);
   if (![cnn, sequence].every(v => typeof v === 'string' && isAbsolute(v)) ||
       ![a, b].every(v => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v))) throw new Error('TWELVE_CONFIG');
   const load = (file, sha, format, create) => readVerified(file, sha, 8 * 1024 * 1024, data => {
@@ -107,12 +113,12 @@ function loadTwelveSpeech(env) {
     load(sequence, b, 'seat-bilstm-v2', createSequence))), semanticVersion: 'twelve-split-v1:' + a + ':' + b };
 }
 
-function loadTwelve(env) {
+function loadTwelve(env, eight) {
   const coordinationVersion = env.TIANYI_TWELVE_COORDINATION;
   if (coordinationVersion !== undefined && coordinationVersion !== 'shared-v1') throw new Error('TWELVE_COORDINATION_CONFIG');
-  const model = loadTwelveSpeech(env);
+  const model = loadTwelveSpeech(env, eight);
   const semanticScope = env.TIANYI_TWELVE_SEMANTIC_SCOPE;
-  if (semanticScope !== undefined && (!model.classify || !isSemanticScope(semanticScope))) throw new Error('TWELVE_SCOPE_CONFIG');
+  if (semanticScope !== undefined && (env.TIANYI_TWELVE_CNN_FILE === undefined || !isSemanticScope(semanticScope))) throw new Error('TWELVE_SCOPE_CONFIG');
   const table = loadTable(env, twelveSeats.length);
   const evidence = loadEvidence(env, twelveSeats.length);
   const { classify, semanticVersion, prepare } = wrapStatement(env, twelveSeats.length, model, evidence?.prepare);
@@ -129,7 +135,9 @@ function loadTwelve(env) {
 }
 
 export function loadPlayer(env) {
-  const eight = loadEight(env);
-  const twelve = loadTwelve(env);
+  // 两种板型共用同一份八人权重，不重复占内存。
+  const model = loadClassifier(env, eightSeats.length);
+  const eight = loadEight(env, model);
+  const twelve = loadTwelve(env, model);
   return eight === eightRules && twelve === twelveRules ? rules : select(eight, twelve);
 }

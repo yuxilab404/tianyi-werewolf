@@ -98,7 +98,8 @@ test('模型主张不能覆盖已知身份，不能成为直接公开的证词',
   const { audit, action } = run(state);
   assert.equal(audit.worlds, baseline(state).audit.worlds);
   assert.equal(audit.wolfProbabilities[4], 0);
-  assert.doesNotMatch(action.speech, /女巫|毒|改票|查杀|跳过|怀疑2号/);
+  // 本席可以说自己怀疑谁，但不能把只有模型听到的内容说成3号的原话。
+  assert.doesNotMatch(action.speech, /女巫|毒|改票|查杀|跳过|3号今天质疑/);
   assert.equal(audit.evidence.claims[3], 'WITCH');
   assert.equal(audit.evidence.statements.length, 4);
 });

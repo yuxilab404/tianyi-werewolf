@@ -1,6 +1,7 @@
 import { isEight, isTwelve, seatsFor } from './board.mjs';
 import { chooseAppeal } from './appeal-outcome.mjs';
 import { isExile } from './ballot-scope.mjs';
+import { witnesses } from './appeal-action.mjs';
 import { defenseAppeal } from './defense-appeal.mjs';
 import { comparisonBallots } from './stance-evidence.mjs';
 
@@ -240,9 +241,10 @@ export function appealFor(view, plan, evidence, sources = {}, allowTie = false) 
       return { ...result, pressure, selection, audience, appeal };
     }
   }
+  const involved = view.pk || stance.strength === 'pledge' ? [] : witnesses(plan);
   const priorVotes = review ? comparisonBallots(evidence) : [];
   const candidates = listeners.filter(l => {
-    if (l.actor === target || l.state === 'cast' || evidence.announced[l.actor] === target ||
+    if (l.actor === target || involved.includes(l.actor) || l.state === 'cast' || evidence.announced[l.actor] === target ||
         l.state === 'unknown' && l.unverifiedAt == null && l.first?.target === target) return false;
     if (!review) return true;
     const { day, round, seat } = stance.exile;

@@ -3,6 +3,7 @@ import { wolfStatus } from './commitments.mjs';
 import { earlyPressure } from './early-pressure.mjs';
 import { strategy } from './candidates.mjs';
 import { comparativeEvidence, statedRoles } from './stance-evidence.mjs';
+import { suspicionBasis } from './suspicion.mjs';
 
 // 只摘录本轮实际候选的比较项。own 是原估值里的身份与出局收益，support 是预测票数。
 // 不还原估值公式，也不把自定义排序、浮点尾差或回答问题的需要当成身份证据。
@@ -141,6 +142,25 @@ function attention(target, evidence, view) {
   };
 }
 
+// 主线的可核实比较找不到依据时，再看能单独说明问题的公开事实。都没有就承认缺口。
+function doubt(view, plan, evidence) {
+  const { kind, refs, basis } = suspicionBasis(view, plan, evidence);
+  return kind === 'comparison' ? {} : { evidenceRefs: refs, basis, grounds: kind };
+}
+
+// 并列首位只有两三席且明显高于其他人时，说清范围。全桌都分不开时不靠轮序凑名单。
+function shortlistFor(view, plan, ties, sources) {
+  if (!Object.hasOwn(sources, 'estimate')) return;
+  const wolf = isWolf(view.role);
+  const list = [plan.target, ...ties].sort((a, b) => a - b);
+  if (list.length > 3) return;
+  const others = view.alive.filter(s => s !== view.selfSeat && !list.includes(s));
+  // 狼人知道底牌，不能拿狼面比较。名单里有同伴就不说范围。
+  if (wolf) return others.length && list.every(s => wolfStatus(sources.estimate(s)) !== true) ? list : undefined;
+  const lowest = Math.min(...list.map(s => sources.estimate(s)?.wolf ?? 0));
+  if (others.length && others.every(s => lowest > sources.estimate(s)?.wolf)) return list;
+}
+
 // 只批准当前普通发言可说出的强度和依据。比较记录与来源下标留给审计。
 export function assessStance(view, plan, evidence, sources = {}) {
   const { target, point } = plan;
@@ -170,7 +190,18 @@ export function assessStance(view, plan, evidence, sources = {}) {
       stance.suspicionSeats = unknown;
     }
   }
+  // 狼人照平民的习惯说出怀疑对象，否则不点名本身就暴露阵营。目标取自已选行动，绝不点同伴。
+  // 只记作虚构说法，不进入身份比较、论据试算和争票，也不会被当成真实判断。
+  const feigned = isWolf(view.role) && Object.hasOwn(sources, 'estimate') && !stance.ties.length &&
+    wolfStatus(sources.estimate(target)) !== true;
+  if (feigned) stance.fiction = { kind: 'suspicion', seat: target };
   const proof = verifiedPoint(plan, evidence, view.counts);
+  // 末位发言之后没有补充的机会，被直接问票向时也不该回避，有估计上的首选就给方向。
+  // 方向只写进当前判断。是否争票、能争取谁仍由 strength 和争票规划决定。
+  // 两份报验互相冲突时，冲突本身不能指认谁，只说关注。
+  const asked = plan.questions?.some(q => q.topics.includes('plan'));
+  if ((plan.lastSpeaker || asked) && proof?.kind !== 'conflict' &&
+      (feigned || !isWolf(view.role) && drivers.includes('estimate'))) stance.direction = target;
   const knownGood = !isWolf(view.role) && Object.hasOwn(sources, 'estimate') &&
     wolfStatus(sources.estimate(target)) === false;
   if (knownGood || point?.kind === 'revealed' && !point.wolf) {
@@ -184,9 +215,12 @@ export function assessStance(view, plan, evidence, sources = {}) {
       ...(basis && { basis }), condition };
   }
   if (stance.ties.length || plan.tied) {
+    const shortlist = shortlistFor(view, plan, stance.ties, sources);
+    if (shortlist && isWolf(view.role)) stance.fiction = { kind: 'shortlist', seats: shortlist };
+    if (shortlist) return { ...stance, shortlist, basis: ['他们的疑点差不多，我还分不出先后。', '疑点相近，还分不开。'] };
     return { ...stance, basis: ['现有信息不足以区分并列候选。', '候选暂时难分。'] };
   }
-  if ((drivers.includes('estimate') || drivers.includes('valuation')) && !isWolf(view.role)) {
+  if (feigned || (drivers.includes('estimate') || drivers.includes('valuation')) && !isWolf(view.role)) {
     const early = earlyPressure(view, target, evidence, sources);
     if (early) {
       const group = early.targets.map(seat => seat + '号').join('、');
@@ -197,7 +231,8 @@ export function assessStance(view, plan, evidence, sources = {}) {
         condition: [`若${target}号当时的判断有能核实的依据，我会重新考虑。`, '点名有据我再考虑。'] };
     }
     const context = comparativeEvidence(view, plan, evidence, stance, sources);
-    return { ...stance, topicSeat: target, ...(context ?? attention(target, evidence, view)) };
+    return { ...stance, topicSeat: target,
+      ...(context ?? { ...attention(target, evidence, view), ...doubt(view, plan, evidence) }) };
   }
   if (drivers.includes('predicted-support')) {
     const alternate = !isWolf(view.role) && sources.standardScores && sources.withoutSupport?.();

@@ -57,6 +57,30 @@ save('PAIR', { version: 'pair-logit-v2', board: { players: 8, wolves: 2, village
 console.log(JSON.stringify(env));
 """
 
+# 只有八人第三版组合，十二人须换席号借用它。
+BORROWED = """
+import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { claimRoles, targets } from './core/speech-fields.mjs';
+const zeros = n => Buffer.alloc(n * 4).toString('base64');
+const fields = [...claimRoles(8), ...targets, 'weak_vote'];
+const layer = { word: zeros(256 * 40), left: zeros(256 * 16), right: zeros(256 * 16),
+  hidden: zeros(256 * 64), bias: zeros(256) };
+const leaf = () => [.5, 0, 0, [0], [[-1, 2, 0, 0]]];
+const bytes = JSON.stringify({ format: 'seat-ensemble-v3', boardSize: 8,
+  sequence: { format: 'seat-bilstm-v1', boardSize: 8, fields, threshold: fields.map(k => k === 'suspect' ? .5 : null),
+    tokens: ['<me>', '<seat>'], bigrams: [['<me>', '<seat>']], tokenWeights: zeros(160), pairWeights: zeros(48),
+    forward: layer, backward: layer, projection: zeros(96 * 128), projectionBias: zeros(96),
+    head: zeros(fields.length * 96), headBias: zeros(fields.length) },
+  relations: [1, 8, [[1], [1], Array.from({ length: 5 }, leaf)], [[1], [1], [leaf()]]],
+  limits: { sequenceVote: .99, relationVote: .8, relationReport: .8 } });
+const file = join(process.env.HOME, 'BORROWED.json');
+writeFileSync(file, bytes, { mode: 0o600, flag: 'wx' });
+console.log(JSON.stringify({ TIANYI_SEMANTIC_FILE: file,
+  TIANYI_SEMANTIC_SHA256: createHash('sha256').update(bytes).digest('hex') }));
+"""
+
 MATCH = """
 import { join } from 'node:path';
 import { loadPlayer } from './adapters/dsh/local-model.mjs';
@@ -203,7 +227,7 @@ class SemanticProbe(unittest.TestCase):
                 self.select({**config, key: ''}, *flags)
             with self.subTest(key=key), self.assertRaisesRegex(ProbeError, '^invalid local model configuration$'):
                 self.select({**config, key: 'malformed'}, *flags)
-        for flags in [('--semantic', '--twelve'), ('--twelve-semantic',), ('--twelve-table',), ('--eight-table', '--twelve'),
+        for flags in [('--twelve-semantic',), ('--twelve-table',), ('--eight-table', '--twelve'),
                       ('--semantic', '--pairs', '--eight-table'), ('--semantic', '--pairs', '--eight-table', '--twelve'),
                       ('--twelve-semantic', '--twelve', '--pairs')]:
             with self.subTest(flags=flags), patch('sys.stderr', io.StringIO()), self.assertRaises(SystemExit):
@@ -309,6 +333,16 @@ console.log(JSON.stringify({ ...evidenceFixture(dir, [8, 12]), ...statementFixtu
                 if key.startswith('TIANYI_TWELVE_') == bool(i):
                     with self.assertRaises(ProbeError):
                         semantic_summary(probe, env | {key: '0' * 64})
+
+    def test_twelve_borrows_eight_seat_ensemble(self):
+        config = self.select(json.loads(self.node(BORROWED).stdout), '--semantic', '--twelve')
+        for probe, env in self.matches(config):
+            summary = semantic_summary(probe, env)
+            self.assertEqual(summary['seats'], 12 if probe.twelve else 8)
+            self.assertFalse(summary['loaded_twelve'])
+            self.assertGreater(summary['estimates'], 0)
+            with self.assertRaises(ProbeError):
+                semantic_summary(probe, env | {'TIANYI_SEMANTIC_SHA256': '0' * 64})
 
     def test_table_only_checks_every_vote_and_rejects_altered_audits(self):
         config = json.loads(self.node(FIXTURES).stdout)

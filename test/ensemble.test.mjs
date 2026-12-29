@@ -16,6 +16,7 @@ import { loadClassifier, loadPlayer, remember } from '../adapters/dsh/local-mode
 import { scoreSpeech } from '../evaluation/speech.mjs';
 import { readTable } from '../core/evidence.mjs';
 import { standardEight, standardTwelve } from '../core/board.mjs';
+import { twelveStrategyVersion } from '../core/candidates.mjs';
 import { createClassifier } from '../core/cnn.mjs';
 import { splitClaims } from '../core/split-claims.mjs';
 import { parseTask } from '../adapters/dsh/task.mjs';
@@ -483,6 +484,24 @@ test('同席重启只核对本局板型的权重，八席与十二席独立切�
   assert.equal(send('eight', step.prompt, onlyEight).actionType, step.kind);
   assert.equal(send('twelve', speak, changedEight).actionType, 'DAY_SPEAK');
   assert.equal(send('twelve', speak, both), null);
+});
+
+test('没有十二人权重时借用八人第三版组合，专用权重优先，旧版仍走规则', t => {
+  const { save, config } = modelWorkspace(t);
+  const configure = (name, format) => {
+    const [file, sha] = save(name, { ...ensemble(8), format });
+    return { TIANYI_SEMANTIC_FILE: file, TIANYI_SEMANTIC_SHA256: sha };
+  };
+  const third = configure('third.json', 'seat-ensemble-v3');
+  const version = player => player.forBoard(standardTwelve).versions.semanticVersion;
+  const player = loadPlayer(third);
+  assert.equal(version(player), 'seat-remap-v1:seat-ensemble-v3:' + third.TIANYI_SEMANTIC_SHA256);
+  assert.equal(player.forBoard(standardEight).versions.semanticVersion, 'seat-ensemble-v3:' + third.TIANYI_SEMANTIC_SHA256);
+  assert.equal(player.forBoard(standardTwelve).versions.strategyVersion, twelveStrategyVersion);
+  assert.match(version(loadPlayer({ ...third, ...config })), /^twelve-split-v1:/);
+  assert.equal(version(loadPlayer(configure('second.json', 'seat-ensemble-v2'))), undefined);
+  // 语义作用域只对专用权重做过对照，借用时不接受。
+  assert.throws(() => loadPlayer({ ...third, TIANYI_TWELVE_SEMANTIC_SCOPE: 'skills-v1' }), /TWELVE_SCOPE_CONFIG/);
 });
 
 test('双板整局联合配置随开局锁定，技能保留语义，普通首投叠加识狼、报民校准和逐席推演', async t => {

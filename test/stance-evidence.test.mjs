@@ -133,7 +133,14 @@ for (const counts of [standardEight, standardTwelve]) {
     assert.equal(run({}, rows, { prediction: s => s === peer ? target : undefined }).plan.outreach.appeal, undefined);
     assert.equal(run({ alive: view.alive.filter(s => s !== peer) }).plan.outreach.appeal, undefined);
     for (const role of n === 12 ? ['WHITE_WOLF_KING', 'WOLF'] : ['WOLF']) {
-      assert.doesNotMatch(run({ role }).text, /放逐|投了|我先关注|争票/);
+      // 狼人照平民的句式点名，否则不表态本身就暴露阵营。点名记作虚构，也不去争票。
+      const { plan, text } = run({ role });
+      const pattern = new RegExp(`我先关注${target}号，还没定票。【判断依据】我现在更怀疑${target}号。`);
+      assert.match(text, pattern);
+      assert.match(run({}, rows, { ballotImpact: () => undefined }).text, pattern);
+      assert.deepEqual(plan.stance.fiction, { kind: 'suspicion', seat: target });
+      assert.equal(plan.stance.suspicion, undefined);
+      assert.doesNotMatch(text, /争票|同伴|队友/);
     }
   });
 

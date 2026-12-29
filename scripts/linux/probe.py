@@ -461,7 +461,11 @@ def semantic_summary(game, env):
     version = records[0]['versions'].get('semanticVersion') if records else None
     statement = env.get('TIANYI_TWELVE_STATEMENT_SHA256' if game.twelve else 'TIANYI_EIGHT_STATEMENT_SHA256')
     suffix = '+statement-v2:' + statement if statement else ''
-    if ('TIANYI_TWELVE_CNN_SHA256' if game.twelve else 'TIANYI_SEMANTIC_SHA256') not in env:
+    if game.twelve and 'TIANYI_TWELVE_CNN_SHA256' not in env and 'TIANYI_SEMANTIC_SHA256' in env and version is not None:
+        # 没有专用权重时，十二人借用八人第三版组合。其他版本不借，仍走规则。
+        require(version == 'seat-remap-v1:seat-ensemble-v3:' + env['TIANYI_SEMANTIC_SHA256'] + suffix,
+                'unexpected twelve-seat semantic model')
+    elif ('TIANYI_TWELVE_CNN_SHA256' if game.twelve else 'TIANYI_SEMANTIC_SHA256') not in env:
         require(statement is None, 'statement model requires speech model')
         require(all('semanticVersion' not in r['versions'] for r in records), 'unexpected speech model')
     elif game.twelve:
@@ -563,8 +567,8 @@ def parse_args(argv=None):
     if args.semantic or args.twelve_semantic or args.eight_table or args.twelve_table or args.evidence:
         if not args.game:
             parser.error('local models require --game')
-        if args.twelve and not (args.twelve_semantic or args.twelve_table or args.evidence):
-            parser.error('twelve-seat model check requires --twelve-semantic, --twelve-table or --evidence')
+        if args.twelve and not (args.semantic or args.twelve_semantic or args.twelve_table or args.evidence):
+            parser.error('twelve-seat model check requires --semantic, --twelve-semantic, --twelve-table or --evidence')
         if not args.twelve and not (args.semantic or args.eight_table or args.evidence):
             parser.error('eight-seat model check requires --semantic, --eight-table or --evidence')
     if args.reconnect and not args.game:

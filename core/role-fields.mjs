@@ -94,6 +94,14 @@ function combineAssessments(items, limit) {
   return choices.reverse();
 }
 
+// 好人说真实首嫌，狼人说单列为虚构的对象。两者的门槛和句式必须一致，否则语气就能分出阵营。
+export const suspectOf = ({ stance }) => stance?.suspicion ??
+  (stance?.fiction?.kind === 'suspicion' && stance.comparison?.close === false ? stance.fiction.seat : undefined);
+
+// 本轮说出了投票方向。末位或被问票向时给的方向不改变争票强度，但同样算回答了票向。
+export const leaning = plan => plan.lean || plan.committed ||
+  plan.stance?.strength === 'attention' && plan.stance.direction === plan.target;
+
 export function addressAnswer(plan, fields, required, limit) {
   const questions = plan.questions ?? [];
   const asks = topic => questions.filter(q => q.topics.includes(topic));
@@ -155,7 +163,7 @@ export function addressAnswer(plan, fields, required, limit) {
   const comparison = assessments.find(a => a.field === '判断依据' && a.suspicion === plan.target && a.suspicion);
   const defending = plan.defense && plan.headToHead && !plan.checkedWolf;
   const survival = defending && plan.point?.kind === 'question' && !assessments.some(a => a.field === '判断依据');
-  const compare = plan.stance?.suspicion === plan.target;
+  const compare = suspectOf(plan) === plan.target;
   const known = plan.point?.kind === 'revealed' && plan.point.wolf;
   const opinions = doubts.filter(q => !byCheck(q) && matches(q, plan.target) &&
     (defending ? survival : !q.about || compare || known));
@@ -170,10 +178,10 @@ export function addressAnswer(plan, fields, required, limit) {
   const plans = asks('plan').filter(q => {
     if (q.timeRef?.ambiguous || plan.defense && (!plan.target || plan.target === plan.self)) return false;
     if (!Object.hasOwn(q.timeRef ?? {}, 'target')) return true;
-    return q.timeRef.target != null && q.timeRef.target === plan.target && (plan.lean || plan.committed);
+    return q.timeRef.target != null && q.timeRef.target === plan.target && leaning(plan);
   });
   // 关注版与未定版前两句交代未定票，最短版只保留关注对象或过麦。
-  const voteContent = (_, i) => plan.lean || plan.committed || plan.defense || i % original.length < 2;
+  const voteContent = (_, i) => leaning(plan) || plan.defense || i % original.length < 2;
   reply('plan', current, null, plans, voteContent);
   // 复投短版只解释求生。长版还明确区分了建议出谁和身份判断。
   if (survival) reply('suspicion', '判断依据', null, opinions, (_, i) => i === 0);

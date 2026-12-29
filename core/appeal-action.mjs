@@ -8,6 +8,12 @@ const roleFields = ['身份声明', '查验结果', '用药记录', '守护记�
 const available = item => item.state !== 'cast';
 const current = plan => plan.fields.当前判断 ? '当前判断' : '行动计划';
 
+// 报查杀的人不用再去核对自己的查杀，对跳双方也不能替自己作证。
+export function witnesses({ point }) {
+  const { kind, by, against, rival } = point ?? {};
+  return kind === 'accused' ? [by] : kind === 'conflict' ? [by, against] : kind === 'rival' ? [rival] : [];
+}
+
 export function appealContext(view, plan, table, order, questions, listeners) {
   const { day, selfSeat: self, counts, round, pk, pkSeats, sheriffSeat, alive } = view;
   const targets = pk ? pkSeats : alive;
@@ -62,8 +68,9 @@ export function approveRequests(ctx, approved) {
   if (!provenance.length || !runoff && approved.point?.kind === 'switch' && !supported) return approved;
   const variants = list(approved.fields.争票);
   const directed = [];
+  const own = runoff || approved.stance?.strength === 'pledge' ? [] : witnesses(approved);
   for (const { actor, state, target: vote, concerns, involved, first } of listeners) {
-    if (actor === target || state === 'cast' || state === 'announced' && vote === target) continue;
+    if (actor === target || own.includes(actor) || state === 'cast' || state === 'announced' && vote === target) continue;
     if (runoff && (first?.target !== ctx.self || !provenance.includes(first.eventIndex))) continue;
     const focus = supported ? `请对照${target}号的表态和实投，若改票理由不充分` : '若你核过这条依据也有同样疑点';
     const refs = concerns.map(c => c.eventIndex);

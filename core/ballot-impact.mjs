@@ -2,6 +2,7 @@ import { isWolf, isTwelve } from './board.mjs';
 import { wolfStatus } from './commitments.mjs';
 import { ballotRemainder, comparisonBallots } from './stance-evidence.mjs';
 import { currentOpinion } from './questions.mjs';
+import { suspectOf } from './role-fields.mjs';
 
 // 一张票在这里只是一条估计线索。试算绝不改写票型、出局结果或本轮行动。
 // 同轮投给同一人的票一起移除，避免把几张等价的票中恰好排第一张说成关键票。
@@ -47,17 +48,19 @@ export function ballotImpact(view, table, estimates, recompute) {
 // 主动说明本轮的首嫌。收件人、问题覆盖和行动强度仍由原先的授权分别确定。
 export function currentArgument(plan, sources, evidence) {
   const { stance, target, questions, assessments } = plan;
-  if (!target || stance?.suspicion !== target || stance.topicSeat !== target ||
+  if (!target || suspectOf(plan) !== target || stance.topicSeat !== target ||
       plan.defense || plan.committed || plan.checkedWolf || plan.contrary || plan.rivals?.length ||
       assessments?.some(item => item.shared || item.field === '判断依据' || item.suspicion === target) ||
       questions.some(q => q.topics.includes('suspicion') && !currentOpinion(q)) ||
-      stance.drivers.some(d => ['conflict', 'contested-report'].includes(d)) || !sources.ballotImpact) return;
+      stance.drivers.some(d => ['conflict', 'contested-report'].includes(d)) ||
+      stance.suspicion === target && !sources.ballotImpact) return;
   const opinion = '我现在更怀疑' + target + '号。';
   // 明确提问时由回应计划单独批准判断。比较题与历史问题各自绑定当时的依据。
   const asked = questions.some(q => q.topics.includes('suspicion') &&
     (!q.about || q.about.length === 1 && q.about[0] === target));
-  const others = stance.suspicionSeats.filter(seat => seat !== target);
-  const trial = sources.ballotImpact(target, others);
+  const others = (stance.suspicionSeats ?? []).filter(seat => seat !== target);
+  // 狼人说的首嫌是虚构的，不拿自己的判断试算票型，只陈述公开行为。
+  const trial = stance.suspicion === target && sources.ballotImpact(target, others);
   if (trial) {
     const { rows, before, after } = trial;
     const { day, round } = rows[0];
@@ -82,7 +85,7 @@ export function currentArgument(plan, sources, evidence) {
   }
   // 只陈述可核对的行为和当前看法。没有试算支持时，不把陈述说成导致排序变化的原因。
   if (asked || !stance.evidenceRefs.length || !stance.basis?.length ||
-      !stance.drivers.some(d => ['switch', 'vote-against-report', 'early-pressure',
+      !stance.grounds && !stance.drivers.some(d => ['switch', 'vote-against-report', 'early-pressure',
         'accused', 'position', 'pressure', 'ballot'].includes(d))) return;
   return { suspicion: target, eventIndices: stance.evidenceRefs,
     text: stance.basis.slice(0, 2).map(line => opinion + line) };

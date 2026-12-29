@@ -27,7 +27,7 @@ test('首位只有天亮记录时不点人、不定票，不读取额外估计�
     assert.equal(plan.goal, 'assess');
     assert.equal(plan.probe, true);
     assert.equal(plan.committed, false);
-    assert.match(speak(plan), /^【身份声明】我是平民。【当前判断】我还没定票。.*【追问】/);
+    assert.match(speak(plan), /^【身份声明】我是平民。【当前判断】我现在没有怀疑对象，还没定票。.*【追问】/);
     assert.doesNotMatch(speak(plan), /号|弃票|平安夜|刀|狼人|队友/);
     assert.equal(speak(plan, 1), '过');
   }

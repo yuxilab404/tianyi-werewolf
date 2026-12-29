@@ -31,6 +31,9 @@ function speaker(sentence) {
   } });
 }
 
+// 本例从 3 号没有点名、只追问 5 号开始。对手的开场固定，不随牌手的发言策略变化。
+const opening = '【身份声明】我是平民。【当前判断】我还没定票。【追问】5号，你最怀疑谁？哪条信息让你这么判断？';
+
 function replay(sentence) {
   const self = speaker(sentence);
   const peer = speaker();
@@ -46,6 +49,10 @@ function replay(sentence) {
       const other = createTwelvePool(behaviorSeed, 'mixed');
       return v => {
         if (atTurn(v) && v.selfSeat === 2) seer = v;
+        if (atTurn(v) && v.selfSeat === 3) {
+          const turn = peer(v);
+          return { ...turn, action: { ...turn.action, speech: opening } };
+        }
         return v.selfSeat % 2 ? peer(v) : other(v);
       };
     },
@@ -79,7 +86,7 @@ test('判断栏和依据栏里的“我现在更怀疑”和“我更怀疑”�
   assert.match(response('【判断依据】', ''), /我倾向投6号/);
 });
 
-test('同一放逐结果下，一句怀疑改变后续票型、猎人目标和最终胜负', () => {
+test('同一放逐结果下，一句怀疑改变后续票型、猎人目标和次日放逐', () => {
   const strong = replay('我更怀疑7号。我先关注7号，还没定票。');
   assert.deepEqual(weak.game.roles, strong.game.roles);
   assert.deepEqual(weak.beforeSpeech, strong.beforeSpeech);
@@ -95,11 +102,13 @@ test('同一放逐结果下，一句怀疑改变后续票型、猎人目标和�
   assert.deepEqual([seerVote(games.weak), seerVote(games.strong)], [6, 7]);
   const effect = scoreTwelveSpeech({ window, games }, 'weak', 'strong');
   assert.equal(effect.peerVotesChanged, 6);
-  assert(!effect.exileChanged && effect.lost);
-  for (const [key, target, winner] of [['weak', 3, 'GOOD'], ['strong', 8, 'WOLF']]) {
+  assert(!effect.exileChanged && effect.laterBallotsChanged);
+  // 狼人会点名后，这副牌的两条路径都是狼胜，只核对过程差异，不当作胜负证据。
+  for (const [key, target, next] of [['weak', 3, 8], ['strong', 8, 3]]) {
     const game = games[key];
     assert(game.events.some(e => e.day === day && e.type === 'death' && e.cause === 'exile' && e.seat === 7));
     assert(game.events.some(e => e.day === day && e.type === 'hunterResult' && e.seat === 7 && e.target === target));
-    assert.equal(game.winner, winner);
+    assert(game.events.some(e => e.day === day + 1 && e.type === 'death' && e.cause === 'exile' && e.seat === next));
+    assert.equal(game.winner, 'WOLF');
   }
 });
